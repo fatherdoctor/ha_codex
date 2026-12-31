@@ -12,16 +12,16 @@ Before you start, check [what you need](../../codex-cli-worker/DOCS.md#before-yo
 2. Install and start **Codex for Home Assistant**. When it starts, it copies this matching version of the integration into `custom_components/codex_cli` inside your configuration folder.
 3. Choose **Open Web UI** and sign in to Codex (see [the sign-in steps](../../codex-cli-worker/DOCS.md#install-and-sign-in) and [sign-in prerequisites](../../README.md#sign-in)).
 4. Restart Home Assistant when the notification asks you to.
-5. Under **Settings** > **Devices & services**, open **Discovered: Codex for Home Assistant** and choose **Add** > **Submit**.
+5. Under **Settings** > **Devices & services**, open **Discovered: Codex for Home Assistant** and choose **Add** > **Submit**. The card can take a minute to show after the restart. If it isn't there, choose **Add integration** > **Codex for Home Assistant** on the same page.
 
-If you don't see it discovered, check that the app option **Install the integration** is turned on, look at the app's **Log** tab, and check whether **Codex for Home Assistant** is already in your integrations list (its entry and device are named **Codex**).
+If that doesn't work either, check that the app option **Install the integration** is turned on, look at the app's **Log** tab, and check whether **Codex for Home Assistant** is already in your integrations list (its entry and device are named **Codex**).
 
 ### Installing it yourself
 
 If you'd rather install the integration through the Marketplace, HACS, or by hand:
 
 1. Turn off the app option **Install the integration** first so the app won't manage the folder.
-2. Add `https://github.com/fatherdoctor/ha_codex` as a custom repository (category **Integration**) in **Settings** > **Marketplace** on Home Assistant 2026.11 or later, or in HACS on older releases. Search won't find **Codex for Home Assistant** until you add that repository. Or copy `custom_components/codex_cli` into `/config/custom_components/codex_cli`.
+2. Add `https://github.com/fatherdoctor/ha_codex` as a custom repository (category **Integration**) in **Settings** > **Marketplace** on Home Assistant 2026.11 or later, or in HACS on older releases. Search won't find **Codex for Home Assistant** until you add that repository. Or copy `custom_components/codex_cli` into `/config/custom_components/codex_cli` (`/config` is the folder the app calls `/homeassistant`).
 3. Restart Home Assistant, then add **Codex for Home Assistant** under **Settings** > **Devices & services**.
 
 Marketplace and HACS downloads need a GitHub release that includes `codex_cli.zip`. If a download fails, see [If a download is missing](../../README.md#if-a-download-is-missing). A missing app image is separate: the app store shows the version, but installing or updating the app fails until that image is published.
@@ -44,6 +44,7 @@ All entities are diagnostic entities on the **Codex** device:
 - **5-hour reset**: When the 5-hour window resets, or `unknown` when unavailable.
 - **Weekly limit**: Percentage left in your weekly usage window, or `unknown` with `reported: false` when Codex omits it.
 - **Weekly reset**: When the weekly window resets, or `unknown` when unavailable.
+- **Disk space used** is the disk space used by the app's data folder. It is `unknown` until the first measurement, then measured at most once an hour.
 - **Task running** (binary sensor): On while a task is active.
 - **Signed in** (binary sensor): On when Codex has a working sign-in (`sign_in_waiting` is true while a sign-in code is waiting).
 - **GitHub connected** (binary sensor): On when the app's GitHub connection is OK. Attributes: `state`, `account`, and `repository_count`.
@@ -54,7 +55,7 @@ Every Home Assistant user (including guest or child accounts) can read entity st
 
 ## Actions
 
-- `codex_cli.start_task`: Start a Codex task. Requires `prompt`.
+- `codex_cli.start_task` starts a Codex task and requires `prompt`. It returns immediately with `ok: true`, `task_id`, and `status: "queued"`. Codex's answer arrives later in `codex_cli_task_result` or can be read with `codex_cli.get_task`.
 - `codex_cli.continue_task`: Continue a saved task. Requires `task_id` and `message`. Works on completed, failed, cancelled, and waiting tasks that still have a saved Codex session.
 - `codex_cli.start_login`: Start the Codex device-code sign-in flow and return its state. Optional `force` defaults to `false` (returns the current state if you're already signed in; set `true` to start a new flow anyway). If a sign-in flow is already running, either setting reuses it instead of restarting or cancelling it. Follow the returned instructions to finish signing in. Returns an error if the app can't be reached or refuses the request.
 - `codex_cli.logout`: Remove saved Codex sign-in credentials from the app.
@@ -76,10 +77,29 @@ Example automation action:
 action: codex_cli.start_task
 data:
   prompt: Can you inspect my Home dashboard and report any obvious issues?
-response_variable: codex_result
+response_variable: started_task
 ```
 
 ### Action examples
+
+Start a task, wait up to five minutes for a result with the same `task_id`, and use its `summary` in a notification. The sequence stops if the wait times out.
+
+```yaml
+- action: codex_cli.start_task
+  data:
+    prompt: Report any obvious issues on my Home dashboard.
+  response_variable: started_task
+- wait_for_trigger:
+    - trigger: event
+      event_type: codex_cli_task_result
+      event_data:
+        task_id: "{{ started_task.task_id }}"
+  timeout: "00:05:00"
+  continue_on_timeout: false
+- action: persistent_notification.create
+  data:
+    message: "{{ wait.trigger.event.data.summary }}"
+```
 
 List the 10 most recently active tasks. Without filters, `list_tasks` returns all tasks, oldest first. The response includes `tasks`, `total`, `next_offset`, and `active_task_id`. To read the full conversation, pass a `task_id` to `codex_cli.get_task` and read `task.turns`.
 
@@ -116,9 +136,15 @@ data:
 
 When a task completes, fails, is cancelled, or needs input, the app fires the `codex_cli_task_result` event (in addition to any notification). In an automation, `trigger.event.data` includes `task_id`, `turn_id`, `status`, `summary`, `question`, `choices`, `details`, `attachments`, and the nested `response` object.
 
+When Codex blocks a turn for safety, the app fires `codex_cli_safety_blocked` with `task_id` and `turn_id`.
+
+When GitHub access changes, the app or integration fires `codex_cli_github_access`. The event includes `state`, `previous_state`, `reason`, `account` (GitHub login), `missing` and `extra` (repository lists), `permission_problem`, `expires_at`, `addon` (`codex_cli_worker`), and `source` (`worker` or `integration`).
+
+Both senders can report the same change. Filter on `source: worker` to get one alert per reported change. A filter on `source: integration` misses short changes that happen between polls. See [GitHub access monitoring](../../docs/app-reference.md#monitoring).
+
 ## Task output
 
-Every task returns a structured response with `status`, `summary`, `question`, `details`, and `choices`. The first four are plain strings, and whichever automation or notification service receives them decides how to format them. `choices` holds up to three short answers when Codex asks a question, and is empty otherwise. The chat page renders Markdown inside them (see [Formatted messages](../../docs/app-reference.md#formatted-messages)).
+The event, and `get_task`, give the task's `status`, `summary`, `question`, `details`, and `choices`. Read these in the event data or under `task` in the `get_task` response. The first four are plain strings, and whichever automation or notification service receives them decides how to format them. `choices` holds up to three short answers when Codex asks a question, and is empty otherwise. The chat page renders Markdown inside them (see [Formatted messages](../../docs/app-reference.md#formatted-messages)).
 
 To ask Codex for a certain style, add an instruction to the app's `AGENTS.md` from the chat page (**Settings** > **Workspace instructions**). Codex treats it as guidance rather than a strict rule. For Markdown-friendly responses, add:
 
@@ -141,7 +167,7 @@ The integration polls the app every 30 seconds. Actions that start, continue, re
 - **Entities are unavailable**: Check that the **Codex for Home Assistant** app is running. The integration finds its internal URL on its own.
 - **The chat page says the integration is missing, out of date, or not connected**: Follow what that banner says: install or update the integration, restart Home Assistant, and add it under **Settings** > **Devices & services**.
 - **Setup can't connect**: Restart the **Codex for Home Assistant** app, then reload or re-add the integration so it can send a fresh API token.
-- **Codex isn't signed in**: Run `codex_cli.start_login`, or choose **Settings** > **Sign in** in the app's chat page.
+- **Codex isn't signed in**: Run `codex_cli.start_login`, or choose **Settings** > **Accounts and connections** > **ChatGPT account** > **Sign in** in the app's chat page.
 - **A task needs input**: Call `codex_cli.reply_task` with the `task_id` and `reply`. Any options Codex offered are in `choices` on **Last task** and in the `codex_cli_task_result` event.
 - **Notification answer buttons**: When `notify_service` is a mobile app service and Codex offers `choices`, the notification includes a button for each option. Tapping one sends that answer to the app (only taps from an active Home Assistant administrator are accepted). If the app rejects the reply, for example because the question was already answered, the integration logs a warning in Home Assistant's log and makes no new notification.
 

@@ -9,16 +9,17 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterator
+from heapq import merge
 from typing import Any, Callable
 
 import github_access
+import secret_shapes
 
 SENSITIVE_REPLACEMENTS = [
     (re.compile(r"(?i)(authorization:\s*bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1[redacted]"),
     (re.compile(r"(?i)(api[_-]?key['\"\s:=]+)[A-Za-z0-9._~+/=-]{16,}"), r"\1[redacted]"),
     (re.compile(r"(?i)(token['\"\s:=]+)[A-Za-z0-9._~+/=-]{16,}"), r"\1[redacted]"),
-    # GitHub tokens: classic and App user tokens, and fine-grained personal access tokens.
-    (github_access.GITHUB_TOKEN_RE, "[redacted]"),
 ]
 # The marks the chat page shows in front of each kind of step, so a shared
 # transcript reads like the page.
@@ -70,6 +71,44 @@ SHARE_SECRET_REPLACEMENTS = [
 ]
 
 
+# Adapted from parlor-room, parlor_room/masking.py, release/v0.5 (MIT).
+# The copyright and permission notice is in secret_shapes.py.
+def _provider_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Find complete values while preserving any escape or color code before them."""
+    position = header_end = 0
+    suffix = None
+    while candidate := secret_shapes.TOKEN_RE.search(text, position):
+        position = candidate.end()
+        if candidate.group("jwt"):
+            # Prefixes in the same base64url run share its end and suffix.
+            # Cache both so repeated near misses only scan that run once.
+            if position > header_end:
+                header_end = position
+                while part := secret_shapes.JWT_PART.match(text, header_end):
+                    length = part.end() - header_end
+                    header_end = part.end()
+                    if length < secret_shapes.MAX_PART:
+                        break
+                suffix = secret_shapes.JWT_SUFFIX.match(text, header_end)
+            if suffix is None or not 4 <= header_end - position <= secret_shapes.MAX_PART:
+                continue
+            position = suffix.end()
+        # Without an edge, end(1) is -1 and the token begins at the match itself.
+        yield max(candidate.start(), candidate.end(1)), position
+
+
+def _mask_providers(text: str) -> str:
+    """Combine overlapping matches so a shorter match cannot expose a longer one's tail."""
+    github = (match.span() for match in github_access.GITHUB_TOKEN_RE.finditer(text))
+    parts = []
+    copied = 0
+    for start, end in merge(_provider_spans(text), github):
+        if start >= copied:
+            parts.extend((text[copied:start], "[redacted]"))
+        copied = max(copied, end)
+    return "".join(parts) + text[copied:] if parts else text
+
+
 class Masking:
     """The worker's masks: redact() for every text the worker writes, and the Share rules on top of it."""
 
@@ -112,7 +151,7 @@ class Masking:
                 redacted = redacted.replace(value, "[redacted]")
         for pattern, replacement in SENSITIVE_REPLACEMENTS:
             redacted = pattern.sub(replacement, redacted)
-        return redacted
+        return _mask_providers(redacted)
 
     def share_redact(self, text: str) -> str:
         """Mask a Share file: everything redact() masks, then the secrets of SHARE_SECRET_REPLACEMENTS."""

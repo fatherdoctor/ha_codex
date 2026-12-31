@@ -13,7 +13,8 @@ worker's server starts, this script:
   custom_components, and swaps the two by renaming, so a failed copy leaves the old folder in place;
 - asks the owner to restart Home Assistant after it writes the folder, because Home Assistant loads an
   integration's files only when it starts, and asks again at later starts until the notice is shown;
-- removes its 'left as installed' notice once the folder is the app's again.
+- removes its 'left as installed' notice once the folder is the app's again, and its install failure notice
+  once the folder holds this app's copy; a removal that fails is tried again at the next start.
 
 Run with --announce (run.sh starts it in the background), it announces the app to Home Assistant through
 Supervisor discovery, so the integration offers setup under Settings > Devices & services. It waits until
@@ -21,8 +22,8 @@ Home Assistant has loaded the integration's files: a discovery that arrives befo
 Assistant log "Cannot find integration codex_cli" with a traceback.
 
 It writes nothing in /homeassistant except the integration's folder and its own work folder
-/homeassistant/.codex_cli_install, which Home Assistant never loads from and which is emptied at every start
-while the copy is on. The app option install_integration (default on) turns the copy off; discovery is
+/homeassistant/.codex_cli_install, which Home Assistant never loads from. A displaced old copy stays there
+while the target is missing. The app option install_integration (default on) turns the copy off; discovery is
 announced either way, once Home Assistant has loaded the integration, however it was installed. The
 script never stops the app from starting: every failure is logged and reported, and the worker starts as
 before.
@@ -86,7 +87,8 @@ class SyncResult:
       "installed"  there was no folder and the bundle was written;
       "updated"    the folder held an older bundle of this app and was replaced;
       "failed"     the copy failed; the old folder, if there was one, is still in place.
-    detail says why, for "foreign" and "failed", or notes a problem that did not stop the sync.
+      "restore_failed" the target is missing and the displaced old folder is kept for recovery.
+    detail explains a failure, a foreign install, or a problem that did not stop the sync.
     """
 
     action: str
@@ -141,12 +143,16 @@ def back_up(target: Path, backup: Path) -> None:
     shutil.copytree(target, backup, symlinks=True)
 
 
+class RestoreFailed(OSError):
+    """The replacement and the move to restore the old folder both failed."""
+
+
 def swap_in(staging: Path, target: Path, old: Path) -> None:
     """Put the staging folder in the target's place by renaming, and restore the old folder on failure.
 
     The work folder and the target are on the same file system, so each rename is atomic. Between the two
     renames the target is briefly missing; Home Assistant reads it only when it starts, after the owner
-    restarts it. The old folder is left in the work folder; the caller removes it.
+    restarts it. On success the caller removes the displaced folder. On a failed restore it keeps it.
     """
     if not target.exists():
         os.rename(staging, target)
@@ -154,8 +160,11 @@ def swap_in(staging: Path, target: Path, old: Path) -> None:
     os.rename(target, old)
     try:
         os.rename(staging, target)
-    except OSError:
-        os.rename(old, target)
+    except OSError as swap_error:
+        try:
+            os.rename(old, target)
+        except OSError as restore_error:
+            raise RestoreFailed(f"Replacement failed ({swap_error}); restore failed ({restore_error})") from restore_error
         raise
 
 
@@ -207,30 +216,35 @@ def sync(bundled: Path, target: Path, backup: Path, app_version: str, work: Path
     if not version:
         return SyncResult("no_bundle", detail=f"no integration manifest under {bundled}")
     installed_version = manifest_version(target)
+    staging = work / "new"
+    old = work / "old"
+    recovering = not target.exists() and not target.is_symlink() and not work.is_symlink() and old.is_dir()
+    cleanup = staging if recovering else work
     try:
-        # Every start empties the work folder first, so nothing an interrupted start left behind stays.
-        clear_work_dir(work)
+        clear_work_dir(cleanup)
     except OSError as exc:
-        return SyncResult("failed", version, installed_version, detail=f"could not empty {work}: {exc}")
+        failure = "restore_failed" if recovering else "failed"
+        return SyncResult(failure, version, installed_version, detail=f"could not empty {cleanup}: {exc}")
 
     owner = ownership(target)
     if owner not in ("none", "app"):
         return SyncResult("foreign", version, installed_version, detail=owner)
-    digest = tree_digest(bundled)
-    if owner == "app" and read_marker(target).get("digest") == digest:
-        return SyncResult("current", version, installed_version)
-
     action = "updated" if owner == "app" else "installed"
-    staging = work / "new"
-    old = work / "old"
     try:
-        work.mkdir(parents=True)
+        digest = tree_digest(bundled)
+        if owner == "app" and read_marker(target).get("digest") == digest:
+            return SyncResult("current", version, installed_version)
+
+        work.mkdir(parents=True, exist_ok=recovering)
         target.parent.mkdir(parents=True, exist_ok=True)
         write_bundle(bundled, staging, {"app_version": app_version, "version": version, "digest": digest})
         if action == "updated":
             back_up(target, backup)
         swap_in(staging, target, old)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
+        if recovering or isinstance(exc, RestoreFailed):
+            shutil.rmtree(staging, ignore_errors=True)
+            return SyncResult("restore_failed", version, installed_version, detail=str(exc))
         shutil.rmtree(work, ignore_errors=True)
         return SyncResult("failed", version, installed_version, detail=str(exc))
     try:
@@ -245,14 +259,18 @@ def notice_for(result: SyncResult, app_version: str) -> tuple[str, str, str] | N
     """Return the notification to show for a sync result as (id, title, message), or None for none."""
     folder = TARGET_DIR.as_posix()
     if result.action == "installed":
+        # Chat is ready at once through the app's page; the restart is for automations, and a later
+        # restart loads the integration for its actions and sensors. No version and no folder path:
+        # a recovered copy may already be set up, so the discovery step stays conditional.
         return (
             NOTICE_RESTART,
-            "Codex: restart Home Assistant to finish setup",
+            "Codex is ready to chat",
             (
-                f"The Codex app installed its integration (version {result.version}) in `{folder}`. "
-                "Restart Home Assistant once to load it: **Settings** > **System** > restart. "
-                "If Codex is not set up yet, **Settings** > **Devices & services** then shows "
-                "**Discovered: Codex**; choose **Add** to finish setup."
+                "Open the Codex app and choose **Open Web UI** to chat with Codex. "
+                "To use Codex in automations, restart Home Assistant once; a later restart loads the "
+                "integration for its actions and sensors. If Codex is not set up yet, "
+                "**Settings** > **Devices & services** then shows **Discovered: Codex**; choose **Add** "
+                "to finish setup."
             ),
         )
     if result.action == "updated":
@@ -275,6 +293,17 @@ def notice_for(result: SyncResult, app_version: str) -> tuple[str, str, str] | N
                 "Marketplace, HACS, a manual copy or an edit. The app left it as it is. Keep updating it the way you installed it, to the same version as "
                 f"the app ({app_version}). To let the app install and update it instead, remove it the way you "
                 "installed it, then restart the Codex app and Home Assistant."
+            ),
+        )
+    if result.action == "restore_failed":
+        return (
+            NOTICE_FAILED,
+            "Codex: the integration could not be restored",
+            (
+                f"The Codex integration folder at `{folder}` is missing. {result.detail}. "
+                "Check free space and write permissions in the configuration folder, then restart the Codex app. "
+                "Wait for the app to confirm the integration is back before restarting Home Assistant. "
+                "The previous version is kept in the app's backup storage."
             ),
         )
     if result.action == "failed":
@@ -384,8 +413,9 @@ def dismiss_notice(notification_id: str, token: str) -> bool:
 def read_state(state_path: Path) -> dict:
     """Return what earlier starts recorded about notices, or an empty record when there is none.
 
-    Keys: "kept_notice_version", the app version the 'left as installed' notice was shown for; and
-    "restart_notice", a restart notice [id, title, message] that has not been shown yet.
+    Keys: "kept_notice_version", the app version the 'left as installed' notice was shown for;
+    "restart_notice", a restart notice [id, title, message] that has not been shown yet; and
+    "failed_notice", present while an install failure notice may still be open in Home Assistant.
     """
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -395,9 +425,14 @@ def read_state(state_path: Path) -> dict:
 
 
 def write_state(state_path: Path, state: dict) -> None:
-    """Save the notice record; a failure is logged, and at worst a notice is shown again."""
+    """Save the notice record; a failure is logged, and at worst a notice is shown again.
+
+    The record is replaced by renaming, so a failed write on a full disk does not empty the earlier one.
+    """
+    new_path = state_path.with_suffix(".new")
     try:
-        state_path.write_text(json.dumps(state) + "\n", encoding="utf-8")
+        new_path.write_text(json.dumps(state) + "\n", encoding="utf-8")
+        os.replace(new_path, state_path)
     except OSError as exc:
         log(f"could not save {state_path}: {exc}")
 
@@ -430,9 +465,24 @@ def kept_notice_outdated(result: SyncResult, state: dict) -> bool:
     return result.action in ("current", "installed", "updated") and "kept_notice_version" in state
 
 
+def failed_notice_outdated(result: SyncResult, state: dict) -> bool:
+    """Return whether an install failure notice may still be open although the folder is right again.
+
+    A copy that was just written clears the notice without a record of it, because the full disk that
+    stopped the earlier copy can also have stopped the record from being saved.
+    """
+    return result.action in ("installed", "updated") or (result.action == "current" and "failed_notice" in state)
+
+
 def record_notice(result: SyncResult, app_version: str, state: dict, notice, shown: bool) -> dict:
-    """Return the notice record after this start: what was shown, and which restart notice is still owed."""
+    """Return the notice record after this start: what was shown, and which restart notice is still owed.
+
+    A failure notice is recorded even when Home Assistant did not confirm it: a request that timed out may
+    still have shown it, and dismissing a notice that is not there does nothing.
+    """
     state = dict(state)
+    if result.action in ("failed", "restore_failed"):
+        state["failed_notice"] = True
     if result.action == "foreign" and shown:
         state["kept_notice_version"] = app_version
     if notice is not None and notice[0] == NOTICE_RESTART:
@@ -485,6 +535,11 @@ def main(argv: list[str] | None = None) -> int:
     new_state = record_notice(result, app_version, state, notice, shown)
     if kept_notice_outdated(result, new_state) and token and dismiss_notice(NOTICE_KEPT, token):
         del new_state["kept_notice_version"]
+    if failed_notice_outdated(result, new_state):
+        if token and dismiss_notice(NOTICE_FAILED, token):
+            new_state.pop("failed_notice", None)
+        else:
+            new_state["failed_notice"] = True
     if new_state != state:
         write_state(NOTICE_STATE_PATH, new_state)
     return 0

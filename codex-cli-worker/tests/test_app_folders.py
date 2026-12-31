@@ -11,9 +11,9 @@ from test_server import server
 TESTS = Path(__file__).resolve().parent
 
 
-def real_paths(module) -> dict[str, Path]:
-    """Return the module-level paths of module that are below a real root."""
-    return {name: value for name, value in vars(module).items()
+def real_paths(holder) -> dict[str, Path]:
+    """Return the Path attributes of holder that are below a real root."""
+    return {name: value for name, value in vars(holder).items()
             if isinstance(value, Path) and any(value == root or root in value.parents for root in REAL_ROOTS)}
 
 
@@ -25,24 +25,25 @@ class IsolatedFolders(unittest.TestCase):
         self.base = Path(temp.name)
 
     def test_every_real_path_of_the_server_moves_below_the_temporary_folder(self):
-        before = real_paths(server)
-        self.assertIn("DATA_ROOT", before)
-        self.assertIn("CONFIG_ROOT", before)
-        self.assertIn("OLD_AUTH_QR_DIR", before)
+        before = real_paths(server.paths)
+        self.assertIn("data_root", before)
+        self.assertIn("config_root", before)
+        self.assertIn("old_auth_qr_dir", before)
         with isolated_app_folders(server, self.base):
+            self.assertEqual(real_paths(server.paths), {})
             self.assertEqual(real_paths(server), {})
-            self.assertEqual(server.DATA_ROOT, self.base / "data")
-            self.assertEqual(server.CODEX_HOME, self.base / "data" / "codex-home")
-            self.assertEqual(server.OLD_AUTH_QR_DIR, self.base / "homeassistant" / "www" / "codex_cli_auth")
+            self.assertEqual(server.paths.data_root, self.base / "data")
+            self.assertEqual(server.paths.codex_home, self.base / "data" / "codex-home")
+            self.assertEqual(server.paths.old_auth_qr_dir, self.base / "homeassistant" / "www" / "codex_cli_auth")
             self.assertEqual(server.task_root(), self.base / "data" / "codex_tasks")
-            self.assertEqual(server.interaction_logs.path, self.base / "data" / "interaction-diagnostics.json")
-        self.assertEqual(real_paths(server), before)
+            self.assertEqual(server.state.interaction_logs.path, self.base / "data" / "interaction-diagnostics.json")
+        self.assertEqual(real_paths(server.paths), before)
 
     def test_the_replacements_end_when_the_stack_closes(self):
         stack = isolated_app_folders(server, self.base)
-        self.assertEqual(server.DATA_ROOT, self.base / "data")
+        self.assertEqual(server.paths.data_root, self.base / "data")
         stack.close()
-        self.assertEqual(server.DATA_ROOT, Path("/data"))
+        self.assertEqual(server.paths.data_root, Path("/data"))
 
 
 class Snapshot(unittest.TestCase):

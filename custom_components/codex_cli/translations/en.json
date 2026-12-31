@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Codex",
-        "description": "Codex automatically detects the installed Codex for Home Assistant app and its generated worker API token."
+        "description": "The Codex integration automatically finds the installed Codex for Home Assistant app and creates a worker API token to connect to it."
       },
       "hassio_confirm": {
         "title": "Codex",
@@ -19,8 +19,13 @@
       }
     },
     "error": {
-      "cannot_connect": "Could not discover or connect to the Codex for Home Assistant app. Make sure it is installed, started, and has generated its worker API token.",
-      "invalid_auth": "The worker rejected its generated API token. Restart the Codex for Home Assistant app and try again."
+      "cannot_connect": "Could not discover or connect to the Codex for Home Assistant app. Make sure it is installed and running, then try again.",
+      "supervisor_unavailable": "Home Assistant could not get the app details from Supervisor. Check that Supervisor is available, then try again.",
+      "worker_pairing_failed": "The integration could not send the new worker API token to the Codex for Home Assistant app. Restart the app and try again.",
+      "app_not_installed": "Install the Codex for Home Assistant app and start it, then try again.",
+      "worker_unavailable": "The Codex worker did not return its status. Check that the Codex for Home Assistant app is running, then try again.",
+      "invalid_auth": "The worker rejected the API token created by the integration. Restart the Codex for Home Assistant app and try again.",
+      "reload_failed": "Home Assistant could not reload the Codex integration. Check the Home Assistant logs and try again."
     },
     "abort": {
       "already_configured": "Codex is already configured.",
@@ -68,6 +73,9 @@
       },
       "weekly_reset": {
         "name": "Weekly reset"
+      },
+      "disk_space": {
+        "name": "Disk space used"
       }
     },
     "binary_sensor": {
@@ -85,7 +93,7 @@
   "issues": {
     "codex_not_signed_in": {
       "title": "Codex is not signed in",
-      "description": "The Codex worker is reachable, but it is not signed in to ChatGPT, or its sign-in has expired or been revoked. Open the Codex panel in the sidebar and press Sign in: the page shows a code and a QR code for the ChatGPT sign-in page. You can also start the sign-in with the `codex_cli.start_login` action. This repair clears itself once the sign-in works."
+      "description": "The Codex worker needs to sign in to ChatGPT. Open the Codex panel in the sidebar and press Sign in: the page shows a code and a QR code for the ChatGPT sign-in page. You can also start the sign-in with the `codex_cli.start_login` action. This repair clears itself once the sign-in works."
     },
     "github_access_lost": {
       "title": "The Codex add-on's GitHub sign-in needs attention",
@@ -113,6 +121,26 @@
     }
   },
   "services": {
+    "start_task": {
+      "name": "Start task",
+      "description": "Start a new Codex task with the supplied prompt."
+    },
+    "get_login_status": {
+      "name": "Get sign-in status",
+      "description": "Get the worker’s current ChatGPT sign-in status."
+    },
+    "logout": {
+      "name": "Sign out",
+      "description": "Remove the worker’s saved Codex sign-in credentials."
+    },
+    "get_task": {
+      "name": "Get task",
+      "description": "Get the status and details of a Codex task by ID."
+    },
+    "cancel_task": {
+      "name": "Cancel task",
+      "description": "Request cancellation of a Codex task by ID."
+    },
     "continue_task": {
       "name": "Continue task",
       "description": "Send a new message to a saved Codex conversation.",

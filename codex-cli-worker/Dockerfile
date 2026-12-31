@@ -1,16 +1,16 @@
-# Base image pinned by digest (fatherdoctor fork, CG-6): the multi-arch index that
+# Base image pinned by digest: the multi-arch index that
 # ghcr.io/home-assistant/base:latest pointed to on 2026-11-06. Moving it is a release of ours.
 ARG BUILD_FROM=ghcr.io/home-assistant/base:latest@sha256:58422480a299b16b6ea376c2167463206d430619ed02b40cd687c8bd6875519e
 FROM $BUILD_FROM
 
 ARG BUILD_VERSION=dev
 ARG BUILD_ARCH=amd64
-# Codex CLI pinned (fatherdoctor fork, CG-6): the packaged build from OpenAI's GitHub release,
+# Codex CLI pinned: the packaged build from OpenAI's GitHub release,
 # checked against these SHA-256 sums. The npm build cannot run `codex remote-control`.
-ARG CODEX_VERSION=0.179.0
+ARG CODEX_VERSION=0.180.0
 ENV ADDON_VERSION=${BUILD_VERSION} CODEX_VERSION=${CODEX_VERSION}
-ARG CODEX_SHA256_AMD64=415bdd1152999b6d54c36986fb8f0b6fcf0ed6dfd1fdeab6f3137273cf1eb3cf
-ARG CODEX_SHA256_AARCH64=2e03124a73bd05e332fca1d82beccdcdc05890ec3629fba919aa4044bec7d179
+ARG CODEX_SHA256_AMD64=2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2
+ARG CODEX_SHA256_AARCH64=bb96fb69894e0047233cb116a231cb14048c48245dd3a78cc4133925e5c580d8
 
 LABEL \
     io.hass.version="${BUILD_VERSION}" \
@@ -118,14 +118,15 @@ RUN chmod 0555 /usr/share/ha_codex/hass_mcp_launch.py && chown root:root /usr/sh
 WORKDIR /data
 
 COPY run.sh /
-COPY server.py account_access.py safety_block.py codex_host.py starter_agents.md builtin_instructions.md /
+COPY server.py account_access.py auto_review.py safety_block.py codex_host.py codex_host_parts.py helper_activity.py starter_agents.md builtin_instructions.md /
 COPY interaction_diagnostics.py diagnostics_scrub.py /
 COPY exchange_wait.py /
+COPY exchange_types.py /
 COPY turn_answer.py /
 # The masks of every text the worker writes (masking.py), the checks at its door (request_access.py), the
 # attachment storage (uploads.py), the account's model list with its usage read (model_usage.py) and the
 # Codex device sign-in (worker_signin.py), which server.py imports by name.
-COPY masking.py request_access.py uploads.py model_usage.py worker_signin.py /
+COPY worker_constants.py worker_state.py masking.py secret_shapes.py request_access.py uploads.py model_usage.py worker_signin.py start_files.py notices.py codex_checks.py run_words.py model_settings.py task_records.py data_keeping.py disk_use.py activity_events.py routes_chats_parts.py routes_chats.py routes_control.py routes_worker.py message_session.py message_session_parts.py message_stop.py message_run.py message_queue.py /
 # Codex's managed requirements (the sandbox modes and approval policies a client may ask for) and managed
 # config (the tool keys kept out of commands), read-only, outside /homeassistant and every sandbox's writable roots.
 COPY gate/requirements.toml gate/managed_config.toml /etc/codex/
@@ -137,6 +138,7 @@ RUN chmod 0644 /etc/codex/requirements.toml /etc/codex/managed_config.toml /usr/
 # The GitHub sign-in: the worker side, the stdio tool Codex calls, git's askpass helper, and the
 # kit's push guard, read-only in /usr/share/ha_codex. Every push the worker makes for Codex runs that guard first.
 COPY github_access.py github_local.py github_options.py github_mcp.py /
+COPY github_access_parts.py /
 # The device sign-in, the HTTP wrapper and the private store, which github_access.py imports by name.
 COPY github_signin.py /
 # The reading of what a sign-in reaches (account, repositories, permissions), which github_access.py imports by name.
@@ -151,7 +153,7 @@ COPY push_guard.py /usr/share/ha_codex/push_guard.py
 RUN chmod 0555 /usr/local/bin/codex-github-askpass && chmod 0444 /usr/share/ha_codex/push_guard.py \
     && chown root:root /usr/local/bin/codex-github-askpass /usr/share/ha_codex/push_guard.py
 
-COPY app_paths.py ha_client.py old_path_scan.py media_files.py memory_home.py full_access.py core_address.py hass_mcp.py scheduling.py retention.py schedule_api.py scheduling_mcp.py approvals.py approval_words.py policy.py remote_host.py ha_data.py ha_data_mcp.py ha_docs.py tool_threads.py update_status.py task_store.py terminal_door.py terminal_session.py terminal_bridge.py /
+COPY app_paths.py ha_client.py old_path_scan.py media_files.py memory_home.py full_access.py core_address.py hass_mcp.py scheduling.py retention.py schedule_api.py scheduling_mcp.py approvals.py approvals_parts.py approval_words.py policy.py remote_host.py remote_host_parts.py ha_data.py ha_data_mcp.py ha_docs.py tool_threads.py update_status.py task_store.py terminal_door.py terminal_session.py terminal_bridge.py /
 COPY web /web
 # The app's first skills, which app_paths.py copies to /addon_config/skills once.
 COPY starter_skills /usr/share/ha_codex/starter_skills

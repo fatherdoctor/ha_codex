@@ -13,6 +13,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 SYNC_PATH = Path(__file__).resolve().parents[1] / "integration_sync.py"
+# integration_sync.py reads its folders from app_paths in the worker's folder; put that folder on the path
+# so the module loads here the way run.sh loads it, whether the suite runs this file with others or alone.
+sys.path.insert(0, str(SYNC_PATH.parent))
 SPEC = importlib.util.spec_from_file_location("integration_sync", SYNC_PATH)
 assert SPEC is not None and SPEC.loader is not None
 integration_sync = importlib.util.module_from_spec(SPEC)
@@ -213,18 +216,6 @@ class FailureTests(SyncTestCase):
         with patch.object(integration_sync.shutil, "copytree", side_effect=OSError(28, "No space left on device")):
             self.assert_old_folder_kept(self.sync())
 
-    def test_a_failed_swap_puts_the_old_folder_back(self):
-        """If the new folder cannot be renamed into place, the old folder is renamed back."""
-        real_rename = os.rename
-
-        def rename(src, dst):
-            if Path(src).name == "new":
-                raise OSError(13, "Permission denied")
-            return real_rename(src, dst)
-
-        with patch.object(integration_sync.os, "rename", side_effect=rename):
-            self.assert_old_folder_kept(self.sync())
-
     def test_leftover_folders_from_a_crash_are_replaced(self):
         """Folders left in the work folder by a start that stopped part way do not block the next sync."""
         for name in ("new", "old"):
@@ -310,11 +301,19 @@ class NoticeTests(unittest.TestCase):
         installed = self.notice("installed", version="0.2.0")
         updated = self.notice("updated", version="0.2.0", installed_version="0.1.0")
         self.assertEqual(installed[0], updated[0])
-        self.assertIn("Restart Home Assistant once", installed[2])
+        # The install notice starts with the chat; the restart is for automations, and a later restart
+        # loads the integration for its actions and sensors.
+        self.assertEqual(installed[1], "Codex is ready to chat")
+        self.assertTrue(installed[2].startswith("Open the Codex app and choose **Open Web UI**"))
+        self.assertIn("restart Home Assistant once", installed[2])
+        self.assertIn("actions and sensors", installed[2])
         self.assertIn("Discovered: Codex", installed[2])
         # After a stop between the two renames the folder is rewritten as "installed" for an integration that
         # may already be set up, so the text does not claim it is not.
         self.assertIn("If Codex is not set up yet", installed[2])
+        # The install notice names neither a version nor a folder path.
+        self.assertNotIn("0.2.0", installed[2])
+        self.assertNotIn("custom_components", installed[2])
         self.assertIn("from version 0.1.0", updated[2])
 
     def test_another_install_is_explained(self):
@@ -364,6 +363,60 @@ class MainTests(SyncTestCase):
         """Return the ids of the notifications shown."""
         return [p["notification_id"] for path, p in self.posts if path.endswith("persistent_notification/create")]
 
+    def test_a_failed_replacement_preserves_the_old_integration_until_retry(self):
+        real_rename = os.rename
+        for case, blocked in (
+            ("replacement only", {self.work / "new"}),
+            ("replacement and restore", {self.work / "new", self.work / "old"}),
+        ):
+            with self.subTest(case=case):
+                self.make_bundle("0.1.0", "old code")
+                self.sync("0.1.0")
+                self.make_bundle("0.2.0", "new code")
+                self.posts.clear()
+
+                def rename(src, dst):
+                    if dst == self.target and src in blocked:
+                        raise PermissionError(13, "Permission denied")
+                    return real_rename(src, dst)
+
+                with patch.object(integration_sync.os, "rename", side_effect=rename):
+                    self.assertEqual(integration_sync.main([]), 0)
+                self.assertEqual(self.notices(), [integration_sync.NOTICE_FAILED])
+                message = self.posts[-1][1]["message"].lower()
+                self.assertIn("permissions", message)
+                self.assertIn("restart the codex app", message)
+                if case == "replacement only":
+                    old_copy = self.target
+                    self.assertEqual(self.leftovers(), [])
+                else:
+                    self.assertFalse(self.target.exists())
+                    old_copy = self.work / "old"
+                    self.assertIn("missing", message)
+                    self.assertIn("backup", message)
+                    self.assertRegex(message, r"before restarting home assistant")
+                for folder in (old_copy, self.backup):
+                    self.assertEqual((folder / "__init__.py").read_text(), "old code")
+                    self.assertEqual(json.loads((folder / MARKER).read_text())["version"], "0.1.0")
+
+                if not self.target.exists():
+                    self.posts.clear()
+                    with patch.object(integration_sync, "tree_digest", side_effect=OSError(5, "Input/output error")):
+                        self.assertEqual(integration_sync.main([]), 0)
+                    self.assertEqual(self.notices(), [integration_sync.NOTICE_FAILED])
+                    retry_message = self.posts[-1][1]["message"].lower()
+                    self.assertIn("missing", retry_message)
+                    self.assertIn("before restarting home assistant", retry_message)
+                    self.assertFalse(self.target.exists())
+                    self.assertEqual((old_copy / "__init__.py").read_text(), "old code")
+
+                self.posts.clear()
+                self.assertEqual(integration_sync.main([]), 0)
+                self.assertEqual(self.notices(), [integration_sync.NOTICE_RESTART])
+                self.assertEqual((self.target / "__init__.py").read_text(), "new code")
+                self.assertEqual((self.backup / "__init__.py").read_text(), "old code")
+                self.assertEqual(self.leftovers(), [])
+
     def test_fresh_install_shows_the_restart_notice_and_leaves_discovery_to_announce(self):
         """A first start installs and asks for a restart; it does not post discovery, which --announce does."""
         self.assertEqual(integration_sync.main([]), 0)
@@ -387,8 +440,60 @@ class MainTests(SyncTestCase):
         integration_sync.main([])  # the app installs its own copy
         integration_sync.main([])  # and finds it current
         dismissed = [p["notification_id"] for path, p in self.posts if path.endswith("persistent_notification/dismiss")]
-        self.assertEqual(dismissed, [integration_sync.NOTICE_KEPT])
+        # The install also clears a failure notice that may be open; each notice is dismissed once.
+        self.assertCountEqual(dismissed, [integration_sync.NOTICE_KEPT, integration_sync.NOTICE_FAILED])
         self.assertNotIn("kept_notice_version", json.loads(self.state.read_text()))
+
+    def test_a_failure_notice_is_removed_once_the_install_works(self):
+        """After each start, only the notices that still apply are open in Home Assistant."""
+        failed, restart = integration_sync.NOTICE_FAILED, integration_sync.NOTICE_RESTART
+        no_copy = (integration_sync.shutil, "copytree")
+        no_read = (integration_sync, "tree_digest")
+        full_disk = (Path, "write_text")  # stops the copy and also the notice record
+        # Each start: what fails in it (None for nothing), whether Home Assistant takes a dismissal, and the
+        # notices open after it. The version before is the app's copy in place at first, or None for no folder.
+        cases = (
+            ("install", None, [(no_copy, True, {failed}), (None, True, {restart})]),
+            ("update", "0.1.0", [(no_copy, True, {failed}), (None, True, {restart})]),
+            ("current copy", "0.2.0", [(no_read, True, {failed}), (None, True, set())]),
+            ("record not saved", "0.1.0", [(full_disk, True, {failed}), (None, True, {restart})]),
+            ("failed dismissal", "0.1.0", [
+                (no_copy, True, {failed}), (None, False, {failed, restart}), (None, False, {failed, restart}),
+                (None, True, {restart}),
+            ]),
+            ("failed dismissal, record not saved", "0.1.0", [
+                (full_disk, True, {failed}), (None, False, {failed, restart}), (None, True, {restart}),
+            ]),
+            ("repeated failure", "0.1.0", [
+                (no_copy, True, {failed}), (no_copy, True, {failed}), (None, True, {restart}),
+                (no_read, True, {failed, restart}), (None, True, {restart}),
+            ]),
+        )
+        for case, before, starts in cases:
+            shutil.rmtree(self.target, ignore_errors=True)
+            self.state.unlink(missing_ok=True)
+            if before:
+                self.make_bundle(before, f"code {before}")
+                self.sync(before)
+            self.make_bundle("0.2.0", "code 0.2.0")
+            shown: set[str] = set()
+            for number, (fault, dismissal_accepted, expected) in enumerate(starts, 1):
+                def post(path, payload, token, accepted=dismissal_accepted, shown=shown):
+                    if path.endswith("persistent_notification/create"):
+                        shown.add(payload["notification_id"])
+                        return True
+                    if accepted:
+                        shown.discard(payload["notification_id"])
+                    return accepted
+
+                with self.subTest(case=case, start=number), \
+                        patch.object(integration_sync, "supervisor_post", side_effect=post):
+                    if fault:
+                        with patch.object(*fault, side_effect=OSError(28, "No space left on device")):
+                            self.assertEqual(integration_sync.main([]), 0)
+                    else:
+                        self.assertEqual(integration_sync.main([]), 0)
+                    self.assertEqual(shown, expected)
 
     def test_a_kept_notice_that_cannot_be_dismissed_is_tried_again(self):
         """If Core refuses the dismissal, the record stays and the next start tries again."""

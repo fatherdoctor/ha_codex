@@ -51,15 +51,15 @@ class LaunchTests(unittest.TestCase):
         """Run one exchange with a stub app server and return the command line the worker started."""
         task_id = "no-exec-task"
         proc = StubAppServer(THREAD_ID, ANSWER)
-        saved = server.tasks.get(task_id)
-        server.tasks[task_id] = {"task_id": task_id, "status": "queued"}
+        saved = server.state.tasks.get(task_id)
+        server.state.tasks[task_id] = {"task_id": task_id, "status": "queued"}
         try:
             with tempfile.TemporaryDirectory() as temp_dir, \
                  patch.object(server.store, "task_dir", return_value=Path(temp_dir) / task_id), \
                  patch.object(server.store, "save_index"), \
                  patch.object(server, "read_options", return_value={**options, "task_timeout_seconds": 30}), \
                  patch.object(server, "task_options", return_value=options), \
-                 patch.object(server, "background_task", return_value=background), \
+                 patch.object(server.notices_engine, "background_task", return_value=background), \
                  patch.object(server, "sandbox_readiness", return_value={"required": False, "ready": True}), \
                  patch.object(server, "codex_env", return_value={}), \
                  patch.object(server, "write_task_log"), \
@@ -68,16 +68,16 @@ class LaunchTests(unittest.TestCase):
                  patch.object(server, "refresh_usage_status_async"), \
                  patch.object(server.subprocess, "Popen", return_value=proc) as popen:
                 server.run_task(task_id, "Read the history")
-                self.assertEqual(server.tasks[task_id]["status"], "completed", server.tasks[task_id].get("details"))
+                self.assertEqual(server.state.tasks[task_id]["status"], "completed", server.state.tasks[task_id].get("details"))
             popen.assert_called_once()
             return list(popen.call_args.args[0])
         finally:
-            server.running_processes.pop(task_id, None)
-            server.approval_sessions.pop(task_id, None)
+            server.state.running_processes.pop(task_id, None)
+            server.state.approval_sessions.pop(task_id, None)
             if saved is None:
-                server.tasks.pop(task_id, None)
+                server.state.tasks.pop(task_id, None)
             else:
-                server.tasks[task_id] = saved
+                server.state.tasks[task_id] = saved
 
     def test_every_allowed_mode_starts_the_app_server(self) -> None:
         """Default, Read only and Auto-review, attended and scheduled, all start `codex app-server`."""

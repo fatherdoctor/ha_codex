@@ -1,4 +1,4 @@
-// Every code block in a chat message has a Copy button at its top left (CX-CODE-COPY). Run with
+// Every code block in a chat message has a Copy button at its top left. Run with
 // tests/web_fixture.py serving the page on port 9137.
 // 1. At phone and desktop width, each code block of the saved Markdown chat has one Copy button, reachable by
 //    keyboard and named "Copy code"; it sits at the left of the bar above the code and covers none of the code.

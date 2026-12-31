@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
+import socket
 import sys
 import tempfile
 import threading
@@ -35,6 +37,7 @@ class House:
         self.root = Path(folder.name)
         self.now = TUESDAY
         self.signed_in = True
+        self.gone = False  # Whether nothing listens on the host's socket.
         self.ran, self.limits, self.kept = [], {}, 0
         # For each command, its answers in turn; the last one repeats.
         self.answers = {"start": [GOOD], "stop": [(0, {"status": "stopped"})], "version": [RUNS],
@@ -48,7 +51,7 @@ class House:
             run=self.run, codex_home=self.root / "codex-home", state_path=self.saved, name_factory=lambda: "Kite house",
             signed_in=lambda: self.signed_in, workdir_factory=lambda: str(self.root), keep_folders=self.keep,
             zone=lambda: timezone.utc, clock=lambda: self.now, ticks=lambda: self.now, pause=self.pause,
-            private_socket_folder=self.root / "socket")
+            private_socket_folder=self.root / "socket", gone=lambda: self.gone)
         if copy:
             self.host.program.parent.mkdir(parents=True)
             self.host.program.write_text("a copy", encoding="utf-8")
@@ -327,6 +330,26 @@ class CheckTests(unittest.TestCase):
                 self.assertNotIn("can't reach", shown["message"])
                 self.assertEqual(set(house.ran), {"version", "start"}, "a check stops and replaces nothing")
 
+    def test_only_a_clear_no_of_the_sign_in_check_calls_it_signed_out(self):
+        # Each row: what the sign-in check says (None: it did not finish), the host, the state, the reason.
+        rows = (
+            (True, "connected", "ready", ""),
+            (True, "gone", "error", "host_down"),
+            (False, "connected", "error", "signed_out"),
+            (False, "gone", "error", "signed_out"),
+            (None, "connected", "ready", ""),
+            (None, "gone", "error", "host_down"),
+        )
+        for signed_in, there, state, reason in rows:
+            with self.subTest(signed_in=signed_in, host=there):
+                house = House(self)
+                self.assertEqual(house.started()["state"], "ready")
+                house.signed_in = signed_in
+                house.answers["version"] = [RUNS if there == "connected" else DOWN]
+                self.assertTrue(house.host.check())
+                shown = house.host.snapshot()
+                self.assertEqual((shown["state"], shown["down_reason"]), (state, reason))
+
     def test_a_host_that_runs_is_ready_only_while_it_is_connected(self):
         rows = (
             ("connecting", WAITING),
@@ -384,6 +407,85 @@ class CheckTests(unittest.TestCase):
                 house.host.watch(ended)
                 self.assertEqual(house.ran, commands)
                 self.assertEqual(house.kept, 24 * 60 + 1)
+
+
+class GoneSocketTests(unittest.TestCase):
+    """A host whose socket refuses the connection, or is gone, is looked at at once and started again."""
+
+    def test_the_probe_tells_a_socket_that_listens_from_one_that_does_not(self):
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            # The Home Assistant test plugin blocks sockets: allow the Unix socket only, the network stays blocked.
+            import pytest_socket
+            pytest_socket.socket_allow_hosts(["127.0.0.1"], allow_unix_socket=True)
+        folder = tempfile.TemporaryDirectory(dir="/tmp")  # A short path: a socket's name has a small limit.
+        self.addCleanup(folder.cleanup)
+        listening, closed = Path(folder.name) / "listening.sock", Path(folder.name) / "closed.sock"
+        server = socket.socket(socket.AF_UNIX)
+        self.addCleanup(server.close)
+        server.bind(str(listening))
+        server.listen(1)
+        left = socket.socket(socket.AF_UNIX)
+        left.bind(str(closed))
+        left.close()  # The file stays, as after a host that was killed.
+        rows = (("a host listens", listening, False), ("the host was killed", closed, True),
+                ("the socket is not there", Path(folder.name) / "none.sock", True))
+        for case, path, gone in rows:
+            with self.subTest(case=case):
+                self.assertEqual(remote_host.socket_gone(path), gone)
+
+    def test_a_look_after_a_refused_connection_starts_a_host_that_is_down(self):
+        # Each row: the case, the answers of Codex, signed in, whether it may start, the commands, the state at
+        # once, the state and the reason once a start is over.
+        look, start = ["version"], ["stop", "start", "version"]
+        rows = (
+            ("the host is gone and starts again", {"version": [DOWN, RUNS]}, True, True,
+             look + start, "starting", "ready", ""),
+            ("the host is gone and does not start", {"version": [DOWN], "start": [DOWN]}, True, True,
+             look + start, "starting", "error", "start_failed"),
+            ("the host is gone and no start is wanted", {"version": [DOWN]}, True, False,
+             look, "error", "error", "host_down"),
+            ("the host is gone and Codex is signed out", {"version": [DOWN]}, False, True,
+             [], "error", "error", "signed_out"),
+            ("the host still runs", {}, True, True, ["version", "start"], "ready", "ready", ""),
+        )
+        for case, answers, signed_in, may_start, commands, at_once, state, reason in rows:
+            with self.subTest(case=case):
+                house = House(self)
+                self.assertEqual(house.started()["state"], "ready")
+                house.ran.clear()
+                house.answers.update(answers)
+                house.signed_in = signed_in
+                self.assertEqual(house.host.revive(start=may_start), at_once)
+                shown = house.settled()
+                self.assertEqual(house.ran, commands)
+                self.assertEqual((shown["state"], shown["down_reason"]), (state, reason))
+                self.assertTrue(house.host.enabled(), "the saved choice stays")
+
+    def test_a_host_that_does_not_start_is_tried_again_an_hour_later(self):
+        house = House(self)
+        house.started()
+        house.answers.update({"version": [DOWN], "start": [DOWN]})
+        # Each row: the seconds since the first look, and the state that the look gives at once.
+        for seconds, at_once in ((0, "starting"), (60, "error"), (3599, "error"), (3600, "starting")):
+            with self.subTest(seconds=seconds):
+                house.now = TUESDAY + seconds
+                self.assertEqual(house.host.revive(), at_once)
+                self.assertEqual(house.settled()["state"], "error")
+
+    def test_the_loop_looks_at_once_when_the_socket_of_a_ready_host_is_gone(self):
+        house = House(self, enabled=True)
+        house.answers["version"] = [RUNS, DOWN, RUNS]  # The first check, the look after the probe, the new start.
+
+        def pause(event, seconds):
+            house.now += seconds
+            house.gone = house.now == TUESDAY + 60  # The host goes after the first check; the new one listens.
+            house.settled()  # A start that the look began is over before the next minute.
+            return house.now > TUESDAY + 3 * 60
+
+        house.host.pause = pause
+        house.host.watch(threading.Event())
+        self.assertEqual(house.ran, ["version", "start", "version", "stop", "start", "version"])
+        self.assertEqual(house.settled()["state"], "ready")
 
 
 class PrivateFilesTests(unittest.TestCase):

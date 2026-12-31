@@ -44,7 +44,7 @@ class OldChecksTests(unittest.TestCase):
         result = {"status": "completed", "summary": "Done", "verification": [copy.deepcopy(CHECK)],
                   "verification_attachments": []}
         result.update(changes)
-        server.tasks[self.task_id] = {
+        server.state.tasks[self.task_id] = {
             "task_id": self.task_id, "session_id": THREAD, "current_turn_id": self.turn_id, **copy.deepcopy(result),
             "turns": [{"turn_id": self.turn_id, "message": "Check the kitchen", **copy.deepcopy(result)}],
         }
@@ -81,7 +81,7 @@ class OldChecksTests(unittest.TestCase):
         for mode in server.protected_policy.MODES:
             with self.subTest(mode=mode):
                 self.save_old_chat(verification_attachments=[{"attachment_id": "a" * 32, "origin": "verification"}])
-                task = server.tasks[self.task_id]
+                task = server.state.tasks[self.task_id]
                 # The task-level fields still hold the checks of the first message when the second one starts.
                 task.update(status="queued", permission_mode=mode, current_turn_id="b" * 32)
                 task["turns"].append({"turn_id": "b" * 32, "message": "And now?", "status": "queued"})
@@ -90,7 +90,7 @@ class OldChecksTests(unittest.TestCase):
                 with patch.object(server.full_access, "is_on", return_value=True), \
                         patch.object(server.subprocess, "Popen", return_value=process) as popen:
                     server.run_task(self.task_id, "Check the kitchen", THREAD, "And now?")
-                task = server.tasks[self.task_id]
+                task = server.state.tasks[self.task_id]
                 self.assertEqual((task["status"], task["summary"]), ("completed", "All good"), task.get("details"))
                 self.assertEqual(process.params("thread/resume")["sandbox"],
                                  server.protected_policy.MODES[mode]["sandbox"])

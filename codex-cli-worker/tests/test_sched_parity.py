@@ -2,8 +2,9 @@
 
 The owner's rule: a schedule wakes a chat, and that chat can do what a chat on the page can do in the same
 permission mode. A scheduled run starts Codex with the page's command line, including Home Assistant MCP. The
-worker handles approval requests using the run's permission mode. On the page Codex's question waits for a person. In a scheduled run it is recorded and refused at once,
-so the run ends, says what needs a yes, and never holds back the next run.
+worker handles approval requests using the run's permission mode. On the page Codex's question waits for a person. In a
+scheduled run it is recorded and refused at once, so the run ends, says what needs a yes, and never holds back the next
+run. In Full access no step needs a yes, on the page or in a scheduled run.
 
 KeptDifferenceTests holds the differences that remain between a scheduled run and a chat on the page. Each one is
 a limit the app makes; removing one changes a test there.
@@ -88,7 +89,7 @@ class LaunchParityTests(unittest.TestCase):
             stack.enter_context(isolated_app_folders(server, temp))
             for name, value in replaced.items():
                 if name == "tasks":
-                    stack.enter_context(patch.dict(server.tasks, value, clear=True))
+                    stack.enter_context(patch.dict(server.state.tasks, value, clear=True))
                 else:
                     stack.enter_context(patch.object(server, name, return_value=value))
             for name in quiet:
@@ -119,7 +120,7 @@ class WorkerGateTests(unittest.TestCase):
     """The data socket serves a scheduled run's exchange_info under the same conditions as a page chat's."""
 
     def setUp(self):
-        patcher = patch.dict(server.tasks, {"run": scheduled_task(task_id="run", current_turn_id="turn")}, clear=True)
+        patcher = patch.dict(server.state.tasks, {"run": scheduled_task(task_id="run", current_turn_id="turn")}, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
         server.ha_data.begin("run")
@@ -147,7 +148,7 @@ class WorkerGateTests(unittest.TestCase):
         self.assertEqual(self.exchange(), {"status": "unavailable", "message": "Invalid or expired data request"})
 
     def test_a_cancelled_scheduled_run_reads_nothing(self):
-        server.tasks["run"]["cancellation_requested"] = True
+        server.state.tasks["run"]["cancellation_requested"] = True
         self.assertEqual(self.exchange(), {"status": "unavailable", "message": "Invalid or expired data request"})
 
 
@@ -161,7 +162,7 @@ class ModeTestCase(unittest.TestCase):
     def session_arguments(self, task, app_options=None):
         """Return the named arguments create_approval_session gives the session of this task."""
         process = type("Process", (), {"stdin": Mock(), "poll": lambda _: None})()
-        with patch.dict(server.tasks, {"t": task}, clear=True), \
+        with patch.dict(server.state.tasks, {"t": task}, clear=True), \
                 patch.object(server, "read_options", return_value=app_options or {}), \
                 patch.object(server, "AppServerSession") as session:
             server.create_approval_session("t", process, "Turn off the kitchen light", self.root / "final", None, {},
@@ -189,18 +190,17 @@ class ModeParityTests(ModeTestCase):
                 self.assertEqual(scheduled, self.mode_of(page_task(**PAGE_CHATS[name])))
                 self.assertEqual(scheduled, policy.MODES[background_mode])
 
-    def test_only_ask_for_approval_and_read_only_leave_the_question_to_a_person(self):
-        """There on-request with the user as reviewer: Codex asks, and no reviewer model answers for the person."""
+    def test_only_approve_for_me_leaves_the_question_to_a_reviewer_model(self):
+        """The others run on-request with the user as reviewer. In Full access the worker itself allows each step, and
+        only a tool's own question is for a person; the sandbox tells that mode from the other two."""
         self.full_access.return_value = True
         for name, background_mode in SCHEDULE_MODES.items():
             with self.subTest(mode=name):
                 settings = self.mode_of(scheduled_task(background_mode))
                 asks = (settings["approval_policy"], settings["approvals_reviewer"])
-                if background_mode in PERSON_MODES:
-                    self.assertEqual(asks, ("on-request", "user"))
-                else:
-                    self.assertEqual(settings, policy.MODES[background_mode])
-                    self.assertNotEqual(asks, ("on-request", "user"))
+                self.assertEqual(settings, policy.MODES[background_mode])
+                self.assertEqual(asks, ("on-request", "auto_review" if background_mode == "auto-review" else "user"))
+                self.assertEqual(settings["sandbox"] == "danger-full-access", background_mode == "full-access")
 
     def test_a_persons_message_in_a_chat_a_schedule_opened_runs_in_the_chats_mode(self):
         """The schedule's mode is for its run only: a wider or a narrower one does not change the person's message."""
@@ -347,10 +347,27 @@ class NeedsYesTests(ModeTestCase):
         """The worker's answers to Codex's requests."""
         return [message for message in self.writer.messages() if "result" in message]
 
-    def test_a_scheduled_run_is_refused_every_step_at_once(self):
-        """In each of the four modes, for a request that reaches the worker."""
+    def test_a_scheduled_run_in_full_access_is_allowed_every_step_at_once(self):
+        """Full access asks for no step, so nothing is recorded, nothing waits and the run goes on."""
         self.full_access.return_value = True
+        saved = []
+        session = self.start(scheduled_task("full-access"), saved.append)
+        steps = {**codex_requests("thread", "turn"), "restart": asking("tool", message=RESTART_QUESTION, _meta=tool_meta({}))}
+        for name, messages in steps.items():
+            with self.subTest(step=name):
+                for message in messages:
+                    session.receive(message)
+                kind = "tool" if name == "restart" else name
+                self.assertEqual(self.answers()[-1],
+                                 {"id": messages[-1]["id"], "result": decision_result(kind, "allow")})
+                self.assertFalse(session.waiting_for_user())
+        self.assertEqual((len(self.answers()), saved), (len(steps), []))
+
+    def test_a_scheduled_run_is_refused_every_step_at_once(self):
+        """In each mode but Full access, for a request that reaches the worker."""
         for name, background_mode in SCHEDULE_MODES.items():
+            if background_mode == "full-access":
+                continue  # The test above holds that mode.
             saved = []
             session = self.start(scheduled_task(background_mode), saved.append)
             for kind, messages in codex_requests("thread", "turn").items():
@@ -368,9 +385,10 @@ class NeedsYesTests(ModeTestCase):
 
     def test_a_scheduled_run_is_refused_a_restart_at_once(self):
         """A question about another write tool that reaches the worker is refused like the service call's."""
-        self.full_access.return_value = True
         message = asking("tool", message=RESTART_QUESTION, _meta=tool_meta({}))[-1]
         for name, background_mode in SCHEDULE_MODES.items():
+            if background_mode == "full-access":
+                continue  # Allowed at once there, as each other step.
             with self.subTest(mode=name):
                 saved = []
                 session = self.start(scheduled_task(background_mode), saved.append)
@@ -439,7 +457,7 @@ class StoppedEarlyTests(unittest.TestCase):
 
     def setUp(self):
         whole_runs.RunTests.setUp(self)
-        server.tasks.clear()
+        server.state.tasks.clear()
         worker = server.schedule_service.worker
         for target, name, value in (
                 (scheduling, "SCHEDULED_RUNS", True), (worker, "schedule_timezone", lambda: "UTC"),
@@ -450,16 +468,16 @@ class StoppedEarlyTests(unittest.TestCase):
         engine = server.schedule_service.engine()
         engine.store.save(proposal(name="Evening check"), owner=True, now=NOW)
         engine.tick(NOW + 3601)
-        (task_id, task), = server.tasks.items()
+        (task_id, task), = server.state.tasks.items()
         # Codex ends with a question; with a refused step that must not leave the run waiting either.
         codex = AskingAppServer("019fc242-910a-7c92-a17d-54c014e19fc4", {
             "status": "needs_input", "summary": "Three steps are left.", "question": "Shall I do them?", "details": ""})
         with patch.object(server.subprocess, "Popen", return_value=codex):
             server.run_task(task_id, task["prompt"])
-        server.active_task_runners.discard(task_id)  # The runner thread does this after run_task.
+        server.state.active_task_runners.discard(task_id)  # The runner thread does this after run_task.
         engine.tick(NOW + 7300)
 
-        task = server.tasks[task_id]
+        task = server.state.tasks[task_id]
         self.assertEqual(task["status"], "completed")
         steps = task["turns"][0]["needs_yes"]
         self.assertEqual([step["approval_id"] for step in steps], [item["approval_id"] for item in task["approvals"]])
@@ -478,7 +496,7 @@ class StoppedEarlyTests(unittest.TestCase):
         engine = server.schedule_service.engine()
         engine.store.save(proposal(name="Evening check"), owner=True, now=NOW)
         engine.tick(NOW + 3601)
-        (task_id, task), = server.tasks.items()
+        (task_id, task), = server.state.tasks.items()
         question = "Which door shall I check?"
         codex = StubAppServer("019fc242-910a-7c92-a17d-54c014e19fc4", {
             "status": "completed", "summary": "Two doors are open.", "question": "", "details": ""}, items=[{
@@ -486,10 +504,10 @@ class StoppedEarlyTests(unittest.TestCase):
                 "status": "completed", "arguments": {"question": question, "choices": ["Front", "Back"]}}])
         with patch.object(server.subprocess, "Popen", return_value=codex):
             server.run_task(task_id, task["prompt"])
-        server.active_task_runners.discard(task_id)  # The runner thread does this after run_task.
+        server.state.active_task_runners.discard(task_id)  # The runner thread does this after run_task.
         engine.tick(NOW + 7300)
 
-        task = server.tasks[task_id]
+        task = server.state.tasks[task_id]
         self.assertEqual((task["status"], task["question"], task["choices"]), ("completed", "", []))
         self.assertIn(question, task["details"])  # The chat shows it as text.
         runs = {run["task_id"]: run["status"] for run in engine.store.runs()}
@@ -507,11 +525,11 @@ class StoppedEarlyTests(unittest.TestCase):
         for now, switch, expected in ((NOW + 3601, False, "default"), (NOW + 7300, True, "full-access")):
             with self.subTest(switch=switch), patch.object(server.full_access, "is_on", return_value=switch):
                 engine.tick(now)
-                (task_id,) = [key for key, task in server.tasks.items() if task["status"] == "queued"]
+                (task_id,) = [key for key, task in server.state.tasks.items() if task["status"] == "queued"]
                 self.assertEqual(server.task_mode_settings(task_id), policy.MODES[expected])
                 self.assertEqual(engine.store.schedules()[0]["mode"], "full-access")
                 server.update_task(task_id, status="completed")
-                server.active_task_runners.discard(task_id)
+                server.state.active_task_runners.discard(task_id)
 
 
 class KeptDifferenceTests(ModeTestCase):
@@ -543,8 +561,9 @@ class KeptDifferenceTests(ModeTestCase):
     def test_a_scheduled_runs_question_sends_a_notice_that_waits_for_no_answer(self):
         """A page chat's question waits, with its choices (notify_question). A run has ended: one plain notice."""
         for name, task, waits in (("schedule", scheduled_task(), False), ("page", page_task(), True)):
-            with self.subTest(task=name), patch.dict(server.tasks, {"t": task}, clear=True), \
+            with self.subTest(task=name), patch.dict(server.state.tasks, {"t": task}, clear=True), \
                     patch.object(server, "schedule_name", return_value="Evening check"), \
+                    patch.object(server.notices_engine, "schedule_name", return_value="Evening check"), \
                     patch.object(server, "notify") as notice, patch.object(server, "notify_question") as question:
                 server.notify_task_outcome("t", "needs_input", "", question="Which door?", choices=["Front", "Back"])
                 self.assertEqual((question.call_count, notice.call_count), (1, 0) if waits else (0, 1))

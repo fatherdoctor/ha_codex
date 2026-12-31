@@ -7,7 +7,7 @@ from typing import Any
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, PERCENTAGE
+from homeassistant.const import EntityCategory, PERCENTAGE, UnitOfInformation
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -19,7 +19,7 @@ from .coordinator import CodexCliCoordinator
 PARALLEL_UPDATES = 0
 # The worker's prompt kinds; keep in step with PROMPT_KINDS in codex-cli-worker/server.py.
 PROMPT_KINDS = ("command", "command_input", "file_change", "other")
-# The task states the worker reports (TASK_STATUSES in codex-cli-worker/server.py); the Last task sensor is an
+# The task states the worker reports (TASK_STATUSES in codex-cli-worker/worker_constants.py); the Last task sensor is an
 # enum of these, and its state is unknown (None) while the worker has no task.
 TASK_STATES = ["queued", "running", "waiting_for_input", "completed", "failed", "cancelled"]
 AUTH_STATES = ["logged_in", "auth_file_present", "not_logged_in"]
@@ -42,6 +42,7 @@ async def async_setup_entry(
             CodexFiveHourResetSensor(coordinator, entry),
             CodexWeeklyLimitSensor(coordinator, entry),
             CodexWeeklyResetSensor(coordinator, entry),
+            CodexDiskSpaceSensor(coordinator, entry),
         ]
     )
 
@@ -182,9 +183,15 @@ class CodexAuthSensor(_CodexSensor):
         super().__init__(coordinator, entry, "auth_status")
 
     @property
-    def native_value(self) -> str:
-        """Return "logged_in", "auth_file_present" (saved credentials that fail the login check) or "not_logged_in"."""
+    def native_value(self) -> str | None:
+        """Return "logged_in", "auth_file_present" (saved credentials that fail the login check) or "not_logged_in".
+
+        None (unknown) when the worker's check did not finish. An older worker sends no status_known; its answer
+        is then read from the other fields alone.
+        """
         login = (self.coordinator.data or {}).get("codex_login") or {}
+        if login.get("status_known") is False:
+            return None
         if login.get("status_ok"):
             return "logged_in"
         if login.get("has_auth_file"):
@@ -257,6 +264,32 @@ class CodexFiveHourLimitSensor(_CodexSensor):
             "source": usage.get("source"),
             "note": usage.get("note"),
         }
+
+
+class CodexDiskSpaceSensor(_CodexSensor):
+    """Show how much disk space the add-on keeps in its own data folder."""
+
+    _attr_icon = "mdi:harddisk"
+    _attr_translation_key = "disk_space"
+    _attr_device_class = SensorDeviceClass.DATA_SIZE
+    _attr_native_unit_of_measurement = UnitOfInformation.BYTES
+    _attr_suggested_unit_of_measurement = UnitOfInformation.GIGABYTES
+    _attr_suggested_display_precision = 2
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: CodexCliCoordinator, entry: ConfigEntry) -> None:
+        """Initialize the sensor with the unique ID key "disk_space"."""
+        super().__init__(coordinator, entry, "disk_space")
+
+    @property
+    def native_value(self) -> int | None:
+        """Return the disk space the worker measured in bytes, or None (unknown) when it has not measured it.
+
+        An older worker sends no disk_used_bytes field, and a field that is no number stays unknown too, never 0.
+        """
+        data = self.coordinator.data or {}
+        value = data.get("disk_used_bytes")
+        return value if type(value) is int and value >= 0 else None
 
 
 def _parse_timestamp(value: Any) -> datetime | None:

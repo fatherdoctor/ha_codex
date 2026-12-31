@@ -144,11 +144,11 @@ class AccountAccessWorkerTests(unittest.TestCase):
     def test_successful_task_clears_only_its_own_recorded_signin(self):
         from test_server import server
         from unittest.mock import patch
-        with (patch.dict(server.task_sign_in_signatures, {'synthetic-task': 'synthetic-generation'}),
+        with (patch.dict(server.state.task_sign_in_signatures, {'synthetic-task': 'synthetic-generation'}),
               patch.object(server.account_access, 'successful_turn') as accepted):
             server.record_successful_sign_in('synthetic-task')
             accepted.assert_called_once_with('synthetic-generation')
-            self.assertNotIn('synthetic-task', server.task_sign_in_signatures)
+            self.assertNotIn('synthetic-task', server.state.task_sign_in_signatures)
 
 
     def test_daily_expiry_repair_signal_clears_after_a_matching_successful_turn(self):
@@ -159,7 +159,7 @@ class AccountAccessWorkerTests(unittest.TestCase):
         reader = Mock(side_effect=RuntimeError(PINNED_REFRESH_MESSAGES[0]))
         with (patch.object(server, '_auth_signature', return_value=signature),
               patch.object(server, 'codex_local_login_status', side_effect=lambda: dict(login)),
-              patch.dict(server.sign_in_check, {'result': '', 'auth_signature': None, 'checked_at': ''})):
+              patch.dict(server.state.sign_in_check, {'result': '', 'auth_signature': None, 'checked_at': ''})):
             check = AccountAccess(lambda: dict(login), reader, server._auth_signature, server.record_sign_in_check)
             check.refresh()
             self.assertTrue(check.snapshot(server.codex_login_status())['needs_sign_in'])
@@ -187,11 +187,11 @@ def status_from_usage_failure(error):
             ('integration_status', lambda: {}), ('remote_control_summary', lambda: {}),
             ('auth_status_payload', lambda: {})):
             stack.enter_context(patch.object(server, name, value))
-        stack.enter_context(patch.object(server, 'tasks', {}))
-        stack.enter_context(patch.object(server, 'message_queue', []))
-        stack.enter_context(patch.dict(server.sign_in_check,
+        stack.enter_context(patch.object(server.state, 'tasks', {}))
+        stack.enter_context(patch.object(server.state, 'message_queue', []))
+        stack.enter_context(patch.dict(server.state.sign_in_check,
                                       {'result': '', 'auth_signature': None, 'checked_at': ''}, clear=True))
-        stack.enter_context(patch.dict(server.usage_state, {'_refreshing': False}, clear=True))
+        stack.enter_context(patch.dict(server.state.usage_state, {'_refreshing': False}, clear=True))
         check = AccountAccess(server.codex_login_status, lambda: {}, server._auth_signature,
                               server.record_sign_in_check)
         stack.enter_context(patch.object(server, 'account_access', check))
@@ -237,7 +237,7 @@ class StatusUsageErrorTests(unittest.TestCase):
         from unittest.mock import patch
         from test_server import server
         private = 'SYNTHETIC_PRIVATE_ACCOUNT SYNTHETIC_PRIVATE_TOKEN'
-        with patch.dict(server.usage_state, {'error': private, 'rate_limits_error': private,
+        with patch.dict(server.state.usage_state, {'error': private, 'rate_limits_error': private,
                                             'rate_limits_error_category': private, 'raw_excerpt': private}, clear=True):
             payload = server.usage_status_payload()
         self.assertNotIn('SYNTHETIC_PRIVATE', json.dumps(payload))
@@ -253,11 +253,11 @@ class RunTaskSignInRecoveryTests(unittest.TestCase):
         fixture = approval_api.ApprovalRunTests('test_failed_turn_still_reviews_edits_and_recovery')
         fixture.setUp()
         try:
-            server.CODEX_HOME.mkdir(parents=True)
-            (server.CODEX_HOME / 'auth.json').write_text('{}')
-            fixture.stack.enter_context(patch.dict(server.sign_in_check,
+            server.paths.codex_home.mkdir(parents=True)
+            (server.paths.codex_home / 'auth.json').write_text('{}')
+            fixture.stack.enter_context(patch.dict(server.state.sign_in_check,
                 {'result': '', 'auth_signature': None, 'checked_at': ''}, clear=True))
-            fixture.stack.enter_context(patch.object(server, 'task_sign_in_signatures', {}))
+            fixture.stack.enter_context(patch.object(server.state, 'task_sign_in_signatures', {}))
             # The fake process answers one exchange on its own connection: the option-off start path.
             fixture.options['warm_start'] = False
             fixture.stack.enter_context(patch.object(server, 'codex_local_login_status',
@@ -291,7 +291,7 @@ class RunTaskSignInRecoveryTests(unittest.TestCase):
             process.stdout = Responses()
             fixture.stack.enter_context(patch.object(server.subprocess, 'Popen', return_value=process))
             server.run_task('task', 'Inspect the sample configuration.')
-            return dict(server.tasks['task']), check.snapshot(server.codex_login_status())
+            return dict(server.state.tasks['task']), check.snapshot(server.codex_login_status())
         finally:
             fixture.doCleanups()
 

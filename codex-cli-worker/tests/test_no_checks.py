@@ -63,7 +63,7 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
         )
         with patch.object(server.subprocess, "Popen", return_value=process), self.home_assistant_calls() as calls:
             server.run_task(self.task_id, "Add a view to my dashboard")
-        task = server.tasks[self.task_id]
+        task = server.state.tasks[self.task_id]
         self.assertEqual(calls, [])
         self.assertEqual((task["status"], task["summary"], task["details"]), ("completed", "Added the view", "Notes"))
         self.assertEqual(task["lovelace_results"], [])
@@ -93,7 +93,7 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
         }
         with self.codex_that_edits_nothing(outside_writes=outside), self.home_assistant_calls() as calls:
             server.run_task(self.task_id, "What does the kitchen dashboard show?")
-        task = server.tasks[self.task_id]
+        task = server.state.tasks[self.task_id]
         self.assertEqual(calls, [])
         self.assertEqual(task["lovelace_results"], [])
         self.assertEqual(task["status"], "completed")
@@ -110,7 +110,7 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
         outside = {"automations.yaml": "- alias: [broken\n", "configuration.yaml": "homeassistant: {\n"}
         with self.codex_that_edits_nothing(outside_writes=outside), self.home_assistant_calls() as calls:
             server.run_task(self.task_id, "How many automations do I have?")
-        task = server.tasks[self.task_id]
+        task = server.state.tasks[self.task_id]
         self.assertEqual(calls, [])
         self.assertEqual(task["status"], "completed")
         self.assertEqual(task["error"], "")
@@ -122,7 +122,7 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
     def test_codex_checks_yaml_with_the_cli(self):
         """The options for the app's own check and save are gone; the instructions give both jobs to Codex."""
         for option in ("config_check", "auto_save_lovelace"):
-            self.assertNotIn(option, server.DEFAULT_OPTIONS)
+            self.assertNotIn(option, server.state.default_options)
             self.assertNotIn(f"  {option}:", (WORKER / "config.yaml").read_text(encoding="utf-8"))
         instructions = server.build_page_instructions()
         self.assertIn("The worker checks nothing after you finish", instructions)
@@ -137,8 +137,8 @@ class NoChecksAfterTheTurnTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             agents = root / "addon_config" / "AGENTS.md"
-            with patch.multiple(server, AGENTS_PATH=agents, CODEX_CONFIG_PATH=root / "codex-home" / "config.toml",
-                                LEGACY_AGENTS_PATH=root / "homeassistant" / "AGENTS.md"), \
+            with patch.multiple(server.paths, agents_path=agents, codex_config_path=root / "codex-home" / "config.toml",
+                                legacy_agents_path=root / "homeassistant" / "AGENTS.md"), \
                  contextlib.redirect_stdout(io.StringIO()):
                 self.assertTrue(server.write_starter_agents_file())
             written = " ".join(agents.read_text(encoding="utf-8").split())

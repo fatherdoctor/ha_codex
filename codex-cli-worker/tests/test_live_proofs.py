@@ -1,4 +1,4 @@
-"""Proofs P1 to P7, P9 and P10 of the long-lived Codex design, and P11 and P12, run against the pinned Codex CLI.
+"""Proofs P1 to P7, P9 and P10 of the long-lived Codex design, and P11 to P13, run against the pinned Codex CLI.
 
 The design keeps one `codex app-server` process alive and runs each chat as a thread in
 it. Before any of that is built, these tests check what the design assumes about the pinned program:
@@ -25,8 +25,14 @@ it. Before any of that is built, these tests check what the design assumes about
   network request: the same command does not ask again in that thread, and a different command does.
 - P12: Codex writes its memory folder (memory_home.py) with no question when it is the last writable root, also through
   the links at its old places, and Codex's settings beside it stay read-only.
+- P13: a turn that runs takes one more text with `turn/steer` (approvals.AppServerSession.steer sends it): the answer
+  names the running turn, the added text reaches the model before the turn completes, a stale turn id is refused, and
+  the worker's own session steers the same live turn, bound to one session, one thread and the expected turn.
 
-P8 (the sandbox and the worker's sockets) is in test_sandbox_sockets.py.
+P8 (the sandbox and the worker's sockets) is in test_sandbox_sockets.py. P13, and the checks of the git identities in
+the sandbox and of what AppServer.close ends, stand in test_live_proofs_third.py, with the stand-in only those
+checks use; the helpers and the stand-ins the proofs share stay here, and so does the check of the Bubblewrap probe
+below, which reads the probe of this file.
 
 RemoteControlCommands runs Codex's own Remote Control commands without an account. What they answer is
 written in docs/design/remote-control-commands.md.
@@ -68,7 +74,7 @@ from unittest.mock import patch
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 
-PINNED_VERSION = "0.179.0"
+PINNED_VERSION = "0.180.0"
 CODEX = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
 MODEL = "gpt-5.1-codex"
 WAIT = 45
@@ -658,60 +664,8 @@ def wait_ready(app: AppServer, names: list[str], after: int) -> float:
     return time.monotonic() - begin
 
 
-STAND_IN = """\
-import os, subprocess, sys, time
-from pathlib import Path
-
-# Two writers that keep adding files under the stand-in's CODEX_HOME, as Codex's plugin clone does:
-# one in a session of its own, still a child here, and one whose parent exits at once, so it leaves this tree.
-home = Path(os.environ["CODEX_HOME"])
-writer = ("import itertools, sys, time\\n"
-          "for n in itertools.count():\\n"
-          "    open(f'{sys.argv[1]}/{n}', 'w').close(); time.sleep(0.02)\\n")
-(home / "own").mkdir()
-(home / "orphan").mkdir()
-own = subprocess.Popen([sys.executable, "-c", writer, str(home / "own")], start_new_session=True,
-                       stdout=subprocess.DEVNULL)
-launcher = subprocess.Popen([sys.executable, "-c",
-                             "import subprocess, sys; "
-                             "print(subprocess.Popen(sys.argv[1:], stdout=subprocess.DEVNULL).pid)",
-                             sys.executable, "-c", writer, str(home / "orphan")], stdout=subprocess.PIPE, text=True)
-orphan = int(launcher.communicate()[0])
-(home / "pids").write_text(f"{own.pid} {orphan}")
-sys.stdin.read()
-"""
-
-
-@unittest.skipUnless(os.environ.get("HA_TEST_REQUIRE_CODEX") == "1", "requires the built worker image")
-class SandboxGitIdentity(unittest.TestCase):
-    def test_git_resolves_worker_and_repository_identities_in_the_sandbox(self) -> None:
-        import server
-
-        cache = Path.home() / ".cache"
-        cache.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=cache) as folder:
-            root = Path(folder)
-            home = root / "data" / "codex-home"
-            home.mkdir(parents=True)
-            with (patch.multiple(server, DATA_ROOT=home.parent, CODEX_HOME=home),
-                  patch.object(server, "read_options", return_value={})):
-                server.write_git_identity_defaults({})
-                env = server.codex_env()
-            checkout = root / "checkout"
-            subprocess.run(["git", "init", "-q", str(checkout)], check=True)
-            # Git reports the identities it would put on a commit. This works with read-only .git metadata.
-            for identity in ("ChatGPT Codex <noreply@openai.com>", "Example Project <project@example.invalid>"):
-                if identity.startswith("Example"):
-                    subprocess.run(["git", "config", "user.name", "Example Project"], cwd=checkout, check=True)
-                    subprocess.run(["git", "config", "user.email", "project@example.invalid"], cwd=checkout, check=True)
-                result = subprocess.run(
-                    [CODEX, "sandbox", "--config", 'sandbox_mode="read-only"', "--", "sh", "-ec",
-                     "git var GIT_AUTHOR_IDENT && git var GIT_COMMITTER_IDENT"],
-                    cwd=checkout, env=env, text=True, capture_output=True, timeout=30,
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                identities = [line.rsplit(" ", 2)[0] for line in result.stdout.splitlines()]
-                self.assertEqual(identities, [identity, identity])
+THREAD = {"cwd": None, "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "user",
+          "model": MODEL}
 
 
 class NetworkNamespaceProbe(unittest.TestCase):
@@ -736,53 +690,9 @@ class NetworkNamespaceProbe(unittest.TestCase):
         self.assertEqual(self.probe(None), "")
 
 
-class CloseWaitsForChildren(unittest.TestCase):
-    """AppServer.close ends what the app-server started, so tearDown can remove the folder.
-
-    A stand-in for the codex binary starts two writers and exits when its input closes; no Codex is needed.
-    """
-
-    def test_close_ends_the_children_before_the_folder_goes(self) -> None:
-        temporary = tempfile.TemporaryDirectory(prefix="ha-live-proofs-close-")
-        self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
-        (root / "workspace").mkdir()
-        program = root / "codex"
-        program.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
-        program.chmod(0o755)
-        model = type("Model", (), {"base_url": "http://127.0.0.1:9/v1"})()
-        # The stand-in's writers never end on their own, so close always waits out the first grace period of
-        # end_processes (5 s by default) before it sends SIGTERM. Give that period 0.3 s here.
-        real_end_processes = end_processes
-
-        def quick_end_processes(processes: set[tuple[int, str]]) -> None:
-            real_end_processes(processes, timeout=0.3)
-
-        # The patch stays on until the test ends, because close runs after the constructor.
-        patcher = patch.dict(globals(), {"CODEX": str(program), "end_processes": quick_end_processes})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        app = AppServer(root, model)
-        self.addCleanup(app.close)
-        pids = root / "codex-home" / "pids"
-        deadline = time.monotonic() + WAIT
-        while not pids.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        writers = [int(pid) for pid in pids.read_text().split()]
-        self.assertTrue(all(pid_alive(pid) for pid in writers), writers)
-        app.close()
-        self.assertFalse([pid for pid in writers if pid_alive(pid)], "a child of the app-server outlived close")
-        app.close()
-        temporary.cleanup()
-        self.assertFalse(root.exists())
-
-
-THREAD = {"cwd": None, "sandbox": "workspace-write", "approvalPolicy": "on-request", "approvalsReviewer": "user",
-          "model": MODEL}
-
-
 def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None) -> unittest.TestSuite:
-    """Run test_live_proofs_more.py and test_live_two_clients.py too when unittest loads this file and not those.
+    """Run test_live_proofs_more.py, test_live_two_clients.py, test_live_two_clients_more.py and
+    test_live_proofs_third.py too when unittest loads this file and not those.
 
     The Verification checks container job names this file only, and `discover -p test_live_proofs.py` finds this
     file only. Discovery with a pattern that also fits another file finds it itself, so that one is not added then.
@@ -790,7 +700,7 @@ def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: 
     their proofs would run twice.
     """
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    for name in ("test_live_proofs_more", "test_live_two_clients"):
+    for name in ("test_live_proofs_more", "test_live_two_clients", "test_live_two_clients_more", "test_live_proofs_third"):
         if pattern is None or not fnmatch.fnmatch(f"{name}.py", pattern):
             tests.addTests(loader.loadTestsFromModule(importlib.import_module(name)))
     return tests

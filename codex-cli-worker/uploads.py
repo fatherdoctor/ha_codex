@@ -1,10 +1,14 @@
 """The attachments of a chat: the files a person sends with a message, the pictures Codex makes, the records that
 describe them, their daily removal and the one-time move of uploads older versions kept in the task folder.
 
-The class holds the storage and takes what it uses from the worker as arguments: the folders and the limits, the
-task folder look-ups, the chat records with their lock, and the writer of a document. Each argument is a small
-function that reads the name in server.py at the moment of the call, so a test that replaces a name on server
-reaches the moved code too. The state (the tasks, the lock) stays in server.py; this module never imports it.
+The class holds the storage and takes what it uses from the worker as arguments: the folders, the state, the chat
+store, the clock and the redactor. The task folders are the store's own look-ups (store.task_dir and store.run_dir,
+the same ones TaskRecords makes). The rollout lookup, the file hash and the plain-folder check are plain functions
+of task_records and start_files, and the log line is written through task_records.write_task_log with the clock and
+the redactor as its inputs; each is read at the moment of the call, so a test that replaces it there reaches this
+code too. The daily removal, cleanup_attachments, is a plain function of this module that takes the folders; the
+cleanup loop in data_keeping.py calls it directly. The state (the tasks, the lock) stays in server.py; this module
+never imports it.
 """
 from __future__ import annotations
 
@@ -19,7 +23,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 import media_files
+import start_files
+import task_records
 import task_store
+import worker_constants
+from worker_constants import TASK_ID_RE, UPLOADS_PER_MESSAGE_MAX, UPLOAD_NAME_MAX_LENGTH, UUID_RE
+from worker_state import WorkerPaths, WorkerState
 
 # Built-in Codex image generation writes files under CODEX_HOME and records
 # each result in the session rollout; the app server's item events do not report it.
@@ -33,6 +42,80 @@ IMAGE_SIGNATURES = (
 UPLOAD_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 DOCUMENT_SUFFIXES = frozenset({'.txt', '.md', '.yaml', '.yml', '.json', '.csv', '.log',
                                '.py', '.js', '.html', '.css', '.xml', '.pdf'})
+# Why a generated picture is not in the reply; left_out_note turns these into the sentence a person reads.
+PICTURE_TOO_LARGE = "larger than the size limit"
+PICTURE_PAST_COUNT = "attachment limit reached"
+
+
+def left_out_note(omitted: list[str]) -> str:
+    """Say how many generated pictures a reply left out, why, and what to ask for; empty when none was left out."""
+    if not omitted:
+        return ""
+    size = f"{worker_constants.ATTACHMENT_MAX_BYTES / (1024 * 1024):g} MB"
+    reasons = (
+        (PICTURE_TOO_LARGE, f"larger than {size}", "ask for a smaller picture"),
+        (PICTURE_PAST_COUNT, f"over the limit of {worker_constants.ATTACHMENTS_PER_TURN_MAX} for one reply",
+         "ask for the rest in a separate request"),
+    )
+    causes = []
+    advice = []
+    for reason, cause, step in reasons:
+        count = omitted.count(reason)
+        if count:
+            subject = "it is" if len(omitted) == 1 else f"{count} {'is' if count == 1 else 'are'}"
+            causes.append(f"{subject} {cause}")
+            advice.append(step)
+    total = "1 picture was" if len(omitted) == 1 else f"{len(omitted)} pictures were"
+    steps = ", or ".join(advice)
+    return f"{total} left out of this reply: {' and '.join(causes)}. {steps[:1].upper()}{steps[1:]}."
+
+
+def cleanup_attachments(paths: WorkerPaths, now: float | None = None) -> int:
+    """Delete attachments a person uploaded more than ATTACHMENT_KEEP_DAYS days ago; return how many.
+
+    The age is the file's own modified time. Folders left empty are removed too, on the
+    run after they were last changed by an hour or more.
+
+    A message waiting in the queue is no exception to the age: the queue reads every file its message recorded
+    before the message starts, and one whose file is gone here does not start. It keeps the message and names the
+    files, so the person can attach them again (message_queue.missing_upload_names).
+    """
+    now_time = time.time() if now is None else now
+    cutoff = now_time - worker_constants.ATTACHMENT_KEEP_DAYS * 86400
+    removed = 0
+    if not paths.attachments_root.is_dir():
+        return 0
+    for path in sorted(paths.attachments_root.rglob("*"), reverse=True):
+        try:
+            if path.is_symlink():
+                continue
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+            elif path.is_dir() and path.stat().st_mtime < now_time - worker_constants.ATTACHMENT_FOLDER_GRACE_SECONDS:
+                # A folder changed in the last hour stays: a new upload's folder is empty for
+                # a moment before its file is written, and a folder just emptied here is
+                # removed by the next run. Fails, and is skipped, while the folder holds anything.
+                path.rmdir()
+        except OSError:
+            continue
+    if removed:
+        print(f"Removed {removed} attachment(s) older than {worker_constants.ATTACHMENT_KEEP_DAYS} days.", flush=True)
+    return removed
+
+
+def attachment_base(
+    paths: WorkerPaths, task_dir: Callable[[str], Path], task_id: str, attachment: dict[str, Any],
+) -> Path:
+    """Return the folder an attachment record's relative path starts from.
+
+    task_dir is called only for a record without a store, which an older version kept in the task's folder.
+    """
+    if attachment.get("store") == "data":
+        return paths.attachments_root / task_id
+    if attachment.get("store") == "media":
+        return media_files.files_root(paths.codex_workdir)
+    return task_dir(task_id)
 
 
 class Uploads:
@@ -40,72 +123,56 @@ class Uploads:
 
     def __init__(
         self,
-        attachments_root: Callable[[], Path],
-        attachment_max_bytes: Callable[[], int],
-        attachments_per_turn_max: Callable[[], int],
-        upload_max_bytes: Callable[[], int],
-        attachment_keep_days: Callable[[], int],
-        attachment_folder_grace_seconds: Callable[[], int],
-        task_id_re: Callable[[], Any],
-        codex_home: Callable[[], Path],
-        codex_workdir: Callable[[], Path],
-        uploads_per_message_max: Callable[[], int],
-        upload_name_max_length: Callable[[], int],
-        get_task_dir: Callable[[str], Path],
-        get_run_dir: Callable[[str], Path],
-        session_rollout_path: Callable[[str], Path | None],
-        is_plain_folder: Callable[[Path], bool],
-        write_task_log: Callable[[str, str, str], None],
-        file_hash: Callable[[Path], str],
+        paths: WorkerPaths,
+        state: WorkerState,
+        store: task_store.TaskStore,
         utc_now: Callable[[], str],
-        task_turns: Callable[[dict[str, Any]], list[dict[str, Any]]],
-        tasks: Callable[[], dict[str, Any]],
-        lock: Callable[[], Any],
-        write_uploaded_document: Callable[[str, str, Any, bytes], tuple[str, Path, str]],
+        redact: Callable[[str], str],
     ) -> None:
-        """Keep the readers; each reads the name in server.py at the moment of the call.
+        """Keep the folders, the state, the store, the clock and the redactor.
 
-        The reader of a moved check (write_uploaded_document) is kept under its own attribute name, because the
-        class holds the check itself as a method of that name.
+        The task folders are the store's own look-ups, the same ones TaskRecords makes. The clock and the redactor
+        are inputs of the log line, which this module writes through task_records.write_task_log.
         """
-        self.attachments_root = attachments_root
-        self.attachment_max_bytes = attachment_max_bytes
-        self.attachments_per_turn_max = attachments_per_turn_max
-        self.upload_max_bytes = upload_max_bytes
-        self.attachment_keep_days = attachment_keep_days
-        self.attachment_folder_grace_seconds = attachment_folder_grace_seconds
-        self.task_id_re = task_id_re
-        self.codex_home = codex_home
-        self.codex_workdir = codex_workdir
-        self.uploads_per_message_max = uploads_per_message_max
-        self.upload_name_max_length = upload_name_max_length
-        self.get_task_dir = get_task_dir
-        self.get_run_dir = get_run_dir
-        self.session_rollout_path = session_rollout_path
-        self.is_plain_folder = is_plain_folder
-        self.write_task_log = write_task_log
-        self.file_hash = file_hash
+        self._paths = paths
+        self._state = state
+        self._store = store
         self.utc_now = utc_now
-        self.task_turns = task_turns
-        self.tasks = tasks
-        self.lock = lock
-        self.write_uploaded_document = write_uploaded_document
+        self._redact = redact
+
+    def write_task_log(self, task_id: str, stream: str, text: str) -> None:
+        """Append a redacted, timestamped line to the codex.log in the task's folder."""
+        task_records.write_task_log(self._store.task_dir(task_id), stream, text, clock=self.utc_now, redact=self._redact)
 
     def upload_dir(self, task_id: str, turn_id: str) -> Path:
         """Return the folder that holds the files a person attached to one message."""
-        return self.attachments_root() / task_id / turn_id
+        return self._paths.attachments_root / task_id / turn_id
 
     def attachment_base(self, task_id: str, attachment: dict[str, Any]) -> Path:
-        """Return the folder an attachment record's relative path starts from."""
-        if attachment.get("store") == "data":
-            return self.attachments_root() / task_id
-        if attachment.get("store") == "media":
-            return media_files.files_root(self.codex_workdir())
-        return self.get_task_dir(task_id)
+        """Return the folder an attachment record's relative path starts from (the plain function of this module)."""
+        return attachment_base(self._paths, self._store.task_dir, task_id, attachment)
 
     def generated_images_dir(self, session_id: str) -> Path:
         """Codex saves built-in image generation output here by default."""
-        return self.codex_home() / "generated_images" / session_id
+        return self._paths.codex_home / "generated_images" / session_id
+
+    def remove_session_files(self, session_id: str) -> None:
+        """Best-effort removal of the Codex session a deleted chat could resume."""
+        if not session_id:
+            return
+        rollout = task_records.session_rollout_path(self._paths.codex_home, session_id)
+        targets = [rollout] if rollout else []
+        images = self.generated_images_dir(session_id)
+        if UUID_RE.fullmatch(session_id) and images.is_dir():
+            targets.append(images)
+        for target in targets:
+            try:
+                if target.is_dir():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+            except OSError as exc:
+                print(f"Could not remove session data {target}: {exc}", flush=True)
 
     def image_generation_items(self, session_id: str) -> list[dict[str, Any]]:
         """Return the image generation items recorded in a session rollout.
@@ -113,7 +180,7 @@ class Uploads:
         Each `item_completed` event carries the saved path, the revised prompt and
         the inline result. Later records for the same item id replace earlier ones.
         """
-        rollout = self.session_rollout_path(session_id) if session_id else None
+        rollout = task_records.session_rollout_path(self._paths.codex_home, session_id) if session_id else None
         if rollout is None:
             return []
         items: dict[str, dict[str, Any]] = {}
@@ -166,15 +233,43 @@ class Uploads:
                     return path
             except OSError:
                 pass
-        result = str(item.get("result") or "")
-        if result.startswith("data:"):
-            result = result.split(",", 1)[-1]
-        if not result or len(result) > self.attachment_max_bytes() * 4 // 3 + 4:
+        result = self._inline_result(item)
+        if not result or self._inline_too_long(result):
             return None
         try:
             return base64.b64decode(result, validate=True)
         except (ValueError, binascii.Error):
             return None
+
+    def _inline_result(self, item: dict[str, Any]) -> str:
+        """Return the base64 text of an item's inline result, without a data URL prefix."""
+        result = str(item.get("result") or "")
+        return result.split(",", 1)[-1] if result.startswith("data:") else result
+
+    def _inline_too_long(self, result: str) -> bool:
+        """Whether base64 text is certain to hold more bytes than the size limit, so it is not decoded."""
+        return len(result) > worker_constants.ATTACHMENT_MAX_BYTES * 4 // 3 + 4
+
+    def _size_and_header(self, source: Path | bytes) -> tuple[int, bytes]:
+        """Return the size of a picture and the first bytes that tell its type."""
+        if isinstance(source, Path):
+            size = source.stat().st_size
+            with source.open("rb") as handle:
+                return size, handle.read(16)
+        return len(source), source[:16]
+
+    def _picture_too_large(self, source: Path | bytes | None, item: dict[str, Any]) -> bool:
+        """Whether an item that was not stored is a real picture over the size limit, not unusable content."""
+        if source is not None:
+            size, header = self._size_and_header(source)
+            return size > worker_constants.ATTACHMENT_MAX_BYTES and self.sniff_image(header) is not None
+        result = self._inline_result(item)
+        if not self._inline_too_long(result):
+            return False
+        try:
+            return self.sniff_image(base64.b64decode(result[:24], validate=True)) is not None
+        except (ValueError, binascii.Error):
+            return False
 
     def _write_attachment_file(
         self, task_id: str, source: Path | bytes, turn_id: str | None = None, *, uploaded: bool = False,
@@ -186,15 +281,9 @@ class Uploads:
         the content is empty, too large, or not a supported image.
         Failed writes attempt to remove partial files before re-raising the original error.
         """
-        if isinstance(source, Path):
-            size = source.stat().st_size
-            with source.open("rb") as handle:
-                header = handle.read(16)
-        else:
-            size = len(source)
-            header = source[:16]
+        size, header = self._size_and_header(source)
         sniffed = self.sniff_image(header)
-        if sniffed is None or size == 0 or size > self.attachment_max_bytes():
+        if sniffed is None or size == 0 or size > worker_constants.ATTACHMENT_MAX_BYTES:
             return None
         mime_type, suffix = sniffed
         attachment_id = uuid.uuid4().hex
@@ -203,7 +292,7 @@ class Uploads:
         elif uploaded and turn_id:
             target_dir = self.upload_dir(task_id, turn_id)
         else:
-            run_dir = self.get_task_dir(task_id) / "turns" / turn_id if turn_id else self.get_run_dir(task_id)
+            run_dir = self._store.task_dir(task_id) / "turns" / turn_id if turn_id else self._store.run_dir(task_id)
             target_dir = run_dir / "attachments"
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / f"{attachment_id}{suffix}"
@@ -229,9 +318,9 @@ class Uploads:
     ) -> dict[str, Any]:
         """Describe a stored image so the UI, API and result event can reference it."""
         store_name = None
-        if target.is_relative_to(self.attachments_root()):
+        if target.is_relative_to(self._paths.attachments_root):
             store_name = "data"
-        elif target.is_relative_to(media_files.files_root(self.codex_workdir())):
+        elif target.is_relative_to(media_files.files_root(self._paths.codex_workdir)):
             store_name = "media"
         place = {"store": store_name} if store_name else {}
         return {
@@ -241,7 +330,7 @@ class Uploads:
             "name": name,
             "mime_type": mime_type,
             "size": target.stat().st_size,
-            "sha256": self.file_hash(target),
+            "sha256": task_records.file_hash(target),
             "created_at": self.utc_now(),
             **extra,
             **place,
@@ -260,14 +349,14 @@ class Uploads:
             return None
         stored = None
         fallback = ""
-        if self.is_plain_folder(self.codex_workdir()):
+        if start_files.is_plain_folder(self._paths.codex_workdir):
             try:
-                folder = media_files.make_chat_folder(self.codex_workdir(), task_id)
+                folder = media_files.make_chat_folder(self._paths.codex_workdir, task_id)
                 stored = self._write_attachment_file(task_id, source, folder=folder)
             except OSError as exc:
                 fallback = str(exc) or type(exc).__name__
         else:
-            fallback = f"{self.codex_workdir()} is missing or is not a plain folder"
+            fallback = f"{self._paths.codex_workdir} is missing or is not a plain folder"
         if fallback:
             stored = self._write_attachment_file(task_id, source)
         if stored is None:
@@ -287,7 +376,7 @@ class Uploads:
         """Keep a user-supplied file name safe for captions, downloads and logs."""
         name = str(value or "").replace("\\", "/").rsplit("/", 1)[-1]
         name = "".join(ch for ch in name if ch.isprintable() and ch not in '"<>:|?*')
-        name = " ".join(name.split())[:self.upload_name_max_length()].strip(" .")
+        name = " ".join(name.split())[:UPLOAD_NAME_MAX_LENGTH].strip(" .")
         if not name:
             name = "image"
         suffixes = DOCUMENT_SUFFIXES if document else UPLOAD_SUFFIXES
@@ -319,9 +408,9 @@ class Uploads:
             return []
         if not isinstance(raw, list):
             raise ValueError("attachments must be a list")
-        if len(raw) > self.uploads_per_message_max():
-            raise ValueError(f"Attach at most {self.uploads_per_message_max()} images per message.")
-        too_large = f"Each attached image must be {self.upload_max_bytes() // (1024 * 1024)} MB or smaller."
+        if len(raw) > UPLOADS_PER_MESSAGE_MAX:
+            raise ValueError(f"Attach at most {UPLOADS_PER_MESSAGE_MAX} images per message.")
+        too_large = f"Each attached image must be {worker_constants.UPLOAD_MAX_BYTES // (1024 * 1024)} MB or smaller."
         uploads: list[tuple[Any, bytes]] = []
         for item in raw:
             if not isinstance(item, dict) or not isinstance(item.get("data"), str):
@@ -329,7 +418,7 @@ class Uploads:
             data = item["data"]
             if data.startswith("data:"):
                 data = data.split(",", 1)[-1]
-            if len(data) > self.upload_max_bytes() * 4 // 3 + 4:
+            if len(data) > worker_constants.UPLOAD_MAX_BYTES * 4 // 3 + 4:
                 raise ValueError(too_large)
             try:
                 content = base64.b64decode(data, validate=True)
@@ -337,7 +426,7 @@ class Uploads:
                 raise ValueError("Attachment data is not valid base64.") from exc
             if not content:
                 raise ValueError("An attached image is empty.")
-            if len(content) > self.upload_max_bytes():
+            if len(content) > worker_constants.UPLOAD_MAX_BYTES:
                 raise ValueError(too_large)
             if item.get('kind') == 'file':
                 self.document_type(item.get('name'), content)
@@ -365,7 +454,7 @@ class Uploads:
             written = self._write_attachment_file(task_id, content, turn_id, uploaded=True)
             kind = 'image'
             if written is None:
-                written = self.write_uploaded_document(task_id, turn_id, name, content)
+                written = self._write_uploaded_document(task_id, turn_id, name, content)
                 kind = 'file'
             attachment_id, target, mime_type = written
             stored.append(self.attachment_record(
@@ -389,15 +478,20 @@ class Uploads:
 
     def collect_generated_images(
         self, task_id: str, session_id: str, known_ids: set[str], reported: tuple[int, int] = (0, 0),
+        omitted: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Attach the images this exchange generated, skipping earlier turns' items.
 
         reported is how many pictures Codex reported in the turn, and how many of them before the answer text. The ids in
         the report and in the session file may differ, so the two lists are tied by count and order, skipped items
         included. When the counts differ, no picture gets a place.
+
+        omitted, when given, receives the reason of each picture left out by the size or the count limit, for
+        left_out_note.
         """
         if not session_id:
             return []
+        omitted = [] if omitted is None else omitted
         attachments: list[dict[str, Any]] = []
         items = [item for item in self.image_generation_items(session_id) if item["id"] not in known_ids]
         reported_count, before_answer = reported
@@ -408,57 +502,37 @@ class Uploads:
             if (item["status"] and item["status"] != "completed") or item.get("failure"):
                 self.write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: status={item['status'] or 'unknown'}")
                 continue
-            if len(attachments) >= self.attachments_per_turn_max():
-                self.write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: attachment limit reached")
+            if len(attachments) >= worker_constants.ATTACHMENTS_PER_TURN_MAX:
+                self.write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: {PICTURE_PAST_COUNT}")
+                omitted.append(PICTURE_PAST_COUNT)
                 continue
             try:
-                attachment = self.store_attachment(task_id, self._image_generation_source(item, session_id), item,
-                                                   index < before_answer)
+                source = self._image_generation_source(item, session_id)
+                attachment = self.store_attachment(task_id, source, item, index < before_answer)
+                too_large = attachment is None and self._picture_too_large(source, item)
             except Exception as exc:
                 self.write_task_log(task_id, "worker", f"Could not attach image generation {item['id']}: {exc}")
                 continue
             if attachment is None:
-                self.write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: no usable image content")
+                reason = PICTURE_TOO_LARGE if too_large else "no usable image content"
+                self.write_task_log(task_id, "worker", f"Skipped image generation {item['id']}: {reason}")
+                if too_large:
+                    omitted.append(PICTURE_TOO_LARGE)
                 continue
             attachments.append(attachment)
         return attachments
 
     def find_attachment(self, task: dict[str, Any], attachment_id: str) -> dict[str, Any] | None:
         """Return the recorded metadata for an attachment id, newest exchange first."""
-        for turn in reversed(self.task_turns(task)):
+        for turn in reversed(task_store.task_turns(task)):
             for attachment in [*(turn.get("prompt_attachments") or []), *(turn.get("attachments") or []), *(turn.get("verification_attachments") or [])]:
                 if isinstance(attachment, dict) and attachment.get("attachment_id") == attachment_id:
                     return attachment
         return None
 
     def cleanup_attachments(self, now: float | None = None) -> int:
-        """Delete attachments a person uploaded more than ATTACHMENT_KEEP_DAYS days ago; return how many.
-
-        The age is the file's own modified time. Folders left empty are removed too, on the
-        run after they were last changed by an hour or more.
-        """
-        now_time = time.time() if now is None else now
-        cutoff = now_time - self.attachment_keep_days() * 86400
-        removed = 0
-        if not self.attachments_root().is_dir():
-            return 0
-        for path in sorted(self.attachments_root().rglob("*"), reverse=True):
-            try:
-                if path.is_symlink():
-                    continue
-                if path.is_file() and path.stat().st_mtime < cutoff:
-                    path.unlink()
-                    removed += 1
-                elif path.is_dir() and path.stat().st_mtime < now_time - self.attachment_folder_grace_seconds():
-                    # A folder changed in the last hour stays: a new upload's folder is empty for
-                    # a moment before its file is written, and a folder just emptied here is
-                    # removed by the next run. Fails, and is skipped, while the folder holds anything.
-                    path.rmdir()
-            except OSError:
-                continue
-        if removed:
-            print(f"Removed {removed} attachment(s) older than {self.attachment_keep_days()} days.", flush=True)
-        return removed
+        """Delete the attachments past their age; return how many (the plain function of this module)."""
+        return cleanup_attachments(self._paths, now)
 
     def migrate_attachments(self) -> int:
         """Move uploads that earlier versions kept under the task folder into ATTACHMENTS_ROOT.
@@ -471,9 +545,9 @@ class Uploads:
         """
         moved = 0
         failed = 0
-        with self.lock():
-            for task_id, task in self.tasks().items():
-                if self.task_id_re().fullmatch(task_id) is None:
+        with self._state.lock:
+            for task_id, task in self._state.tasks.items():
+                if TASK_ID_RE.fullmatch(task_id) is None:
                     continue
                 changed = False
                 for turn in task.get("turns") or []:
@@ -481,7 +555,7 @@ class Uploads:
                         relative = str(attachment.get("path") or "") if isinstance(attachment, dict) else ""
                         if attachment.get("store") == "data" or not relative or Path(relative).is_absolute():
                             continue
-                        task_dir = self.get_task_dir(task_id).resolve()
+                        task_dir = self._store.task_dir(task_id).resolve()
                         source = (task_dir / relative).resolve()
                         if not source.is_relative_to(task_dir) or not source.is_file():
                             continue
@@ -494,16 +568,16 @@ class Uploads:
                             failed += 1
                             continue
                         attachment["store"] = "data"
-                        attachment["path"] = target.relative_to(self.attachments_root() / task_id).as_posix()
+                        attachment["path"] = target.relative_to(self._paths.attachments_root / task_id).as_posix()
                         moved += 1
                         changed = True
                 if changed:
                     try:
-                        task_store.atomic_json_write(self.get_task_dir(task_id) / "task.json", task)
+                        task_store.atomic_json_write(self._store.task_dir(task_id) / "task.json", task)
                     except OSError as exc:
                         print(f"Could not save task {task_id} after moving attachments: {exc}", flush=True)
         if failed:
             print(f"{failed} attachment(s) did not move; the move runs again at the next start.", flush=True)
         if moved:
-            print(f"Moved {moved} attachment(s) out of the task folder into {self.attachments_root()}.", flush=True)
+            print(f"Moved {moved} attachment(s) out of the task folder into {self._paths.attachments_root}.", flush=True)
         return moved

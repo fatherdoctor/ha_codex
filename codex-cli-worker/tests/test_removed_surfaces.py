@@ -52,7 +52,7 @@ class GrantLayerLaunchTests(unittest.TestCase):
 
     def page_launches(self) -> dict[str, list[str]]:
         task = {"task_id": "t", "turns": [], "chat_settings": server.DEFAULT_CHAT_SETTINGS}
-        with patch.dict(server.tasks, {"t": task}, clear=True), patch.object(server, "read_options", return_value={}):
+        with patch.dict(server.state.tasks, {"t": task}, clear=True), patch.object(server, "read_options", return_value={}):
             return {
                 "page": server.build_app_server_args(),
             }
@@ -160,12 +160,12 @@ class GuardExchangeTests(unittest.TestCase):
         target = config / "sample.yaml"
         target.write_text("- action: light.turn_on\n")
         fixture.options["full_snapshot"] = True
-        fixture.stack.enter_context(patch.object(server, "CONFIG_ROOT", config))
+        fixture.stack.enter_context(patch.object(server.paths, "config_root", config))
         proc = fixture.process(failure="no-final",
                                on_turn=lambda: target.write_text("shell_command:\n  sample: echo fixture\n"))
         fixture.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
         server.run_task("task", "Edit the sample configuration")
-        task = server.tasks["task"]
+        task = server.state.tasks["task"]
         self.assertIn("shell_command", target.read_text())
         self.assertNotIn("refused_edits", task)
         self.assertNotIn("unchecked_edits", task)
@@ -187,9 +187,9 @@ class HouseRulesTests(unittest.TestCase):
             home.mkdir()
             instructions = home / "AGENTS.md"
             instructions.write_text("Owner instructions, unchanged.")
-            with patch.multiple(server, CODEX_HOME=home, CODEX_CONFIG_PATH=home / "config.toml", DATA_ROOT=root,
-                                OLD_AUTH_QR_DIR=root / "qr"), \
-                 patch.object(server, "task_root", return_value=root / "tasks"), \
+            with patch.multiple(server.paths, codex_home=home, codex_config_path=home / "config.toml", data_root=root,
+                                old_auth_qr_dir=root / "qr"), \
+                 patch.object(server.start_files_engine, "task_root", return_value=root / "tasks"), \
                  patch.object(server, "api_token", return_value="synthetic"):
                 server.ensure_runtime_files()
             self.assertEqual(instructions.read_text(), "Owner instructions, unchanged.")
@@ -198,7 +198,7 @@ class HouseRulesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "AGENTS.md"
             target.write_text("Owner workspace instructions")
-            with patch.object(server, "AGENTS_PATH", target):
+            with patch.object(server.paths, "agents_path", target):
                 self.assertEqual(server.read_agents_file(), "Owner workspace instructions")
 
     def test_task_context_keeps_owner_pointer_and_original_upstream_guidance(self):
@@ -211,42 +211,16 @@ class HouseRulesTests(unittest.TestCase):
         # Codex reads the page's rules once for each thread, and the owner can add or remove
         # AGENTS.md between two messages, so the rules must not depend on the file.
         with tempfile.TemporaryDirectory() as folder, \
-             patch.object(server, "AGENTS_PATH", Path(folder) / "AGENTS.md"), \
-             patch.object(server, "attached_image_note", return_value=""), \
-             patch.object(server, "backup_instructions", return_value=""), \
+             patch.object(server.paths, "agents_path", Path(folder) / "AGENTS.md"), \
+             patch.object(server.run_words_engine, "attached_image_note", return_value=""), \
+             patch.object(server.run_words_engine, "backup_instructions", return_value=""), \
              patch.object(server.ha_docs, "note", return_value=""), \
              patch.object(server, "read_options", return_value={}):
             absent = server.exchange_info("synthetic", None, include_rules=True)["rules"]
-            server.AGENTS_PATH.write_text("Synthetic owner rules")
+            server.paths.agents_path.write_text("Synthetic owner rules")
             present = server.exchange_info("synthetic", None, include_rules=True)["rules"]
         self.assertEqual(absent, present)
         self.assertEqual(present, server.PAGE_INSTRUCTIONS)
-
-    def test_optional_starter_reference_is_plain_published_separately_text(self):
-        docs = (WORKER.parent / "docs" / "app-reference.md").read_text()
-        paragraph = next(line for line in docs.splitlines() if line.startswith("**Protected policy.**"))
-        self.assertIn("the Whole Home Agent starter kit (published separately)", paragraph)
-        self.assertNotIn("https://", paragraph)
-        self.assertNotIn("whole_home", paragraph)
-
-    def test_readmes_describe_defaults_and_owner_instructions(self):
-        for path in (WORKER.parent / "README.md", WORKER / "README.md"):
-            with self.subTest(path=path.name):
-                text = path.read_text()
-                self.assertNotIn("Shipped practice covers", text)
-                self.assertIn("Codex uses its defaults and your workspace instructions", text)
-                self.assertIn("the app bundles no house rules", text)
-        version = next(line for line in (WORKER.parent / "README.md").read_text().splitlines()
-                       if line.startswith("| 0.1.81.2 "))
-        self.assertNotIn("policy and house rules in the image", version)
-        self.assertIn("no bundled house rules", version)
-
-    def test_reviewed_document_sections_have_one_blank_line(self):
-        docs = (WORKER.parent / "docs" / "app-reference.md").read_text()
-        paragraph = next(line for line in docs.splitlines() if line.startswith("**Protected policy.**"))
-        self.assertIn(paragraph + "\n\n**Who can answer.**", docs)
-        # The changelog holds the newest version only, so the rule is for whatever stands there.
-        self.assertNotIn("\n\n\n", (WORKER / "CHANGELOG.md").read_text())
 
 
 if __name__ == "__main__":

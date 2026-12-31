@@ -116,7 +116,7 @@ For the worker's standalone Python tests, without the Home Assistant pytest fixt
 python -m unittest discover -s codex-cli-worker/tests -v
 ```
 
-The tests never write under the app's real folders (`/data`, `/homeassistant`, `/addon_config`, and `/config`, the folder of versions before 0.6): under `pytest`, `codex-cli-worker/tests/conftest.py` fails a test that does, and `test_no_real_data_root.py` checks the chat tests in a plain `unittest` run. An older test run as root could leave `/data/schedules.sqlite3` behind, and that file makes the sandbox tests in `test_bwrap.py` and `test_cx_pair_f.py` fail. The tests do not remove it for you: if a `/data` folder is left over from such a run on a test machine (never on an install), remove it by hand before you run the suite.
+The tests never write under the app's real folders (`/data`, `/homeassistant`, `/addon_config`, and `/config`, the folder of versions before 0.6): under `pytest`, `codex-cli-worker/tests/conftest.py` fails a test that does. An older test run as root could leave `/data/schedules.sqlite3` behind, and that file makes the sandbox tests in `test_bwrap.py` and `test_cx_pair_f.py` fail. The tests do not remove it for you: if a `/data` folder is left over from such a run on a test machine (never on an install), remove it by hand before you run the suite.
 
 The suite includes `test_code_checks.py`, which runs `python scripts/code_checks.py` against the repository. You can
 also run that script alone; it needs only the standard library and takes about a second. It fails when a source file
@@ -208,24 +208,31 @@ are in [Updates and rollback](docs/updates-and-rollback.md#versions).
 
 1. Open a pull request titled `Release <version>`. In it, set the same version in `codex-cli-worker/config.yaml` and
    `custom_components/codex_cli/manifest.json`.
-2. Run `python scripts/changelog_notes.py join <version>`, then read the entry. The command moves the notes from
+2. Set the same version in the project links of `codex-cli-worker/DOCS.md` and `codex-cli-worker/README.md`: every
+   link of those pages to a page or a picture of this repository names the tag `v<version>` (`/blob/v<version>/` for
+   a page, `/v<version>/` for a picture), and the note at the top of the guide names `<version>`. The links open
+   once the tag is pushed (step 6). `codex-cli-worker/tests/test_guide_matches_page.py` checks them.
+3. Run `python scripts/changelog_notes.py join <version>`, then read the entry. The command moves the notes from
    `changelog.d/` to the end of the entry `## <version> (unreleased)` in `codex-cli-worker/CHANGELOG.md`; add that
    heading first if it is not there. Validation of branches and pull requests accepts that heading. Tagging and the
    release build refuse it.
-3. Remove ` (unreleased)` from the heading. Merge to `main` and wait for green CI.
-4. When CI is green on that commit and its update test passed, add the record
+4. Remove ` (unreleased)` from the heading. Merge to `main` and wait for green CI.
+5. When CI is green on that commit and its update test passed, add the record
    `release/canary-passes/v<version>.json` on `main`
    ([the form](docs/updates-and-rollback.md#before-a-tag-ci-and-the-update-test)).
-5. Tag and push: `python3 scripts/fork_release.py tag <version> --push`. The script tags the recorded commit.
-6. The maintainer updates their own Home Assistant and goes through the
+6. Tag and push: `python3 scripts/fork_release.py tag <version> --push`. The script tags the recorded commit.
+7. The maintainer updates their own Home Assistant and goes through the
    [checks after the update](docs/updates-and-rollback.md#after-the-release-the-maintainers-update). Add the result to
    the record. If a check fails, fix it in a new release or [roll back](docs/updates-and-rollback.md).
+
+When `python3 scripts/fork_release.py rollback` restores the good version's app folder and integration under a new
+version number, keep the restored links pointing to the good version's tag.
 
 ### A beta for the maintainer
 
 1. Check out `beta` and merge `main` into it. If the branch does not exist yet, make it from `main` and set the
    name in `repository.yaml` to `Codex for Home Assistant (beta)`.
-2. Do steps 1 to 3 above with a beta version, for example `0.2.0-beta.1`, on `beta` instead of `main`. Then add the
+2. Do steps 1 to 4 above with a beta version, for example `0.2.0-beta.1`, on `beta` instead of `main`. Then add the
    record `release/canary-passes/v<version>.json` on `beta`. A beta needs green CI only
    (`"checks": {"ci": "pass"}`).
 3. Tag and push from the `beta` checkout: `python3 scripts/fork_release.py tag 0.2.0-beta.1 --push`.

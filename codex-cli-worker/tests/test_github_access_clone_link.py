@@ -325,8 +325,10 @@ class GuardRowsTests(unittest.TestCase):
         exclusions = [line.split("- ", 1)[1].strip('"') for line in lines[:lines.index(next(
             line for line in lines if not line.startswith("  - ")))]]
         self.assertIn("data/*/github", exclusions)
-        # The Supervisor matches the whole path on the host from the right, and does not enter a folder it leaves
-        # out. The host part in front is made up; only the part from the app's folders on is the app's.
+        # The same folder in the other form, for the Supervisor that matches the path inside the archive.
+        self.assertIn("data/github", exclusions)
+        # The Supervisor matches from the right, and does not enter a folder it leaves out; this model takes the whole
+        # path on the host. The host part in front is made up; only the part from the app's folders on is the app's.
         data = PurePosixPath("/mnt/data/supervisor/apps/data/local_codex_cli")
         own = PurePosixPath("/mnt/data/supervisor/apps/config/local_codex_cli")
 

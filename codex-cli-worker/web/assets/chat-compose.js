@@ -54,7 +54,7 @@ function selectedEfforts(settings = selectedSettings()) {
  * else the level the worker gives its model (the defaults' level for a chat
  * on the default model). Falls back to medium when neither is known or the
  * chat's model does not offer that level, and to the model's first level when
- * it has no medium, as the worker does (resolve_chat_settings in server.py).
+ * it has no medium, as the worker does (resolve_chat_settings in model_settings.py).
  */
 function effectiveEffort(settings = selectedSettings()) {
   const effort =
@@ -539,6 +539,25 @@ $("message-size").onclick = () =>
 $("message-size").addEventListener("mousedown", (event) =>
   event.preventDefault(),
 );
+/**
+ * Read the chat at the worker right before a send, and tell whether it changed since its draft was started: the page
+ * itself reads the chat only every few seconds. When it changed, the page shows the chat as it is now. A 404 reaches
+ * the caller, because the chat is gone. Any other failed or late read holds nothing back: the send that follows says
+ * what is wrong.
+ */
+async function changedElsewhere(id) {
+  if (!id) return false;
+  let task;
+  try {
+    ({ task } = await api(`tasks/${encodeURIComponent(id)}`, undefined, "GET", { limitMs: LATE_READ_MS }));
+  } catch (error) {
+    if (error.status === 404) throw error;
+    return state.drafts.isStale(id);
+  }
+  if (!state.drafts.isStale(id, task)) return false;
+  await fetchSelected().catch(() => {}); // The next refresh reports worker problems.
+  return true;
+}
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
   // A command of the page is run here, not sent; Codex's own commands go to the worker as a message with `command`.
@@ -548,16 +567,30 @@ $("composer").addEventListener("submit", async (event) => {
     return runSlash(typed.command);
   }
   if ($("send").disabled) return;
+  const id = state.id;
+  // The chat changed while this text waited in the box: the first press keeps the text and warns, and the next
+  // explicit press sends it once.
+  const confirmed = state.drafts.warned.has(id);
+  if (confirmed) state.drafts.confirm(id);
+  else if (id === null && state.drafts.isStale(id)) {
+    state.drafts.warn(id);
+    controls();
+    return;
+  }
   closeStatus();
   const message = typed ? typed.message : $("message").value.trim();
-  const id = state.id;
   state.busy = true;
   controls();
   showError(null);
   // A failed send frees the page before its refresh: a refresh that gets no answer must not hold the
   // message box read-only after the plain line shows.
   let freed = false;
+  let accepted = false;
   try {
+    if (!confirmed && (await changedElsewhere(id))) {
+      state.drafts.warn(id);
+      return;
+    }
     const attachments = await Promise.all(
       state.files.map(async (upload) => ({
         name: upload.name,
@@ -581,13 +614,14 @@ $("composer").addEventListener("submit", async (event) => {
       undefined,
       attachments.length ? { limitMs: LONG_REQUEST_TIMEOUT_MS } : {},
     );
-    state.drafts.delete(id);
+    accepted = true;
+    state.drafts.discardDraft(id);
+    $("message").value = ""; // Before any controls(), which would save the sent text again.
     state.draftFiles.delete(id);
     state.chatSettings.delete(id);
     // The pick was for the chat sent now; the next new chat starts on the mode the worker keeps.
     if (!id) state.permissionModes.delete(id);
     clearUploads();
-    $("message").value = "";
     setTallBox(false);
     renderSlash();
     if (result.status !== "in_queue") noteStarted(result.task_id);
@@ -601,14 +635,23 @@ $("composer").addEventListener("submit", async (event) => {
     // The queue is listed first, so bring the new entry into view.
     if (result.status === "in_queue") $("chat-list").scrollTop = 0;
   } catch (error) {
-    showError(error);
-    // Free the page at once, before the refresh below.
-    state.busy = false;
-    controls();
-    resizeInput();
-    freed = true;
-    // A failed request may have saved a terminal task; refresh status without retrying the message.
-    await Promise.allSettled([loadList(), fetchSelected()]);
+    if (!accepted && id && error.status === 404 && state.id === id) {
+      // The chat was deleted from another device while the text waited: carry it into the new-chat box. This first
+      // press is the warning; the next explicit Send starts a new chat.
+      state.busy = false;
+      freed = true;
+      leaveGoneChat(id, { pressedSend: true });
+      await loadList().catch(() => {}); // Takes the chat out of the list; the next refresh reports worker problems.
+    } else {
+      showError(error);
+      // Free the page at once, before the refresh below.
+      state.busy = false;
+      controls();
+      resizeInput();
+      freed = true;
+      // A failed request may have saved a terminal task; refresh status without retrying the message.
+      await Promise.allSettled([loadList(), fetchSelected()]);
+    }
   } finally {
     if (!freed) {
       state.busy = false;
@@ -617,180 +660,6 @@ $("composer").addEventListener("submit", async (event) => {
     }
   }
 });
-/** Read a pending image as base64 for the JSON request body. */
-function encodeUpload(upload) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () =>
-      resolve(String(reader.result).split(",", 2)[1] || "");
-    reader.onerror = () =>
-      reject(new Error(`Could not read ${upload.name}.`));
-    reader.readAsDataURL(upload.blob);
-  });
-}
-/** Return a unique id for a pending upload; crypto.randomUUID is absent on plain http pages. */
-function uploadId() {
-  return typeof globalThis.crypto?.randomUUID === "function"
-    ? globalThis.crypto.randomUUID()
-    : `${Date.now()}-${Math.random()}`;
-}
-/** Shrink an image whose longest edge exceeds the limit; other images pass through. */
-async function prepareUpload(file) {
-  if (file.documentUpload) {
-    if (!file.size) {
-      const bytes = await file.arrayBuffer().catch(() => null);
-      if (!bytes?.byteLength) throw new Error('The file is empty or could not be read from the picker.');
-      file = new File([bytes], file.name || 'document.txt', {type:file.type});
-    }
-    if (file.size > UPLOAD_MAX_BYTES) throw new Error('Files must contain 1 byte to 10 MB.');
-    if (!/\.(txt|md|ya?ml|json|csv|log|py|js|html|css|xml|pdf)$/i.test(file.name))
-      throw new Error('Choose a text, source, configuration or PDF file.');
-    return {id: uploadId(), name:file.name, size:file.size, blob:file, kind:'file', url:''};
-  }
-  const type = file.type === "image/jpg" ? "image/jpeg" : file.type;
-  // Drag-and-drop and clipboard sources can omit the type; the worker sniffs the bytes.
-  if (type && !UPLOAD_TYPES.includes(type))
-    throw new Error(
-      `${file.name || "This file"} is not a PNG, JPEG, GIF, or WebP image.`,
-    );
-  if (!file.size) {
-    // Some mobile pickers hand over a file whose size is unknown until read.
-    const bytes = await file.arrayBuffer().catch(() => null);
-    if (!bytes || !bytes.byteLength)
-      throw new Error(
-        `${file.name || "The selected file"} is empty or could not be read from the picker.`,
-      );
-    file = new File([bytes], file.name || "image", { type });
-  }
-  let blob = file;
-  let name = file.name || "image";
-  let bitmap = null;
-  try {
-    bitmap = await createImageBitmap(file);
-  } catch {
-    bitmap = null; // Undecodable here; the worker still verifies the bytes.
-  }
-  if (bitmap) {
-    const scale = Math.min(
-      1,
-      UPLOAD_MAX_EDGE / Math.max(bitmap.width, bitmap.height),
-    );
-    if (scale < 1 || file.size > UPLOAD_MAX_BYTES) {
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      canvas
-        .getContext("2d")
-        .drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const output = type === "image/jpeg" ? "image/jpeg" : "image/png";
-      const resized = await new Promise((resolve) =>
-        canvas.toBlob(resolve, output, 0.9),
-      );
-      if (resized) {
-        blob = resized;
-        name =
-          name.replace(/\.[^.]+$/, "") +
-          (output === "image/jpeg" ? ".jpg" : ".png");
-      }
-    }
-    bitmap.close();
-  }
-  if (blob.size > UPLOAD_MAX_BYTES)
-    throw new Error(
-      `${file.name || "This image"} is larger than ${UPLOAD_MAX_BYTES / (1024 * 1024)} MB.`,
-    );
-  return {
-    id: uploadId(),
-    name,
-    size: blob.size,
-    blob,
-    url: URL.createObjectURL(blob),
-  };
-}
-// Images still decoding or resizing, keyed by the pending list they belong to.
-const preparing = new Map();
-/** Count the images still being prepared for a pending list. */
-function preparingCount(list) {
-  return preparing.get(list) || 0;
-}
-/** Add chosen, dropped, or pasted files to the pending list after checks. */
-async function addUploads(fileList) {
-  const files = Array.from(fileList || []).filter(Boolean);
-  if (!files.length) return;
-  if (state.busy) {
-    showError(new Error("Wait for the current message to finish sending, then attach the image."));
-    return;
-  }
-  // The batch belongs to the draft it was picked in. Switching chats swaps
-  // state.files for another list, so every step below works on this one.
-  const target = state.files;
-  /** Redraw the pending images and controls if this draft is still open. */
-  const sync = () => {
-    if (target !== state.files) return;
-    renderPending();
-    controls();
-  };
-  showError(null);
-  for (const file of files) {
-    if (target.length + preparingCount(target) >= UPLOADS_PER_MESSAGE) {
-      showError(
-        new Error(`Attach at most ${UPLOADS_PER_MESSAGE} images per message.`),
-      );
-      break;
-    }
-    preparing.set(target, preparingCount(target) + 1);
-    sync();
-    try {
-      target.push(await prepareUpload(file));
-    } catch (error) {
-      showError(error);
-    } finally {
-      if (preparingCount(target) > 1)
-        preparing.set(target, preparingCount(target) - 1);
-      else preparing.delete(target);
-      sync();
-    }
-  }
-}
-/** Drop one pending image and release its preview. */
-function removeUpload(id) {
-  const index = state.files.findIndex((item) => item.id === id);
-  if (index < 0) return;
-  URL.revokeObjectURL(state.files[index].url);
-  // Mutate in place: a batch still decoding holds a reference to this list.
-  state.files.splice(index, 1);
-  renderPending();
-  controls();
-  $("attach").focus();
-}
-/** Forget every pending image after a successful send. */
-function clearUploads() {
-  for (const upload of state.files) URL.revokeObjectURL(upload.url);
-  state.files = [];
-  renderPending();
-}
-/** Show the pending images above the message box with remove buttons. */
-function renderPending() {
-  const strip = $("pending-files");
-  strip.replaceChildren();
-  for (const upload of state.files) {
-    const item = textNode("div", "", "pending-file");
-    const img = document.createElement(upload.kind === 'file' ? 'span' : 'img');
-    if (upload.kind === 'file') img.textContent = '▤';
-    else { img.src = upload.url; img.alt = ''; }
-    const name = textNode("span", upload.name, "pending-name");
-    name.title = `${upload.name} · ${sizeLabel(upload.size)}`;
-    const remove = textNode("button", "×", "pending-remove");
-    remove.type = "button";
-    remove.setAttribute("aria-label", `Remove ${upload.name}`);
-    remove.onclick = () => removeUpload(upload.id);
-    item.append(img, name, remove);
-    strip.append(item);
-  }
-  for (let count = preparingCount(state.files); count > 0; count--)
-    strip.append(textNode("div", "Preparing image…", "pending-file preparing"));
-  strip.hidden = !state.files.length && !preparingCount(state.files);
-}
 // Android WebViews, including the Home Assistant app, ask the system Photo
 // Picker for a multi-select when the input allows several files, but their
 // file-chooser result handling reads only a single URI, so the page receives
@@ -810,10 +679,10 @@ async function acceptFiles(fileList) {
   try {
     await addUploads(fileList);
   } catch (error) {
-    console.error("Attaching images failed", error);
+    console.error("Attaching files failed", error);
     showError(
       new Error(
-        `Could not attach the image: ${String(error?.message || error)}`,
+        `Could not attach the file: ${String(error?.message || error)}`,
       ),
     );
   }
@@ -848,7 +717,10 @@ $("composer").addEventListener("drop", (event) => {
   $("composer").classList.remove("dropping");
   if (!event.dataTransfer?.files?.length) return;
   event.preventDefault();
-  acceptFiles(event.dataTransfer.files);
+  const files = [...event.dataTransfer.files];
+  // Marked like the files of the document picker (studio.js); prepareUpload tells a document from a picture.
+  for (const file of files) file.droppedUpload = true;
+  acceptFiles(files);
 });
 $("message").addEventListener("input", () => {
   resizeInput();
@@ -872,7 +744,8 @@ $("message").addEventListener("keydown", (event) => {
   if (!sendKey && slashKeydown(event)) return;
   if (enterSends(event)) {
     event.preventDefault();
-    $("composer").requestSubmit();
+    // A key held down is one press: its repeats must not confirm the warning that the press brought.
+    if (!event.repeat) $("composer").requestSubmit();
   }
 });
 $("messages").addEventListener("click", (event) => {

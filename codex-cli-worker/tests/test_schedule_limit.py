@@ -51,7 +51,7 @@ class ScheduleLimitTests(unittest.TestCase):
 
     def begin_turn(self):
         task_id = 'synthetic-task'
-        server.tasks[task_id] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
+        server.state.tasks[task_id] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
         return task_id, test_scheduling.open_exchange(self, task_id)
 
     def fill(self):

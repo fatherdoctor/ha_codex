@@ -52,10 +52,10 @@ class SignInStateTests(unittest.TestCase):
         self.home = Path(folder.name)
         (self.home / "auth.json").write_text('{"tokens": "placeholder"}', encoding="utf-8")
         stack = [
-            patch.object(server, "CODEX_HOME", self.home),
+            patch.object(server.paths, "codex_home", self.home),
             patch.object(server, "codex_local_login_status",
                          side_effect=lambda: {"has_auth_file": True, "status_ok": True, "message": "Logged in using ChatGPT"}),
-            patch.dict(server.sign_in_check, {"result": "", "auth_signature": None, "checked_at": ""}),
+            patch.dict(server.state.sign_in_check, {"result": "", "auth_signature": None, "checked_at": ""}),
         ]
         for item in stack:
             item.start()
@@ -198,7 +198,7 @@ class SignInStateTests(unittest.TestCase):
 
     def test_auth_status_page_says_expired(self) -> None:
         server.record_sign_in_check("rejected")
-        with patch.dict(server.auth_state, {"status": "authenticated", "message": "Logged in using ChatGPT"}):
+        with patch.dict(server.state.auth_state, {"status": "authenticated", "message": "Logged in using ChatGPT"}):
             payload = server.auth_status_payload()
         self.assertEqual(payload["status"], "expired")
         self.assertEqual(payload["message"], server.SIGN_IN_EXPIRED_MESSAGE)
@@ -297,7 +297,7 @@ class AddonConfigTests(unittest.TestCase):
         self.assertEqual(config["boot"], "auto")
         self.assertEqual(config["options"]["task_stall_seconds"], 600)
         self.assertEqual(config["schema"]["task_stall_seconds"], "int(0,86400)")
-        self.assertEqual(server.DEFAULT_OPTIONS["task_stall_seconds"], 600)
+        self.assertEqual(server.state.default_options["task_stall_seconds"], 600)
 
 
 

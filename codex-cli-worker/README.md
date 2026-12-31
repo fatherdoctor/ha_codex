@@ -5,17 +5,17 @@ Ask OpenAI's Codex, in a chat right inside Home Assistant, to explain your setup
 ## Quick Start
 
 1. Add `https://github.com/fatherdoctor/ha_codex` to your Home Assistant app repositories, then install and start this app.
-2. Choose **Open Web UI**, and turn on **Show in sidebar** if you want it in your sidebar.
+2. Turn on **Show in sidebar** if you want it in your sidebar — **Open Web UI** leaves this page — then choose **Open Web UI**.
 3. Sign in to ChatGPT on the page that opens.
-4. Switch to **Read only** and ask one question, then compare the answer with **Developer Tools** > **States**.
+4. Switch to **Read only** and ask: "List my lights and switches and show which ones are on. Change nothing."
 
 The chat works on its own; the Home Assistant integration is optional and adds entities, `codex_cli.*` actions, and notifications. You can walk through every click in the [Documentation](DOCS.md#install-and-sign-in) tab.
 
-<p><img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/main/screenshots/info-chats-light-desktop.png" alt="The New chat button and the list of saved conversations" width="200"> <img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/main/screenshots/info-usage-light-desktop.png" alt="The status rows, the quota bars and Settings at the foot of the sidebar" width="200"></p>
+<p><img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/v0.8.0-beta.1/screenshots/info-chats-light-desktop.png" alt="The New chat button and the list of saved conversations" width="200"> <img src="https://raw.githubusercontent.com/fatherdoctor/ha_codex/v0.8.0-beta.1/screenshots/info-usage-light-desktop.png" alt="The status rows, the quota bars and Settings at the foot of the sidebar" width="200"></p>
 
 *The sidebar: saved conversations, plus Codex and GitHub status, remaining quota, and **Settings** at the bottom.*
 
-![The end of an answer and the message box below it](https://raw.githubusercontent.com/fatherdoctor/ha_codex/main/screenshots/info-reply-light-desktop.png)
+![The end of an answer and the message box below it](https://raw.githubusercontent.com/fatherdoctor/ha_codex/v0.8.0-beta.1/screenshots/info-reply-light-desktop.png)
 
 *The end of an answer and the message box where you ask your next question.*
 
@@ -29,7 +29,7 @@ The chat works on its own; the Home Assistant integration is optional and adds e
 
 ## Features
 
-- A chat page with saved conversations, image attachments, and four permission modes.
+- A chat page with saved conversations, pictures and files, and four permission modes.
 - Home Assistant access through the app's own keys (`SUPERVISOR_TOKEN` and `HA_TOKEN`), using Home Assistant tools and shell commands (`ha`, `curl`, `ha-ws`). In **Ask for approval**, any Home Assistant write or shell command using those keys shows a card first.
 - Edits files in your configuration folder. In **Ask for approval** and **Read only**, it asks an administrator before any step that needs more access. In **Approve for me**, Codex's own reviewer decides; **Full access** asks nothing.
 - Checks YAML changes and keeps a copy of files before editing them (still keep your own Home Assistant backups).

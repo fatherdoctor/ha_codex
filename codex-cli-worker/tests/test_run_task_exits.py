@@ -14,6 +14,7 @@ from unittest.mock import patch
 from app_server_fixture import StubAppServer
 import test_backups
 from test_server import server
+from worker_constants import SANDBOX_MISSING_SUMMARY
 
 SESSION = "019fc242-910a-7c92-a17d-54c014e19fc4"
 ANSWER = {"status": "completed", "summary": "Renamed", "question": "", "details": "Notes"}
@@ -55,8 +56,8 @@ class RunTaskExitTests(unittest.TestCase):
 
     def task(self):
         """The task as run_task left it."""
-        with server.lock:
-            return dict(server.tasks[self.task_id])
+        with server.state.lock:
+            return dict(server.state.tasks[self.task_id])
 
     def log(self):
         """The text of the task's codex.log, or "" when nothing was written to it."""
@@ -81,13 +82,13 @@ class RunTaskExitTests(unittest.TestCase):
 
     def assert_left_no_process(self):
         """Every exit lets go of the process and the permission session of the exchange."""
-        self.assertNotIn(self.task_id, server.running_processes)
-        self.assertNotIn(self.task_id, server.approval_sessions)
+        self.assertNotIn(self.task_id, server.state.running_processes)
+        self.assertNotIn(self.task_id, server.state.approval_sessions)
 
     def reviewed(self):
         """Whether the exchange reached the step after Codex's turn."""
-        with server.lock:
-            steps = server.task_activity.get(self.task_id, {}).get("steps") or []
+        with server.state.lock:
+            steps = server.state.task_activity.get(self.task_id, {}).get("steps") or []
             return any(step["text"] == "Checking the changes" for step in steps)
 
     def assert_finished_failed(self, summary):
@@ -328,8 +329,11 @@ class RunTaskExitTests(unittest.TestCase):
                           return_value={"required": True, "ready": False, "message": "invented: no namespaces"}):
             launch = self.run_exchange(StubAppServer(SESSION, ANSWER))
         launch.assert_not_called()
-        task = self.assert_finished_failed(
-            "Codex needs support: the sandbox it must run in is not available, so this task was not started.")
+        task = self.assert_finished_failed(SANDBOX_MISSING_SUMMARY)
+        # The answer says that nothing ran, and gives the next steps: a second try, then the Log tab.
+        for part in ("sandbox", "not started", "Send the message again", "**Log** tab"):
+            with self.subTest(part=part):
+                self.assertIn(part, task["summary"])
         self.assertIn("Codex sandbox preflight failed: invented: no namespaces", task["details"])
         self.assertIn("Codex sandbox preflight failed: invented: no namespaces", self.log())
         self.assertTrue(task["started_at"])
@@ -337,7 +341,7 @@ class RunTaskExitTests(unittest.TestCase):
     def test_a_model_the_pin_refuses_stops_before_codex_starts(self):
         # A turn saved on one model, then the owner pins another before it runs.
         self.options["model_pin"] = "invented-pinned-model"
-        server.tasks[self.task_id]["turns"][-1]["execution_settings"] = {"model": "invented-other-model"}
+        server.state.tasks[self.task_id]["turns"][-1]["execution_settings"] = {"model": "invented-other-model"}
         launch = self.run_exchange(StubAppServer(SESSION, ANSWER))
         launch.assert_not_called()
         task = self.assert_finished_failed("Stopped: this run asked for a model the assistant is not set up to use.")

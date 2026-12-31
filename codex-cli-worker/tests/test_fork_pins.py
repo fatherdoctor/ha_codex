@@ -1,4 +1,4 @@
-"""Pins the fatherdoctor fork keeps (CG-6): base image by digest, packaged Codex CLI by version and checksum,
+"""Pins this app keeps: base image by digest, packaged Codex CLI by version and checksum,
 no self-update, the vendored math files by version and checksum, and one version for the app and the integration."""
 
 import hashlib
@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKER = ROOT / "codex-cli-worker"
 DOCKERFILE = (WORKER / "Dockerfile").read_text(encoding="utf-8")
 
-CODEX_VERSION = "0.179.0"
+CODEX_VERSION = "0.180.0"
 
 VENDOR = WORKER / "web" / "assets" / "vendor"
 # KaTeX 0.19.1 from npm (dist/katex.min.js, MIT) and Noto Sans Math from @fontsource/noto-sans-math 5.3.0
@@ -66,8 +66,8 @@ class ForkPinTests(unittest.TestCase):
     def test_cli_cannot_replace_itself(self) -> None:
         self.assertIn('chmod -R a-w "/opt/codex/${CODEX_VERSION}"', DOCKERFILE)
         self.assertIn('ln -s "${CODEX_VERSION}" /opt/codex/current', DOCKERFILE, "current must be a relative link")
-        server = (WORKER / "server.py").read_text(encoding="utf-8")
-        self.assertIn('"check_for_update_on_startup = false",', server)
+        start_files = (WORKER / "start_files.py").read_text(encoding="utf-8")
+        self.assertIn('"check_for_update_on_startup = false",', start_files)
 
     def test_packaged_sandbox_goes_through_the_wrapper(self) -> None:
         # A copy, not a link: Codex refuses to start its Remote Control host from a package with a link that leaves it.

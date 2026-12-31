@@ -29,38 +29,38 @@ CHAT = "1a1b1c1d-2e2f-4333-8444-555555555555"
 OTHER = "66666666-7777-4888-9999-aaaaaaaaaaaa"
 CHILD = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
 
-# (id, value, expected: "allow" or "refuse", family)
+# (name, value, expected: "allow" or "refuse", family)
 CORPUS = [
-    ("T01", CHAT, "allow", "form"),
-    ("T02", "00000000-0000-0000-0000-000000000000", "refuse", "form"),  # well formed, not bound
-    ("T03", None, "refuse", "empty"),
-    ("T04", "", "refuse", "empty"),
-    ("T05", " ", "refuse", "empty"),
-    ("T06", CHAT.upper(), "refuse", "case"),
-    ("T07", CHAT + "\n", "refuse", "form"),
-    ("T08", " " + CHAT, "refuse", "form"),
-    ("T09", CHAT.replace("-", ""), "refuse", "form"),
-    ("T10", "{" + CHAT + "}", "refuse", "form"),
-    ("T11", CHAT[:-1] + "٥", "refuse", "invisible"),  # an Arabic-Indic digit five
-    ("T12", CHAT[:8] + "​" + CHAT[8:], "refuse", "invisible"),
-    ("T13", CHAT + "\x00", "refuse", "invisible"),
-    ("T14", [CHAT], "refuse", "nesting"),
-    ("T15", {"threadId": CHAT}, "refuse", "nesting"),
-    ("T16", 11111111, "refuse", "nesting"),
-    ("T17", CHAT * 2, "refuse", "size"),
-    ("T18", "x" * 100000, "refuse", "size"),
-    ("T19", CHAT + "," + OTHER, "refuse", "separators"),
-    # Reviewer cases of the second read.
-    ("T20", CHAT + "\r", "refuse", "form"),
-    ("T21", CHAT.encode(), "refuse", "nesting"),
-    ("T22", True, "refuse", "nesting"),
-    ("T23", CHAT[:8] + "\u2010" + CHAT[9:], "refuse", "invisible"),  # a Unicode hyphen
-    ("T24", CHAT[:2] + "A" + CHAT[3:], "refuse", "case"),  # one upper-case letter
-    ("T25", float("nan"), "refuse", "nesting"),
-    ("T26", "\ufeff" + CHAT, "refuse", "invisible"),  # a byte order mark
-    ("T27", CHAT[:-1] + "\uff15", "refuse", "invisible"),  # a full-width digit five
-    ("T28", "urn:uuid:" + CHAT, "refuse", "form"),
-    ("T29", "\u200f" + CHAT, "refuse", "invisible"),  # a right-to-left mark
+    ("the chat's own id", CHAT, "allow", "form"),
+    ("a well-formed id that no chat holds", "00000000-0000-0000-0000-000000000000", "refuse", "form"),  # well formed, not bound
+    ("nothing at all", None, "refuse", "empty"),
+    ("an empty text", "", "refuse", "empty"),
+    ("a single space", " ", "refuse", "empty"),
+    ("an upper-case id", CHAT.upper(), "refuse", "case"),
+    ("an id with a line end after it", CHAT + "\n", "refuse", "form"),
+    ("an id with a space before it", " " + CHAT, "refuse", "form"),
+    ("an id with no dashes", CHAT.replace("-", ""), "refuse", "form"),
+    ("an id in braces", "{" + CHAT + "}", "refuse", "form"),
+    ("an id that ends in an Arabic-Indic digit", CHAT[:-1] + "٥", "refuse", "invisible"),  # an Arabic-Indic digit five
+    ("an id with a zero-width space inside", CHAT[:8] + "​" + CHAT[8:], "refuse", "invisible"),
+    ("an id with a null byte after it", CHAT + "\x00", "refuse", "invisible"),
+    ("a list holding an id", [CHAT], "refuse", "nesting"),
+    ("an object holding an id", {"threadId": CHAT}, "refuse", "nesting"),
+    ("a number", 11111111, "refuse", "nesting"),
+    ("two ids joined", CHAT * 2, "refuse", "size"),
+    ("a very long text", "x" * 100000, "refuse", "size"),
+    ("two ids with a comma between them", CHAT + "," + OTHER, "refuse", "separators"),
+    # Other forms of a value.
+    ("an id with a carriage return after it", CHAT + "\r", "refuse", "form"),
+    ("the id as bytes", CHAT.encode(), "refuse", "nesting"),
+    ("a boolean", True, "refuse", "nesting"),
+    ("an id with a Unicode hyphen inside", CHAT[:8] + "\u2010" + CHAT[9:], "refuse", "invisible"),  # a Unicode hyphen
+    ("an id with one upper-case letter", CHAT[:2] + "A" + CHAT[3:], "refuse", "case"),  # one upper-case letter
+    ("a float that is not a number", float("nan"), "refuse", "nesting"),
+    ("an id with a byte order mark before it", "\ufeff" + CHAT, "refuse", "invisible"),  # a byte order mark
+    ("an id that ends in a full-width digit", CHAT[:-1] + "\uff15", "refuse", "invisible"),  # a full-width digit five
+    ("an id with a urn:uuid: prefix", "urn:uuid:" + CHAT, "refuse", "form"),
+    ("an id with a right-to-left mark before it", "\u200f" + CHAT, "refuse", "invisible"),  # a right-to-left mark
 ]
 
 
@@ -102,7 +102,7 @@ class ToolThreadsCorpus(unittest.TestCase):
     def test_only_a_thread_id_form_can_be_bound(self):
         chats = tool_threads.ChatThreads()
         for case, value, _expected, _family in CORPUS:
-            if case not in {"T01", "T02"}:
+            if case not in {"the chat's own id", "a well-formed id that no chat holds"}:
                 with self.subTest(case=case):
                     self.assertFalse(chats.bind("a", value))
         self.assertEqual(chats.threads_of("a"), [])
@@ -152,20 +152,20 @@ class TwoChats(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        patcher = patch.dict(server.tasks, {}, clear=True)
+        patcher = patch.dict(server.state.tasks, {}, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
-        for key, value in {"DATA_ROOT": self.root, "TASK_STATE_FILE": self.root / "index.json"}.items():
-            patcher = patch.object(server, key, value)
+        for key, value in {"data_root": self.root, "task_state_file": self.root / "index.json"}.items():
+            patcher = patch.object(server.paths, key, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = patch.object(server, "read_options", return_value={**server.DEFAULT_OPTIONS,
+        patcher = patch.object(server, "read_options", return_value={**server.state.default_options,
                                                                        "task_root": str(self.root / "tasks")})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.data = fresh_data(server, self.root / "ha-data")
         for task_id, thread_id in (("a", CHAT), ("b", OTHER)):
-            server.tasks[task_id] = {"task_id": task_id, "status": "running", "current_turn_id": "turn-" + task_id}
+            server.state.tasks[task_id] = {"task_id": task_id, "status": "running", "current_turn_id": "turn-" + task_id}
             tool_threads.CHATS.bind(task_id, thread_id)
             self.addCleanup(tool_threads.CHATS.release, task_id)
             self.data.begin(task_id)
@@ -212,9 +212,9 @@ class ModulesFindTheChat(TwoChats):
                 if outcome == "ended":
                     self.data.end("a")
                 elif outcome == "canceled":
-                    server.tasks["a"]["cancellation_requested"] = True
+                    server.state.tasks["a"]["cancellation_requested"] = True
                 elif outcome == "completed":
-                    server.tasks["a"]["status"] = "completed"
+                    server.state.tasks["a"]["status"] = "completed"
                 else:
                     tool_threads.CHATS.release("a")
                 self.assertEqual(self.refused_everywhere(CHAT), [])
@@ -255,9 +255,9 @@ class TheChatHoldsNoKey(unittest.TestCase):
         self.assertNotIn("shell_environment_policy", text)
 
     def test_run_task_puts_no_key_in_the_environment(self):
-        source = Path(server.__file__).read_text(encoding="utf-8")
-        # The exchange's stages (preflight, launch, run_task) sit between these two lines of server.py.
-        body = source[source.index("class Cancelled("):source.index("def _run_background_task(")]
+        source = Path(server.__file__).with_name("message_run.py").read_text(encoding="utf-8")
+        # The exchange's stages (preflight, launch, run_task) sit between these two lines of message_run.py.
+        body = source[source.index("class MessageRun:"):source.index("def _run_background_task(")]
         self.assertNotIn("_CAPABILITY", body)
         self.assertIn("env=without_remote_control(codex_env()),", body)
 
@@ -332,19 +332,21 @@ class TheWorkerBindsAndReleases(TwoChats):
 
     def setUp(self):
         super().setUp()
-        for name, value in (("running_processes", {}), ("write_task_log", lambda *_args: None)):
-            patcher = patch.object(server, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = patch.object(server.state, "running_processes", {})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch.object(server, "write_task_log", lambda *_args: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def exchange(self, task_id, thread_id):
         """Return the app-server session of the task's exchange, with the thread that Codex reported."""
         writer = io.StringIO()
         proc = type("Process", (), {"stdin": writer, "poll": lambda _: None})()
-        server.running_processes[task_id] = proc
+        server.state.running_processes[task_id] = proc
         holder = {}
         session = server.create_approval_session(task_id, proc, "Check the porch light", self.root / "final",
-                                                 None, holder, server.DEFAULT_OPTIONS)
+                                                 None, holder, server.state.default_options)
         session.on_event({"type": "thread.started", "thread_id": thread_id})
         session.thread_id = thread_id
         return session, holder
@@ -381,9 +383,9 @@ class TheWorkerBindsAndReleases(TwoChats):
                 tool_threads.CHATS.release("a")
                 self.assertEqual(self.info(OTHER)["backup_folder"], "folder-b")                           # R5
 
-    def test_a_follow_up_binds_its_thread_at_the_start(self):
+    def test_a_follow_up_leaves_its_thread_unbound_during_preparation(self):
         follow_up = "cccccccc-dddd-4eee-8fff-000000000000"
-        server.tasks["c"] = {"task_id": "c", "status": "queued", "current_turn_id": "turn-c", "session_id": follow_up}
+        server.state.tasks["c"] = {"task_id": "c", "status": "queued", "current_turn_id": "turn-c", "session_id": follow_up}
         seen = []
 
         def stop_here(task_id, _turn_id):
@@ -395,7 +397,7 @@ class TheWorkerBindsAndReleases(TwoChats):
             with self.assertRaises(StopRun):
                 server.run_task("c", "And the back door?", follow_up, "And the back door?")
         tool_threads.CHATS.release("c")
-        self.assertEqual(seen, ["c"])
+        self.assertEqual(seen, [None])
 
     def test_the_end_of_the_exchange_releases_every_thread(self):
         def run(task_id, *_args):
@@ -420,7 +422,7 @@ class TheWorkerBindsAndReleases(TwoChats):
 
 
 class TheEndAndTheLog(TwoChats):
-    """Addendum A2 and A3 of the closer: a late event at the end of an exchange, and a refused bind."""
+    """A late event at the end of an exchange, and a refused bind."""
 
     def setUp(self):
         super().setUp()
@@ -437,7 +439,7 @@ class TheEndAndTheLog(TwoChats):
                  for name in ("record_diagnostic", "finish_activity", "remove_run_artifacts", "start_next_queued",
                               "cleanup_backups")]
         with patch.object(server, "run_task", lambda *_args: None), \
-             patch.dict(server.approval_sessions, {"a": LateSession()}), \
+             patch.dict(server.state.approval_sessions, {"a": LateSession()}), \
              patch.object(server, "ha_data", self.data):
             for patcher in quiet:
                 patcher.start()

@@ -72,8 +72,8 @@ class ScheduleChatCleanupTests(unittest.TestCase):
         store = self.service.engine().store
         store.chat_cleanup_from = NOW
         schedule = store.save(proposal(), owner=True, now=NOW)
-        self.addCleanup(server.message_queue.clear)
-        attachments = patch.object(server, 'ATTACHMENTS_ROOT', self.root / 'attachments')
+        self.addCleanup(server.state.message_queue.clear)
+        attachments = patch.object(server.paths, 'attachments_root', self.root / 'attachments')
         attachments.start()
         self.addCleanup(attachments.stop)
         return store, schedule
@@ -83,7 +83,7 @@ class ScheduleChatCleanupTests(unittest.TestCase):
         task_dir = self.root / 'tasks' / task_id
         task_dir.mkdir(parents=True)
         (task_dir / 'user-prompt.txt').write_text('Inspect the sample configuration.')
-        server.tasks[task_id] = {
+        server.state.tasks[task_id] = {
             'task_id': task_id,
             'schedule_id': schedule['id'],
             'task_source': 'schedule',
@@ -102,7 +102,7 @@ class ScheduleChatCleanupTests(unittest.TestCase):
         self.addCleanup(self.service.stop.clear)
         with patch.object(engine, 'tick'), patch.object(self.service.stop, 'wait', side_effect=lambda _: self.service.stop.set()):
             self.service.loop()
-        self.assertEqual(set(server.tasks), set(ids[1:]))
+        self.assertEqual(set(server.state.tasks), set(ids[1:]))
         self.assertFalse((self.root / 'tasks' / ids[0]).exists())
 
     def test_chats_opened_before_the_update_stay_and_do_not_count(self):
@@ -110,20 +110,20 @@ class ScheduleChatCleanupTests(unittest.TestCase):
         before = [self.add_chat(n, schedule) for n in range(-7, 0)]
         after = [self.add_chat(n, schedule) for n in range(6)]
         self.service.runner.trim_schedule_chats(store)
-        self.assertEqual(set(server.tasks), {*before, *after[1:]})
+        self.assertEqual(set(server.state.tasks), {*before, *after[1:]})
 
     def test_person_replies_and_existing_destination_chats_are_kept(self):
         store, schedule = self.start_cleanup()
         user_chat, replied_chat, continued_chat, old_chat = [self.add_chat(n, schedule) for n in range(4)]
-        server.tasks[user_chat].pop('task_source')
-        server.tasks[user_chat]['turns'].insert(0, {'turn_id': 'user-turn', 'message': 'Inspect a room.'})
-        server.tasks[replied_chat]['turns'].append({'turn_id': 'user-reply', 'message': 'Send a summary.'})
-        server.tasks[continued_chat]['turns'].append({'turn_id': 'scheduled-reply', 'task_source': 'schedule'})
+        server.state.tasks[user_chat].pop('task_source')
+        server.state.tasks[user_chat]['turns'].insert(0, {'turn_id': 'user-turn', 'message': 'Inspect a room.'})
+        server.state.tasks[replied_chat]['turns'].append({'turn_id': 'user-reply', 'message': 'Send a summary.'})
+        server.state.tasks[continued_chat]['turns'].append({'turn_id': 'scheduled-reply', 'task_source': 'schedule'})
         for n in range(4, 9):
             self.add_chat(n, schedule)
         self.service.runner.trim_schedule_chats(store)
-        self.assertTrue({user_chat, replied_chat, continued_chat}.issubset(server.tasks))
-        self.assertNotIn(old_chat, server.tasks)
+        self.assertTrue({user_chat, replied_chat, continued_chat}.issubset(server.state.tasks))
+        self.assertNotIn(old_chat, server.state.tasks)
 
     def test_active_runs_configured_destinations_and_pinned_chats_are_kept(self):
         store, schedule = self.start_cleanup()
@@ -133,10 +133,10 @@ class ScheduleChatCleanupTests(unittest.TestCase):
         run = store.reserve(NOW + 3600, schedule['id'])
         store.started(run['id'], scheduling.Placed(active, 'scheduled-turn'))
         store.save(proposal(name='Target schedule', chat_id=target), owner=True, now=NOW)
-        server.tasks[pinned]['pinned'] = True
+        server.state.tasks[pinned]['pinned'] = True
         self.service.runner.trim_schedule_chats(store)
-        self.assertTrue({active, target, pinned}.issubset(server.tasks))
-        self.assertNotIn(old_chat, server.tasks)
+        self.assertTrue({active, target, pinned}.issubset(server.state.tasks))
+        self.assertNotIn(old_chat, server.state.tasks)
 
     def test_delete_rechecks_for_a_message_queued_after_the_candidate_scan(self):
         store, schedule = self.start_cleanup()
@@ -144,11 +144,11 @@ class ScheduleChatCleanupTests(unittest.TestCase):
         delete_chat = server.delete_chat
 
         def queue_before_deleting(task_id, still_due):
-            with server.lock:
-                server.message_queue.append({'task_id': task_id})
+            with server.state.lock:
+                server.state.message_queue.append({'task_id': task_id})
             return delete_chat(task_id, still_due)
 
         with patch.object(server.schedule_service.worker, 'delete_chat', side_effect=queue_before_deleting) as deletion:
             self.service.runner.trim_schedule_chats(store)
         deletion.assert_called_once()
-        self.assertEqual(set(server.tasks), set(ids))
+        self.assertEqual(set(server.state.tasks), set(ids))

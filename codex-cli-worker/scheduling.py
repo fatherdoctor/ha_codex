@@ -34,12 +34,18 @@ OWNER_FIELDS = frozenset({'chat_id', 'model'})
 # How far ahead a cron line is searched. February 29 on one weekday can be 40 years apart: 2100 has no such day.
 CRON_YEARS = 40
 ZONE_UNAVAILABLE = 'Home Assistant time zone is unavailable; schedule entry is paused.'
+# The refusal of a change that carries a revision that is not the row's: the row changed since the window read it.
+STALE_CHANGE = 'This schedule changed since you opened it. Open the changed schedule again before changing it.'
 CHAT_ID = re.compile(r'(?:[A-Za-z0-9][A-Za-z0-9._-]{0,127})?')
 MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}')
 
 
 class Busy(ValueError):
     """The worker is running other work, so a due schedule waits and stays due."""
+
+
+class Stale(ValueError):
+    """A change carries the revision the window opened with, but the row changed since: it is refused, so the draft stays."""
 
 
 class Placed(NamedTuple):
@@ -201,6 +207,17 @@ def owner_fields(payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError('model must be the id of a model, or null for the add-on default.')
         fields['model'] = model
     return fields
+
+
+def check_revision(row: sqlite3.Row, revision: str | None) -> None:
+    """Refuse a change that carries a revision that is not the saved row's, so a stale window keeps its draft.
+
+    The check runs inside the write transaction, before the row is replaced, toggled or deleted. A change that
+    carries no revision is not checked; the page's windows carry the revision they show: the editor's from when it
+    opened, and kept through a background refresh, the list's from its last render.
+    """
+    if revision is not None and revision != row['revision']:
+        raise Stale(STALE_CHANGE)
 
 
 def validate(payload: Any, now: float, zone: str | None = "UTC", *, owner: bool = False) -> dict[str, Any]:
@@ -382,16 +399,26 @@ class Store:
             self.set_timezone(zone, time.time())
 
     def set_timezone(self, zone: str, now: float) -> None:
-        """Save the Home Assistant time zone; when it changed, recompute the next due time of each enabled cron."""
+        """Save the Home Assistant time zone; when it changed, recompute future cron runs in the new zone.
+
+        An already due, unclaimed cron run stays due so a busy chat or a restart across a zone change does not drop
+        it; later occurrences are computed in the new zone once it is claimed.
+        """
         ZoneInfo(zone)
         with self.connect() as db:
             previous = db.execute("SELECT value FROM settings WHERE key='ha_timezone'").fetchone()
             if (previous is None and zone != 'UTC') or (previous is not None and previous[0] != zone):
-                for row in db.execute('SELECT id,spec FROM schedules WHERE enabled=1'):
+                for row in db.execute('SELECT id,spec,next_due FROM schedules WHERE enabled=1'):
                     spec = json.loads(row['spec'])
-                    if spec['kind'] == 'cron':
-                        due = next_due(spec, now, zone)
-                        db.execute('UPDATE schedules SET next_due=? WHERE id=?', (due, row['id']))
+                    if spec['kind'] != 'cron':
+                        continue
+                    due = row['next_due']
+                    if due is not None and due <= now and not db.execute(
+                        "SELECT 1 FROM runs WHERE schedule_id=? AND due=? AND status!='deferred'",
+                        (row['id'], due),
+                    ).fetchone():
+                        continue
+                    db.execute('UPDATE schedules SET next_due=? WHERE id=?', (next_due(spec, now, zone), row['id']))
             db.execute("INSERT OR REPLACE INTO settings VALUES('ha_timezone',?)", (zone,))
         self.timezone = zone
 
@@ -425,11 +452,13 @@ class Store:
             return [self.schedule(row) for row in db.execute(f'SELECT * FROM schedules ORDER BY ({SPENT}), updated DESC, id')]
 
     def save(self, payload: Any, *, owner: bool, now: float, schedule_id: str | None = None,
-             author: str | None = None, made_in: str | None = None) -> dict[str, Any]:
+             author: str | None = None, made_in: str | None = None, revision: str | None = None) -> dict[str, Any]:
         """Save an owner's schedule or a Codex proposal, and return the saved row.
 
         An owner's schedule is saved approved and enabled; a proposal is too only when starts_approved says so (a
-        one-time wakeup). With schedule_id, an owner's edit replaces that schedule; Codex cannot edit. made_in is
+        one-time wakeup). With schedule_id, an owner's edit replaces that schedule; Codex cannot edit. revision is
+        the revision the schedule had when the editor opened: an edit that carries an older one is refused inside
+        the transaction, so a stale editor keeps its draft instead of replacing a newer change. made_in is
         the chat a Codex proposal came from: the worker sets it from the exchange that sent the proposal, never
         from Codex's arguments, so the run of a proposal continues that chat as a schedule the owner makes in a
         chat does.
@@ -447,6 +476,8 @@ class Store:
             old = db.execute('SELECT * FROM schedules WHERE id=?', (schedule_id,)).fetchone() if schedule_id else None
             if schedule_id and old is None:
                 raise LookupError('Schedule not found.')
+            if old is not None:
+                check_revision(old, revision)
             approved = int(starts_approved(owner, value['spec']))
             cap = MAX_SCHEDULES if approved else MAX_PROPOSALS
             if counted(db, approved, schedule_id or '') >= cap:
@@ -461,17 +492,24 @@ class Store:
             return self.schedule(db.execute('SELECT * FROM schedules WHERE id=?', (schedule_id,)).fetchone())
 
     def action(self, schedule_id: str, action: str, now: float, revision: str | None = None) -> None:
-        """Approve, pause, resume or delete a schedule; approval needs the revision the owner reviewed."""
+        """Approve, pause, resume or delete a schedule; approval needs the revision the owner reviewed.
+
+        A pause, a resume or a delete that carries a revision checks it against the saved row first, inside the
+        transaction, so a change from before a newer one is refused and the newer state stays.
+        """
         with self.connect() as db:
             row = db.execute('SELECT * FROM schedules WHERE id=?', (schedule_id,)).fetchone()
             if row is None:
                 raise LookupError('Schedule not found.')
             if action == 'delete':
+                check_revision(row, revision)
                 db.execute('DELETE FROM schedules WHERE id=?', (schedule_id,)); return
             if action not in ('approve', 'pause', 'resume'):
                 raise ValueError('Unknown schedule action.')
             if action == 'approve' and revision != row['revision']:
                 raise ValueError('This proposal changed. Refresh and review it before approving.')
+            if action != 'approve':
+                check_revision(row, revision)
             if action == 'approve' and not row['approved'] and counted(db, 1) >= MAX_SCHEDULES:
                 raise ValueError('Approved schedule limit reached.')
             approved = bool(row['approved']) or action == 'approve'

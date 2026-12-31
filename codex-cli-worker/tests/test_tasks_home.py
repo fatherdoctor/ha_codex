@@ -38,9 +38,9 @@ class Sandbox(unittest.TestCase):
         self.data = self.root / "data"
         self.config.mkdir()
         self.data.mkdir()
-        for key, value in {"CONFIG_ROOT": self.config, "DATA_ROOT": self.data,
-                           "OLD_AUTH_QR_DIR": self.config / "www" / "codex_cli_auth"}.items():
-            patcher = patch.object(server, key, value)
+        for key, value in {"config_root": self.config, "data_root": self.data,
+                           "old_auth_qr_dir": self.config / "www" / "codex_cli_auth"}.items():
+            patcher = patch.object(server.paths, key, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -63,7 +63,7 @@ class TaskFolder(Sandbox):
         config = (WORKER / "config.yaml").read_text(encoding="utf-8")
         self.assertNotIn("task_root", config)
         self.assertNotIn("task_root", (WORKER / "translations" / "en.yaml").read_text(encoding="utf-8"))
-        self.assertNotIn("task_root", server.DEFAULT_OPTIONS)
+        self.assertNotIn("task_root", server.state.default_options)
         # A saved value from an older version changes nothing.
         with patch.object(server, "read_options", return_value={"task_root": str(self.config / "elsewhere")}):
             self.assertEqual(server.task_root(), self.data / "codex_tasks")
@@ -144,7 +144,7 @@ class Migration(Sandbox):
         self.assertTrue((self.data / "codex_tasks" / "chat-b" / "task.json").is_file())
 
     def test_a_saved_value_under_the_old_mount_point_reads_as_the_same_folder_now(self):
-        """Before 0.6 the configuration folder was /config in the container; it is CONFIG_ROOT now (CX-HA-PATH)."""
+        """Before 0.6 the configuration folder was /config in the container; it is CONFIG_ROOT now."""
         roots = server.old_task_roots({"task_root": "/config/codex_chats"})
         self.assertEqual(roots, [self.config / "codex_tasks", self.config / "codex_chats"])
 
@@ -173,9 +173,9 @@ class Migration(Sandbox):
     def test_the_moved_chats_load_at_start(self):
         self.old_chat(self.config / "codex_tasks", "chat-a")
         server.migrate_task_folders({})
-        with patch.dict(server.tasks, {}, clear=True), patch.object(server, "TASK_STATE_FILE", self.data / "index.json"):
+        with patch.dict(server.state.tasks, {}, clear=True), patch.object(server.paths, "task_state_file", self.data / "index.json"):
             server.load_task_index()
-            self.assertIn("chat-a", server.tasks)
+            self.assertIn("chat-a", server.state.tasks)
 
 
 class SavedFolder(Sandbox):
@@ -280,7 +280,7 @@ class StartOrder(unittest.TestCase):
         patchers += [
             patch.object(server, "read_options", return_value={}),
             patch.object(server, "make_worker_undumpable", return_value=True),
-            patch.object(server.interaction_logs, "close_abandoned"),
+            patch.object(server.state.interaction_logs, "close_abandoned"),
             patch.object(server, "load_task_index", side_effect=record("load_task_index", stop=True)),
             patch("builtins.print"),
         ]
@@ -335,8 +335,8 @@ class NothingInTheConfigurationFolder(Sandbox):
     def test_start_and_sign_in_add_only_the_memory_folder(self):
         (self.config / "configuration.yaml").write_text("homeassistant:\n", encoding="utf-8")
         home = self.data / "codex-home"
-        with patch.object(server, "CODEX_HOME", home), \
-                patch.object(server, "CODEX_CONFIG_PATH", home / "config.toml"), \
+        with patch.object(server.paths, "codex_home", home), \
+                patch.object(server.paths, "codex_config_path", home / "config.toml"), \
                 patch.object(server, "api_token", return_value="synthetic"), \
                 patch.object(server, "read_options", return_value={}), \
                 patch.object(server, "create_persistent_notification"):
@@ -354,7 +354,7 @@ class NothingInTheConfigurationFolder(Sandbox):
         source = "\n".join(module.read_text(encoding="utf-8") for module in sorted(WORKER.glob("*.py")))
         self.assertNotIn("/local/codex_cli_auth", source)
         www = [line for line in source.splitlines() if '"www"' in line and "CONFIG_ROOT" in line]
-        self.assertEqual(www, ['OLD_AUTH_QR_DIR = CONFIG_ROOT / "www" / "codex_cli_auth"'])
+        self.assertEqual(www, ['    old_auth_qr_dir: Path = CONFIG_ROOT / "www" / "codex_cli_auth"'])
 
 
 class BackupFolder(Sandbox):

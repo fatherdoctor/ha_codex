@@ -19,15 +19,15 @@ Ask OpenAI's Codex in plain English to explain your Home Assistant setup or chan
 - Home Assistant access through the app's own keys (`SUPERVISOR_TOKEN` and `HA_TOKEN`), using Home Assistant tools and shell commands (`ha`, `curl`, `ha-ws`). In Ask for approval, any Home Assistant write or shell command using those keys asks you first ([How Codex works with Home Assistant](codex-cli-worker/DOCS.md#how-codex-works-with-home-assistant)).
 - Codex is asked to save a copy of each file before editing it and list those copies in the chat. A copy can be missed, and `secrets.yaml` and `.storage` (dashboards included) are never copied, so keep your own Home Assistant backups ([Backups](docs/app-reference.md#backups)).
 - Codex checks its YAML edits, though bigger changes need Home Assistant's full configuration check; the app doesn't run an extra check on its own ([Validation](docs/app-reference.md#validation)).
-- Codex only updates when you update this app.
+- Codex only updates when you update this app, and its new features don't switch on by themselves.
 
 ## Quick start
 
 1. Add `https://github.com/fatherdoctor/ha_codex` under **Settings** > **Apps** > **Install app** > menu > **Repositories**.
 2. Install and start **Codex for Home Assistant**.
-3. Restart Home Assistant when the notification asks.
-4. Add **Discovered: Codex for Home Assistant** under **Settings** > **Devices & services**.
-5. Open the chat and [sign in](#sign-in).
+3. Turn on **Show in sidebar** on the app page if you want it in your sidebar, then choose **Open Web UI** and [sign in](#sign-in).
+4. Switch to **Read only** and ask one question.
+5. Only then, if you want entities and actions: restart Home Assistant once when the notification asks, and add **Discovered: Codex for Home Assistant** under **Settings** > **Devices & services**. The chat works without the integration.
 
 Start with the app in step 1. The Marketplace and HACS only have the integration, which does nothing without the app. See [Installation](#installation) for details, or [If a download is missing](#if-a-download-is-missing) if something won't download.
 
@@ -56,9 +56,9 @@ You need Home Assistant OS or Supervised (version 2026.5 or later) and a ChatGPT
 
 1. **Add the app repository:** Open **Settings** > **Apps** > **Install app** > menu (top right) > **Repositories** and add `https://github.com/fatherdoctor/ha_codex`.
 2. **Install and start the app:** Install **Codex for Home Assistant**, check its options, and start it. On startup, it copies the matching integration into `/homeassistant/custom_components/codex_cli`.
-3. **Restart Home Assistant:** When a notification asks, go to **Settings** > **System** and restart once.
-4. **Add the integration:** Go to **Settings** > **Devices & services**, find **Discovered: Codex for Home Assistant**, and choose **Add**. It finds the app automatically, with no address or token to type. If you don't see it, choose **Add integration** > **Codex for Home Assistant**.
-5. **Sign in:** Choose **Open Web UI** on the app page (you can turn on **Show in sidebar** there too), then follow [Sign-in](#sign-in).
+3. **Sign in:** Choose **Open Web UI** on the app page (turn on **Show in sidebar** there too if you want it in your sidebar), follow [Sign-in](#sign-in), and ask one question in **Read only**.
+4. **Restart Home Assistant:** When a notification asks, go to **Settings** > **System** and restart once.
+5. **Add the integration:** Go to **Settings** > **Devices & services**, find **Discovered: Codex for Home Assistant**, and choose **Add**. It finds the app automatically, with no address or token to type. If you don't see it, choose **Add integration** > **Codex for Home Assistant**.
 
 The chat works even without the integration. Adding the integration gives you entities, `codex_cli.*` actions, repairs, and notification buttons. The web page only opens through Home Assistant Ingress, so the app opens no port on your network.
 
@@ -66,13 +66,13 @@ The chat works even without the integration. Adding the integration gives you en
 
 - Home Assistant 2026.11 or later: add `https://github.com/fatherdoctor/ha_codex` in the **Marketplace** as a custom repository (category **Integration**) and install **Codex for Home Assistant**. The Marketplace doesn't list apps, so still install the app from **Settings** > **Apps**.
 - Older releases: add the same custom repository in HACS under **Integration**.
-- Manual copy: copy `custom_components/codex_cli` to `/config/custom_components/codex_cli`.
+- Manual copy: copy `custom_components/codex_cli` to `/config/custom_components/codex_cli` (`/config` is the folder the app calls `/homeassistant`).
 
 The app never overwrites an integration folder it didn't install or that was edited after install, and notifies you once if it leaves yours alone.
 
 ### If a download is missing
 
-App images (`amd64` and `aarch64`) live at `ghcr.io/fatherdoctor/codex-cli-worker`. The app's own integration install (steps 2 to 4) needs nothing else.
+App images (`amd64` and `aarch64`) live at `ghcr.io/fatherdoctor/codex-cli-worker`. The app's own integration install (steps 2, 4 and 5) needs nothing else.
 
 - If the app won't install or update, that version's image isn't published yet. Wait and try again, or [report it](#reporting-a-problem-and-testing).
 - If Marketplace or HACS can't download the integration, that version may have an app image without a GitHub release holding `codex_cli.zip`. Let the app install the integration for you, or copy the folder manually.
@@ -158,7 +158,7 @@ The app uses no host networking and no Docker access, and keeps AppArmor on. You
 Codex uses your ChatGPT account.
 
 1. In ChatGPT, open **Settings** > **Security** and turn on **Enable device code authorization for Codex**. In a managed workspace, an administrator may need to allow device-code sign-in; see [Codex Sign-In](docs/app-reference.md#codex-sign-in).
-2. In the chat, open **Settings** and choose **Sign in**.
+2. On a first install, the sign-in steps show by themselves after **Open Web UI**. Later, open **Settings**, go to **Accounts and connections** > **ChatGPT account**, and choose **Sign in**.
 3. Open the link or scan the QR code (on a phone, tap **Show a QR code**), and enter the one-time code. A timer shows how long the code stays valid; if it expires, choose **Get a new code**.
 
 If your sign-in is missing, expired, or rejected, a banner appears above the chat, Home Assistant shows a repair, and the **Signed in** sensor turns off. Signing back in clears all three. Codex doesn't report when a sign-in will expire, so there's no countdown. You can sign out anytime under **Settings** > **Sign out**.
@@ -186,7 +186,7 @@ The integration adds actions for scripts, automations, and Assist:
 | `codex_cli.cancel_task` | Stop a task. |
 | `codex_cli.start_login`, `codex_cli.logout`, `codex_cli.get_login_status` | Manage ChatGPT sign-in. |
 
-Only an administrator can call these actions directly, and automations or scripts started by a non-admin are refused. Automations triggered on their own have no user, so they can run while nobody is home. Tasks started this way still use normal permission cards, which the integration can't answer. A notification only shows while a chat waits for your answer and clears once you reply; finished or failed runs don't notify, except an OpenAI safety filter block, which stays until you dismiss it. Set `notify_service` in the app options for phone pushes, or leave it blank for persistent notifications.
+Only an administrator can call these actions directly, and automations or scripts started by a non-admin are refused. Automations triggered on their own have no user, so they can run while nobody is home. Tasks started this way still use normal permission cards, which the integration can't answer. A notification only shows while a chat waits for your answer and clears once you reply; finished or failed runs don't notify, except an OpenAI safety filter block, which stays until you dismiss it. On the app's **Configuration** tab, turn on **Show unused optional configuration options** and set **Notification service** (`notify_service`) for phone pushes, or leave it blank for persistent notifications.
 
 The `codex_cli_task_result` event carries task results for automations. See the [integration README](custom_components/codex_cli/README.md) for all entities, actions, output fields, and an Assist example, or [examples/scripts.yaml](examples/scripts.yaml) for a starter Assist script.
 
@@ -209,7 +209,7 @@ original project ([Credit](#credit)), plus one more.
 
 | Version | Changes |
 |---|---|
-| 0.7.1 | Documentation and dead code cleanup: guides rewritten in plain words, unused code removed, a few small bugs fixed. |
+| 0.8.0-beta.1 | A test build of 0.8: messages from your phone show up on the Codex page, a sensor for the disk space, questions in Full access, Codex 0.180.0, and many repairs. |
 | 0.7.0 | Remote Control is back (off until an administrator turns it on, with **Take back** when your phone holds a chat); Codex can restart Home Assistant, manage apps, and read logs, with permission cards for Home Assistant commands; two chats at once, slash commands, your own skills, choosing a working folder, picture editing, and an optional terminal; question cards with buttons; fewer "Go ahead" questions; drafts stay after a reload; connection-lost notice, unread dots, and Stop ends helper tasks; faster edits to a single automation, script, or scene. Turn on the backup option in the update window, and restart Home Assistant once after updating. |
 | 0.6.0 | Codex 0.179.0 with GPT-6.3 Astra and GPT-6.2 Astra; one panel for the model and Fast mode; **Allow for this chat** on permission cards; typeset math and a **Copy** button on code blocks; larger text on phones and tablets; simpler three-step scheduling, and scheduled runs don't stop to wait for permission; GitHub setup in three steps. Turn on the backup option in the update window, and restart Home Assistant once after updating. |
 | 0.5.1 | Codex starts in `/media/.agents/codex` instead of `/config`; calendar and weather data come from Home Assistant actions; Codex goes through the app instead of calling Home Assistant's address directly (except when using the Home Assistant access token option); settings updates. |

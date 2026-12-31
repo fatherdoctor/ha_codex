@@ -4,10 +4,12 @@ from __future__ import annotations
 import subprocess
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from threading import Event, Thread
 from unittest.mock import patch
 
+import test_parallel_chats as parallel
 from app_folders import isolated_app_folders
 from app_server_fixture import StubAppServer
 from test_server import server
@@ -25,21 +27,21 @@ class TaskCancellationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         # A run writes the interaction log under DATA_ROOT; here it goes to a temporary folder.
         self.addCleanup(isolated_app_folders(server, Path(temporary.name)).close)
-        self.saved_tasks = dict(server.tasks)
-        self.saved_processes = dict(server.running_processes)
-        self.saved_runners = set(server.active_task_runners)
-        server.tasks.clear()
-        server.running_processes.clear()
-        server.active_task_runners.clear()
+        self.saved_tasks = dict(server.state.tasks)
+        self.saved_processes = dict(server.state.running_processes)
+        self.saved_runners = set(server.state.active_task_runners)
+        server.state.tasks.clear()
+        server.state.running_processes.clear()
+        server.state.active_task_runners.clear()
 
     def tearDown(self) -> None:
         """Put back the tasks, running processes and task runners from before the test."""
-        server.tasks.clear()
-        server.tasks.update(self.saved_tasks)
-        server.running_processes.clear()
-        server.running_processes.update(self.saved_processes)
-        server.active_task_runners.clear()
-        server.active_task_runners.update(self.saved_runners)
+        server.state.tasks.clear()
+        server.state.tasks.update(self.saved_tasks)
+        server.state.running_processes.clear()
+        server.state.running_processes.update(self.saved_processes)
+        server.state.active_task_runners.clear()
+        server.state.active_task_runners.update(self.saved_runners)
 
     @staticmethod
     def capture_event(events: list[dict[str, object]]):
@@ -55,7 +57,7 @@ class TaskCancellationTests(unittest.TestCase):
         """A cancelled queued task never starts Codex and fires one cancelled event, also when cancelled twice."""
         task_id = "queued-task"
         events: list[dict[str, object]] = []
-        server.tasks[task_id] = {"task_id": task_id, "status": "queued"}
+        server.state.tasks[task_id] = {"task_id": task_id, "status": "queued"}
 
         with tempfile.TemporaryDirectory() as temp_dir:
             with (
@@ -74,8 +76,8 @@ class TaskCancellationTests(unittest.TestCase):
 
         self.assertEqual(first.status_code, 200)
         self.assertEqual(second.status_code, 200)
-        self.assertEqual(server.tasks[task_id]["status"], "cancelled")
-        self.assertTrue(server.tasks[task_id]["cancellation_requested"])
+        self.assertEqual(server.state.tasks[task_id]["status"], "cancelled")
+        self.assertTrue(server.state.tasks[task_id]["cancellation_requested"])
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["status"], "cancelled")
         self.assertEqual(events[0]["response"]["status"], "cancelled")
@@ -87,7 +89,7 @@ class TaskCancellationTests(unittest.TestCase):
         events: list[dict[str, object]] = []
         cancel_statuses: list[int] = []
         overlap_statuses: list[int] = []
-        server.tasks[task_id] = {"task_id": task_id, "status": "queued"}
+        server.state.tasks[task_id] = {"task_id": task_id, "status": "queued"}
 
         with tempfile.TemporaryDirectory() as temp_dir:
             with (
@@ -123,8 +125,8 @@ class TaskCancellationTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual(cancel_statuses, [200])
         self.assertEqual(overlap_statuses, [409])
-        self.assertEqual(server.tasks[task_id]["status"], "cancelled")
-        self.assertEqual(server.tasks[task_id]["summary"], server.CANCELLED_TASK_SUMMARY)
+        self.assertEqual(server.state.tasks[task_id]["status"], "cancelled")
+        self.assertEqual(server.state.tasks[task_id]["summary"], server.CANCELLED_TASK_SUMMARY)
         self.assertIsNone(server.active_task_id())
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["status"], "cancelled")
@@ -134,7 +136,7 @@ class TaskCancellationTests(unittest.TestCase):
         """Cancelling a running task terminates and reaps Codex, blocks new tasks meanwhile, and ends as cancelled."""
         task_id = "running-task"
         events: list[dict[str, object]] = []
-        server.tasks[task_id] = {"task_id": task_id, "status": "queued"}
+        server.state.tasks[task_id] = {"task_id": task_id, "status": "queued"}
 
         class FakeProcess(StubAppServer):
             """An app-server stand-in that holds its turn and lets the test control when the process exits."""
@@ -195,9 +197,9 @@ class TaskCancellationTests(unittest.TestCase):
         self.assertIn("turn/interrupt", [message.get("method") for message in proc.requests])
         self.assertTrue(proc.reaping.is_set())
         self.assertIsNotNone(proc.poll())
-        self.assertNotIn(task_id, server.running_processes)
-        self.assertNotIn(task_id, server.active_task_runners)
-        self.assertEqual(server.tasks[task_id]["status"], "cancelled")
+        self.assertNotIn(task_id, server.state.running_processes)
+        self.assertNotIn(task_id, server.state.active_task_runners)
+        self.assertEqual(server.state.tasks[task_id]["status"], "cancelled")
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["status"], "cancelled")
 
@@ -277,13 +279,13 @@ class TaskCancellationTests(unittest.TestCase):
 
         task_id = "unkillable-task"
         proc = UnkillableProcess()
-        server.tasks[task_id] = {
+        server.state.tasks[task_id] = {
             "task_id": task_id,
             "status": "cancelled",
             "cancellation_requested": True,
         }
-        server.running_processes[task_id] = proc
-        server.active_task_runners.add(task_id)
+        server.state.running_processes[task_id] = proc
+        server.state.active_task_runners.add(task_id)
 
         with patch.object(server, "run_task"):
             server._run_background_task(task_id, "cancelled", None, None)
@@ -291,10 +293,78 @@ class TaskCancellationTests(unittest.TestCase):
         self.assertTrue(proc.terminated)
         self.assertTrue(proc.killed)
         self.assertEqual(proc.wait_calls, 2)
-        self.assertNotIn(task_id, server.active_task_runners)
-        self.assertIs(server.running_processes[task_id], proc)
+        self.assertNotIn(task_id, server.state.active_task_runners)
+        self.assertIs(server.state.running_processes[task_id], proc)
         self.assertEqual(server.active_task_id(), task_id)
         self.assertEqual(server.active_task_count(), 1)
+
+
+class StopThenDeleteTests(unittest.TestCase):
+    """Stop a chat beside one that works, then delete it: only a turn that can still write holds the delete back."""
+
+    # The isolated worker and the held turns of the parallel chats, borrowed so that no test runs twice.
+    setUp = parallel.ParallelChatTests.setUp
+    codex = parallel.ParallelChatTests.codex
+    chat = parallel.ParallelChatTests.chat
+    post = parallel.ParallelChatTests.post
+    join = parallel.ParallelChatTests.join
+    wait_for = parallel.ParallelChatTests.wait_for
+    get = parallel.ParallelChatTests.get
+    working = parallel.ParallelChatTests.working
+    open_turns = parallel.ParallelChatTests.open_turns
+    send = parallel.ParallelChatTests.send
+    emit = parallel.ParallelChatTests.emit
+    finish = parallel.ParallelChatTests.finish
+    end = parallel.ParallelChatTests.end
+    drain = parallel.ParallelChatTests.drain
+
+    def delete(self, task_id: str):
+        """Delete a chat as the page does."""
+        return self.client.delete(f"/tasks/{task_id}", headers=self.headers)
+
+    def test_delete_waits_only_while_the_stopped_turn_can_write(self) -> None:
+        """A queued, a normal and an overdue stop, each beside a chat that goes on working."""
+        self.options["warm_start"] = True
+        cases = (
+            ("queued", False, False),
+            ("normal interrupt", True, False),
+            ("overdue interrupt", True, True),
+        )
+        # All made before the first delete: chat() names a chat after the number of chats there are.
+        chats = [(self.chat(), self.chat()) for _case in cases]
+        for (label, starts, overdue), (stopped, sibling) in zip(cases, chats):
+            with self.subTest(label):
+                self.send(sibling)
+                if starts:
+                    self.send(stopped)
+                else:
+                    server.state.tasks[stopped]["status"] = "queued"
+                running_refusal = self.delete(stopped)
+                self.assertEqual(running_refusal.status_code, 409)
+                if overdue:
+                    limit = patch.object(self.host, "cancel", partial(self.host.cancel, timeout=0.2))
+                    limit.start()
+                    self.addCleanup(limit.stop)
+                    [(process, turn_id)] = self.open_turns(stopped)
+                    process.deaf = True
+
+                self.assertEqual(self.post(f"/tasks/{stopped}/cancel", {}).status_code, 200)
+                if overdue:
+                    self.wait_for(lambda: self.host.chat(stopped).overdue, "the interrupt is overdue")
+                    for _visit in range(2):  # The chat is opened, and opened again.
+                        self.assertEqual(self.get(f"/tasks/{stopped}")["task"]["status"], "cancelled")
+                        self.assertIn(stopped, self.get("/tasks?summary=true")["active_task_ids"])
+                        refused = self.delete(stopped)
+                        self.assertEqual(refused.status_code, 409)
+                        self.assertNotEqual(refused.json["error"], running_refusal.json["error"],
+                                            "the person is not asked to press Stop again")
+                    process.answer(server.state.tasks[stopped]["session_id"], turn_id)
+
+                self.wait_for(lambda: self.working() == [sibling], "only the sibling works")
+                self.assertEqual(self.get(f"/tasks/{stopped}")["task"]["status"], "cancelled")
+                self.assertEqual(self.delete(stopped).status_code, 200)
+                self.assertNotIn(stopped, server.state.tasks)
+                self.end(sibling)
 
 
 if __name__ == "__main__":

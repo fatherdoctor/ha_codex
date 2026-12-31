@@ -42,16 +42,16 @@ class _Worker(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
         for name, value in (("running_processes", {}),
                             ("message_queue", []), ("auth_state", {})):
-            self.stack.enter_context(patch.object(server, name, value))
+            self.stack.enter_context(patch.object(server.state, name, value))
         self.stack.enter_context(own_runners(server))
-        self.stack.enter_context(patch.object(server, "auth_process", None))
+        self.stack.enter_context(patch.object(server.state, "auth_process", None))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
-        self.stack.enter_context(patch.object(server, "MESSAGE_QUEUE_FILE", self.root / "queue.json"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "message_queue_file", self.root / "queue.json"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "fire_ha_event", return_value=(True, "")))
         self.stack.enter_context(patch.object(server, "notify"))
@@ -92,7 +92,7 @@ class SignInTests(_Worker):
     """The code and QR the page shows stay put until the sign-in ends or is canceled."""
 
     def read_login(self, lines):
-        server.auth_state.update({"login_id": "L1", "status": "starting"})
+        server.state.auth_state.update({"login_id": "L1", "status": "starting"})
         server.auth_reader_thread(io.StringIO("".join(lines)))
 
     @unittest.skipIf(importlib.util.find_spec("qrcode") is None, "the qrcode package is installed in the app image only")
@@ -112,19 +112,19 @@ class SignInTests(_Worker):
 
     def test_a_later_code_in_the_output_never_replaces_the_one_shown(self):
         self.read_login(LOGIN_OUTPUT + ["Code refreshed: WXYZ-12345\n"])
-        self.assertEqual(server.auth_state["user_code"], "ABCD-EFGH2")
+        self.assertEqual(server.state.auth_state["user_code"], "ABCD-EFGH2")
 
     def test_qr_is_404_without_a_waiting_sign_in(self):
         self.assertEqual(self.client.get("/auth/qr.svg", headers=self.headers).status_code, 404)
-        server.auth_state["verification_url"] = "http://not-https.example/device"
+        server.state.auth_state["verification_url"] = "http://not-https.example/device"
         self.assertEqual(self.client.get("/auth/qr.svg", headers=self.headers).status_code, 404)
 
     def test_a_second_tap_on_sign_in_keeps_the_running_sign_in(self):
         class Running:
             def poll(self):
                 return None
-        with patch.object(server, "auth_process", Running()), patch.object(server.threading, "Thread") as thread:
-            server.auth_state.update({"login_id": "L1", "status": "waiting_for_user", "user_code": "ABCD-EFGH2"})
+        with patch.object(server.state, "auth_process", Running()), patch.object(server.threading, "Thread") as thread:
+            server.state.auth_state.update({"login_id": "L1", "status": "waiting_for_user", "user_code": "ABCD-EFGH2"})
             auth = self.client.post("/auth/start", json={}, headers=self.headers).get_json()["auth"]
         thread.assert_not_called()
         self.assertEqual(auth["user_code"], "ABCD-EFGH2")
@@ -140,8 +140,8 @@ class SignInTests(_Worker):
             def wait(self, timeout=None):
                 return -15
         proc = Proc()
-        with patch.object(server, "auth_process", proc):
-            server.auth_state.update({"login_id": "L1", "status": "waiting_for_user", "user_code": "ABCD-EFGH2",
+        with patch.object(server.state, "auth_process", proc):
+            server.state.auth_state.update({"login_id": "L1", "status": "waiting_for_user", "user_code": "ABCD-EFGH2",
                                       "verification_url": "https://auth.openai.com/codex/device"})
             auth = self.client.post("/auth/cancel", json={}, headers=self.headers).get_json()["auth"]
         self.assertTrue(proc.terminated)
@@ -156,11 +156,11 @@ class SignInTests(_Worker):
         with patch.object(server.subprocess, "Popen") as popen:
             popen.return_value.stdout = io.StringIO("")
             popen.return_value.wait.side_effect = canceled_while_waiting
-            server.auth_state.clear()
-            server.auth_state.update({"status": "queued", "login_id": "L1"})
+            server.state.auth_state.clear()
+            server.state.auth_state.update({"status": "queued", "login_id": "L1"})
             server.run_codex_device_login("L1")
         popen.assert_called_once()
-        self.assertEqual(server.auth_state["status"], "canceled")
+        self.assertEqual(server.state.auth_state["status"], "canceled")
         server.notify.assert_not_called()
 
     def test_a_cancel_before_the_start_runs_no_program(self):
@@ -168,14 +168,14 @@ class SignInTests(_Worker):
             with self.subTest(renewed=renewed), patch.object(server.subprocess, "Popen") as popen:
                 with patch.object(server.threading, "Thread"):
                     server.start_codex_login_flow()
-                    canceled = server.auth_state["login_id"]
+                    canceled = server.state.auth_state["login_id"]
                     server.cancel_codex_login()
                     if renewed:  # "Get a new code" came before the canceled sign-in's thread ran
                         server.start_codex_login_flow()
                 server.run_codex_device_login(canceled)
                 popen.assert_not_called()
-                self.assertEqual(server.auth_state["status"], status)
-                self.assertEqual(server.auth_state["login_id"] != canceled, renewed)
+                self.assertEqual(server.state.auth_state["status"], status)
+                self.assertEqual(server.state.auth_state["login_id"] != canceled, renewed)
                 server.notify.assert_not_called()
 
     def test_a_cancel_during_the_start_stops_the_program(self):
@@ -186,17 +186,17 @@ class SignInTests(_Worker):
             cancel.start()
             cancel.join(timeout=0.2)
             return program
-        server.auth_state.update({"status": "queued", "login_id": "L1"})
+        server.state.auth_state.update({"status": "queued", "login_id": "L1"})
         with patch.object(server.subprocess, "Popen", side_effect=canceled_while_starting):
             server.run_codex_device_login("L1")
         cancel.join(timeout=10)
         self.assertTrue(program.stopped.is_set())
-        self.assertEqual(server.auth_state["status"], "canceled")
+        self.assertEqual(server.state.auth_state["status"], "canceled")
         server.notify.assert_not_called()
 
     def test_a_sign_out_during_a_sign_in_gives_no_failure_notice(self):
         program = FakeProgram()
-        server.auth_state.update({"status": "queued", "login_id": "L1"})
+        server.state.auth_state.update({"status": "queued", "login_id": "L1"})
         sign_in = server.threading.Thread(target=server.run_codex_device_login, args=("L1",), daemon=True)
 
         def codex_logout(*_args, **_kwargs):
@@ -209,7 +209,7 @@ class SignInTests(_Worker):
             self.assertTrue(program.waited_for.wait(10))
             self.assertTrue(server.logout_codex()["ok"])
         self.assertTrue(program.stopped.is_set())
-        self.assertEqual(server.auth_state["status"], "logged_out")
+        self.assertEqual(server.state.auth_state["status"], "logged_out")
         self.assertNotIn("Codex sign-in failed", [call.args[0] for call in server.notify.call_args_list])
 
     def test_cancel_of_a_real_sign_in_process_raises_no_failure_notice(self):
@@ -233,17 +233,17 @@ class SignInTests(_Worker):
                 server.start_codex_login_flow()
                 try:
                     for _ in range(250):
-                        if server.auth_state.get("user_code"):
+                        if server.state.auth_state.get("user_code"):
                             break
                         server.time.sleep(0.02)
-                    self.assertEqual(server.auth_state.get("user_code"), "ABCD-EFGH2")
+                    self.assertEqual(server.state.auth_state.get("user_code"), "ABCD-EFGH2")
                 finally:
                     server.cancel_codex_login()
                     for started in set(server.threading.enumerate()) - before:
                         started.join(timeout=10)
                 server.notify.assert_not_called()
-                self.assertEqual(server.auth_state["status"], "canceled")
-                self.assertEqual(server.auth_state["user_code"], "")
+                self.assertEqual(server.state.auth_state["status"], "canceled")
+                self.assertEqual(server.state.auth_state["user_code"], "")
 
     def test_the_code_lifetime_is_read_and_counted_by_the_worker(self):
         """The page gets the seconds left from the worker's clock, never the private monotonic deadline."""
@@ -251,7 +251,7 @@ class SignInTests(_Worker):
             def poll(self):
                 return None
         self.read_login(LOGIN_OUTPUT)
-        with patch.object(server, "auth_process", Running()):
+        with patch.object(server.state, "auth_process", Running()):
             auth = self.client.get("/auth/status", headers=self.headers).get_json()["auth"]
         self.assertTrue(auth["pending"])
         self.assertTrue(895 <= auth["expires_in"] <= 900, auth["expires_in"])
@@ -263,7 +263,7 @@ class SignInTests(_Worker):
             def poll(self):
                 return None
         self.read_login([line.replace("(expires in 15 minutes)", "") for line in LOGIN_OUTPUT])
-        with patch.object(server, "auth_process", Running()):
+        with patch.object(server.state, "auth_process", Running()):
             auth = self.client.get("/auth/status", headers=self.headers).get_json()["auth"]
         self.assertEqual(auth["user_code"], "ABCD-EFGH2")
         self.assertIsNone(auth["expires_in"])
@@ -273,17 +273,17 @@ class SignInTests(_Worker):
         with patch.object(server.subprocess, "Popen") as popen:
             popen.return_value.stdout = io.StringIO(output)
             popen.return_value.wait.return_value = 1
-            server.auth_state.update({"login_id": "L1"})
+            server.state.auth_state.update({"login_id": "L1"})
             server.run_codex_device_login("L1")
-        self.assertEqual(server.auth_state["status"], "failed")
-        self.assertIn("was denied by the server", server.auth_state["error"])
-        self.assertNotIn("ABCD-EFGH2", server.auth_state["error"])
-        server.notify.assert_called_once_with("Codex sign-in failed", server.auth_state["error"])
+        self.assertEqual(server.state.auth_state["status"], "failed")
+        self.assertIn("was denied by the server", server.state.auth_state["error"])
+        self.assertNotIn("ABCD-EFGH2", server.state.auth_state["error"])
+        server.notify.assert_called_once_with("Codex sign-in failed", server.state.auth_state["error"])
 
     def test_an_expired_code_is_named_as_the_reason(self):
-        server.auth_state.update({"code_deadline": server.time.monotonic() - 1, "output": "Error: timed out"})
+        server.state.auth_state.update({"code_deadline": server.time.monotonic() - 1, "output": "Error: timed out"})
         self.assertIn("The code expired", server.sign_in_failure_reason(1))
-        server.auth_state.update({"code_deadline": None, "output": "nothing useful"})
+        server.state.auth_state.update({"code_deadline": None, "output": "nothing useful"})
         self.assertIn("exit code 1", server.sign_in_failure_reason(1))
 
     def test_get_a_new_code_leaves_the_new_sign_in_alone(self):
@@ -291,22 +291,22 @@ class SignInTests(_Worker):
         newer = object()
 
         def replaced_while_waiting(*_args, **_kwargs):
-            server.auth_state.update({"login_id": "L2", "status": "starting"})
-            server.auth_process = newer
+            server.state.auth_state.update({"login_id": "L2", "status": "starting"})
+            server.state.auth_process = newer
             return -15
         with patch.object(server.subprocess, "Popen") as popen:
             popen.return_value.stdout = io.StringIO("")
             popen.return_value.wait.side_effect = replaced_while_waiting
-            server.auth_state.update({"login_id": "L1"})
+            server.state.auth_state.update({"login_id": "L1"})
             server.run_codex_device_login("L1")
-        self.assertIs(server.auth_process, newer)
-        self.assertEqual(server.auth_state["status"], "starting")
+        self.assertIs(server.state.auth_process, newer)
+        self.assertEqual(server.state.auth_state["status"], "starting")
         server.notify.assert_not_called()
 
     def test_the_reader_of_a_replaced_sign_in_stops(self):
-        server.auth_state.update({"login_id": "L2", "status": "starting"})
+        server.state.auth_state.update({"login_id": "L2", "status": "starting"})
         server.auth_reader_thread(io.StringIO("".join(LOGIN_OUTPUT)), "L1")
-        self.assertNotIn("user_code", server.auth_state)
+        self.assertNotIn("user_code", server.state.auth_state)
         server.create_persistent_notification.assert_not_called()
 
     def test_status_reports_the_sign_in_flow_and_pin_for_the_integration(self):
@@ -330,7 +330,7 @@ class NoPauseTests(_Worker):
         self.runner.assert_called_once()
 
     def test_a_queued_message_starts_once_nothing_runs(self):
-        server.message_queue.append({"task_id": "t1"})
+        server.state.message_queue.append({"task_id": "t1"})
         with patch.object(server, "start_queued_message", return_value=None) as start:
             server.start_next_queued()
             start.assert_called_once()
@@ -353,7 +353,7 @@ class ModelPinTests(_Worker):
     def test_default_resolves_to_the_pin_and_is_passed_to_codex(self):
         execution = server.resolve_chat_settings(server.DEFAULT_CHAT_SETTINGS, self.options)
         self.assertEqual(execution["model"], PIN)
-        with patch.dict(server.tasks, {"t": {"turns": [{"execution_settings": execution}]}}, clear=True):
+        with patch.dict(server.state.tasks, {"t": {"turns": [{"execution_settings": execution}]}}, clear=True):
             session = server.create_approval_session("t", StubAppServer("thread"), "Prompt", Path("f"), None, {}, self.options)
         self.assertEqual(session.thread_params["model"], PIN)
 
@@ -392,12 +392,12 @@ class OldModelPinMigrationTests(unittest.TestCase):
 
     def test_the_old_default_is_dropped_only_while_run_sh_says_it_cleared_it(self):
         options = {"model_pin": PIN}
-        with tempfile.TemporaryDirectory() as tmpdir, patch.object(server, "OPTIONS_PATH", Path(tmpdir) / "options.json"):
-            server.OPTIONS_PATH.write_text(json.dumps(options), encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmpdir, patch.object(server.paths, "options_path", Path(tmpdir) / "options.json"):
+            server.paths.options_path.write_text(json.dumps(options), encoding="utf-8")
             self.assertEqual(server.model_pin(server.read_options()), PIN)
             with patch.dict(server.os.environ, {"MODEL_PIN_CLEARED": "1"}):
                 self.assertEqual(server.model_pin(server.read_options()), "")
-            server.OPTIONS_PATH.write_text(json.dumps({"model_pin": "gpt-6-astra"}), encoding="utf-8")
+            server.paths.options_path.write_text(json.dumps({"model_pin": "gpt-6-astra"}), encoding="utf-8")
             with patch.dict(server.os.environ, {"MODEL_PIN_CLEARED": "1"}):
                 self.assertEqual(server.model_pin(server.read_options()), "gpt-6-astra")
 

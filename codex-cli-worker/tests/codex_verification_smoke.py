@@ -63,7 +63,7 @@ def run_exec_binding_its_thread(args, workspace, environment):
 def main():
     """Run both CLI transports: the worker's private tool answers while shell networking stays sandboxed."""
     binary = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
-    assert "0.179.0" in subprocess.check_output([binary, "--version"], text=True)
+    assert "0.180.0" in subprocess.check_output([binary, "--version"], text=True)
     # The private socket must be outside both the workspace and writable /tmp, just
     # like /data is outside /homeassistant in the app container.
     cache = Path.home() / ".cache"

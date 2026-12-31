@@ -12,6 +12,7 @@ from unittest.mock import patch
 from app_server_fixture import StubAppServer
 from test_server import server
 from chat_stores import own_runners
+import worker_constants
 
 
 def item(kind, item_id, **fields):
@@ -36,16 +37,16 @@ class ActivityStepTests(unittest.TestCase):
         """Start collecting steps for one running exchange."""
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        self.stack.enter_context(patch.object(server, "task_activity", {}))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
+        self.stack.enter_context(patch.object(server.state, "task_activity", {}))
         self.stack.enter_context(own_runners(server))
-        server.tasks["t"] = {"task_id": "t", "status": "running", "current_turn_id": "turn-1"}
+        server.state.tasks["t"] = {"task_id": "t", "status": "running", "current_turn_id": "turn-1"}
         server.start_activity("t", "turn-1")
 
     def steps(self, after=0):
         """What the activity endpoint would return now for steps after a sequence number."""
-        with server.lock:
-            return server.activity_payload_locked(server.task_activity["t"], after)
+        with server.state.lock:
+            return server.activity_payload_locked(server.state.task_activity["t"], after)
 
     def test_items_map_to_steps(self):
         """Each kind of item Codex reports becomes a readable step, without the final answer or empty messages."""
@@ -151,24 +152,24 @@ class ActivityStepTests(unittest.TestCase):
                                                   output="token=abcdefghijklmnop123456"))
         step = self.steps()["steps"][0]
         self.assertNotIn("abcdefghijklmnop123456", step["text"] + step["output"])
-        for index in range(server.ACTIVITY_MAX_STEPS + 20):
+        for index in range(worker_constants.ACTIVITY_MAX_STEPS + 20):
             server.record_activity_event("t", item("reasoning", f"r{index}", text=f"Step {index}"))
         payload = self.steps()
-        self.assertEqual(payload["total"], server.ACTIVITY_MAX_STEPS + 1)
+        self.assertEqual(payload["total"], worker_constants.ACTIVITY_MAX_STEPS + 1)
         self.assertEqual(payload["steps"][-1]["kind"], "notice")
-        server.tasks["t"]["status"] = "failed"
-        server.tasks["t"]["summary"] = "Codex timed out after 5 seconds."
+        server.state.tasks["t"]["status"] = "failed"
+        server.state.tasks["t"]["summary"] = "Codex timed out after 5 seconds."
         with tempfile.TemporaryDirectory() as folder, patch.object(server.task_store, "atomic_json_write"):
-            with patch.object(server, "task_root", return_value=Path(folder)):
+            with patch.object(server.store, "task_dir", return_value=Path(folder) / "t"):
                 server.finish_activity("t")
-        self.assertNotIn("t", server.task_activity)
+        self.assertNotIn("t", server.state.task_activity)
 
     def test_events_without_a_running_exchange_are_ignored(self):
         """Events for a task with no running exchange, and events that are not objects, add no steps."""
         server.record_activity_event("other", item("reasoning", "r", text="Lost"))
         server.record_activity_event("t", "not a dict")
         self.assertEqual(self.steps()["total"], 0)
-        self.assertNotIn("other", server.task_activity)
+        self.assertNotIn("other", server.state.task_activity)
 
 
 class ActivityApiTests(unittest.TestCase):
@@ -179,19 +180,19 @@ class ActivityApiTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
         for name, value in (("task_activity", {}), ("running_processes", {})):
-            self.stack.enter_context(patch.object(server, name, value))
+            self.stack.enter_context(patch.object(server.state, name, value))
         self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "start_background_task"))
         self.client = server.app.test_client()
         self.headers = {"Authorization": "Bearer test-token"}
         self.session_id = "019fc242-910a-7c92-a17d-54c014e19fc4"
-        session_dir = server.CODEX_HOME / "sessions" / "2026" / "09" / "20"
+        session_dir = server.paths.codex_home / "sessions" / "2026" / "09" / "20"
         session_dir.mkdir(parents=True)
         (session_dir / f"rollout-2026-09-20T01-00-00-{self.session_id}.jsonl").write_text("{}\n")
 
@@ -209,8 +210,12 @@ class ActivityApiTests(unittest.TestCase):
     def test_live_steps_then_stored_steps_then_new_turn(self):
         """Activity shows live steps during a run, the stored steps after it, and none once a new exchange starts."""
         task_id = self.create()
-        turn_id = server.tasks[task_id]["current_turn_id"]
-        self.assertEqual(self.get(task_id).json, {"ok": True, "turn_id": turn_id, "seq": 0, "running": False, "total": 0, "steps": []})
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
+        self.assertEqual(
+            self.get(task_id).json,
+            {"ok": True, "turn_id": turn_id, "seq": 0, "running": False, "total": 0, "steps": [],
+             "helpers": {"revision": 0, "turns": {}}},
+        )
         server.update_task(task_id, status="running")
         server.start_activity(task_id, turn_id)
         server.record_activity_event(task_id, item("reasoning", "r0", text="Looking"))
@@ -225,10 +230,10 @@ class ActivityApiTests(unittest.TestCase):
         server.update_task(task_id, status="cancelled", summary=server.CANCELLED_TASK_SUMMARY, session_id=self.session_id,
                            completed_at=server.utc_now())
         server.finish_activity(task_id)
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
         stored_file = self.root / "tasks" / task_id / "turns" / turn_id / server.ACTIVITY_FILE
         self.assertTrue(stored_file.is_file())
-        self.assertNotIn(task_id, server.task_activity)
+        self.assertNotIn(task_id, server.state.task_activity)
         stored = self.get(task_id).json
         self.assertFalse(stored["running"])
         self.assertEqual([(s["kind"], s["status"]) for s in stored["steps"]],
@@ -236,7 +241,7 @@ class ActivityApiTests(unittest.TestCase):
         self.assertEqual(stored["steps"][-1]["text"], "Stopped")
         self.assertEqual(len(self.get(task_id, after=stored["seq"] - 1).json["steps"]), 1)
 
-        server.tasks[task_id]["cancellation_requested"] = True
+        server.state.tasks[task_id]["cancellation_requested"] = True
         response = self.client.post(f"/tasks/{task_id}/continue", json={"message": "Go on"}, headers=self.headers)
         self.assertEqual(response.status_code, 200)
         fresh = self.get(task_id).json
@@ -246,17 +251,17 @@ class ActivityApiTests(unittest.TestCase):
     def test_an_earlier_turn_returns_its_own_saved_steps(self):
         """With `turn`, an earlier answer gets its saved steps; only a turn id of this chat is read."""
         task_id = self.create()
-        first = server.tasks[task_id]["current_turn_id"]
+        first = server.state.tasks[task_id]["current_turn_id"]
         server.update_task(task_id, status="running")
         server.start_activity(task_id, first)
         server.record_activity_event(task_id, command("c1", "/bin/sh -lc 'ls'"))
         server.update_task(task_id, status="completed", session_id=self.session_id, summary="Done",
                            completed_at=server.utc_now())
         server.finish_activity(task_id)
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
         response = self.client.post(f"/tasks/{task_id}/continue", json={"message": "Go on"}, headers=self.headers)
         self.assertEqual(response.status_code, 200)
-        second = server.tasks[task_id]["current_turn_id"]
+        second = server.state.tasks[task_id]["current_turn_id"]
         server.update_task(task_id, status="running")
         server.start_activity(task_id, second)
         server.record_activity_event(task_id, item("reasoning", "r0", text="Looking again"))
@@ -277,17 +282,17 @@ class ActivityApiTests(unittest.TestCase):
             with self.subTest(turn=wanted):
                 self.assertEqual(get_turn(wanted).status_code, 404)
         # An id of the right form that belongs to this chat but saved no steps reads as no steps.
-        server.tasks[task_id]["turns"][0]["turn_id"] = other
+        server.state.tasks[task_id]["turns"][0]["turn_id"] = other
         self.assertEqual(get_turn(other).json["steps"], [])
         # A turn id that is not of the turn id form is never made into a path, even when the chat lists it.
-        server.tasks[task_id]["turns"][0]["turn_id"] = "../escape"
+        server.state.tasks[task_id]["turns"][0]["turn_id"] = "../escape"
         self.assertEqual(get_turn("../escape").status_code, 404)
 
     def test_failed_run_records_its_summary(self):
         """A failed run stores an outcome step that carries the task's failure summary."""
         task_id = self.create()
         server.update_task(task_id, status="running")
-        server.start_activity(task_id, server.tasks[task_id]["current_turn_id"])
+        server.start_activity(task_id, server.state.tasks[task_id]["current_turn_id"])
         server.update_task(task_id, status="failed", summary="Codex timed out after 5 seconds.", completed_at=server.utc_now())
         server.finish_activity(task_id)
         steps = self.get(task_id).json["steps"]
@@ -296,27 +301,27 @@ class ActivityApiTests(unittest.TestCase):
     def test_recovered_chat_keeps_its_turn_id_and_saved_steps(self):
         """A chat rebuilt from the task index after task.json was lost keeps the turn id of its saved steps."""
         task_id = self.create()
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
         server.update_task(task_id, status="running")
         server.start_activity(task_id, turn_id)
         server.record_activity_event(task_id, command("c1", "/bin/sh -lc 'ls'"))
         server.update_task(task_id, status="completed", session_id=self.session_id, summary="Done",
                            completed_at=server.utc_now())
         server.finish_activity(task_id)
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
         saved = self.get(task_id).json
         self.assertEqual([step["text"] for step in saved["steps"]], ["ls"])
 
         (self.root / "tasks" / task_id / "task.json").unlink()
-        server.tasks.clear()
+        server.state.tasks.clear()
         server.load_task_index()
-        recovered = server.tasks[task_id]
+        recovered = server.state.tasks[task_id]
         self.assertNotIn("turns", recovered)
         self.assertEqual([turn["turn_id"] for turn in server.task_turns(recovered)], [turn_id])
 
         response = self.client.post(f"/tasks/{task_id}/continue", json={"message": "Go on"}, headers=self.headers)
         self.assertEqual(response.status_code, 200)
-        turns = server.tasks[task_id]["turns"]
+        turns = server.state.tasks[task_id]["turns"]
         self.assertEqual(turns[0]["turn_id"], turn_id)
         self.assertNotEqual(turns[1]["turn_id"], turn_id)
         self.assertEqual(server.load_stored_activity(task_id, turns[0]["turn_id"])["steps"], saved["steps"])
@@ -331,13 +336,13 @@ class ActivityApiTests(unittest.TestCase):
     def test_plan_updates_from_codex_are_one_redacted_step_at_its_first_place(self):
         """Codex's plan becomes one to-do step that keeps its place, with credentials redacted."""
         task_id = self.create()
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
         server.update_task(task_id, status="running")
         server.start_activity(task_id, turn_id)
         stdin = type("Transport", (io.StringIO,), {"close": lambda self: None})()
         proc = type("Process", (), {"stdin": stdin, "poll": lambda _: None})()
         session = server.create_approval_session(
-            task_id, proc, "Review", self.root / "final.json", None, {}, server.DEFAULT_OPTIONS)
+            task_id, proc, "Review", self.root / "final.json", None, {}, server.state.default_options)
         session.thread_id, session.turn_id = "thread", "turn"
 
         def update(*steps, turn="turn"):
@@ -363,13 +368,13 @@ class ActivityApiTests(unittest.TestCase):
     def test_streamed_reasoning_summary_writes_one_log_line_for_its_item(self):
         """Live summary updates reach the step, but codex.log holds the reasoning item only once, when it completes."""
         task_id = self.create()
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
         server.update_task(task_id, status="running")
         server.start_activity(task_id, turn_id)
         stdin = type("Transport", (io.StringIO,), {"close": lambda self: None})()
         proc = type("Process", (), {"stdin": stdin, "poll": lambda _: None})()
         session = server.create_approval_session(
-            task_id, proc, "Review", self.root / "final.json", None, {}, server.DEFAULT_OPTIONS)
+            task_id, proc, "Review", self.root / "final.json", None, {}, server.state.default_options)
         session.thread_id, session.turn_id = "thread", "turn"
         log = server.get_task_dir(task_id) / "codex.log"
 
@@ -394,12 +399,12 @@ class ActivityApiTests(unittest.TestCase):
     def test_deleting_a_chat_forgets_its_steps(self):
         """Deleting a chat also drops the steps held in memory for it."""
         task_id = self.create()
-        server.start_activity(task_id, server.tasks[task_id]["current_turn_id"])
+        server.start_activity(task_id, server.state.tasks[task_id]["current_turn_id"])
         server.update_task(task_id, status="completed", session_id=self.session_id, completed_at=server.utc_now())
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
         response = self.client.delete(f"/tasks/{task_id}", headers=self.headers)
         self.assertEqual(response.status_code, 200)
-        self.assertNotIn(task_id, server.task_activity)
+        self.assertNotIn(task_id, server.state.task_activity)
 
 
 class ReasoningSummaryOptionTests(unittest.TestCase):
@@ -410,7 +415,7 @@ class ReasoningSummaryOptionTests(unittest.TestCase):
         for configured, expected in (("detailed", "detailed"), ("none", "none"), (None, "concise"), ("auto", "concise"), ("  Concise ", "concise")):
             with self.subTest(configured=configured):
                 self.assertEqual(server.reasoning_summary({"reasoning_summary": configured}), expected)
-        with patch.dict(server.tasks, {"t": {"task_id": "t", "turns": [], "chat_settings": server.DEFAULT_CHAT_SETTINGS}}, clear=True):
+        with patch.dict(server.state.tasks, {"t": {"task_id": "t", "turns": [], "chat_settings": server.DEFAULT_CHAT_SETTINGS}}, clear=True):
             session = server.create_approval_session(
                 "t", StubAppServer("thread"), "Prompt", Path("final"), None, {}, {"reasoning_summary": "detailed"},
             )

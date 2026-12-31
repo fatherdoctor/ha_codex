@@ -18,30 +18,31 @@ async function checkPhoneHolds(browser) {
   let failure;
   fixture.on('error', error => { failure = error; });
   fixture.on('exit', code => { failure ||= new Error(`Phone-holds fixture exited with ${code}`); });
-  let ready = false;
-  for (let attempt = 0; attempt < 120; attempt++) {
-    if (failure) throw failure;
-    ready = await fetch(url).then(response => response.ok, () => false);
-    if (ready) break;
-    await new Promise(done => setTimeout(done, 250));
-  }
-  assert.ok(ready, 'Phone-holds fixture is ready');
-  const page = await browser.newPage({viewport:{width:390,height:844}});
-  const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+  // From here on the fixture is ended whatever happens: one that stays keeps this test, and its job, from ending.
   try {
+    let ready = false;
+    for (let attempt = 0; attempt < 120; attempt++) {
+      if (failure) throw failure;
+      ready = await fetch(url).then(response => response.ok, () => false);
+      if (ready) break;
+      await new Promise(done => setTimeout(done, 250));
+    }
+    assert.ok(ready, 'Phone-holds fixture is ready');
+    const page = await browser.newPage({viewport:{width:390,height:844}});
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
     // The worker's own route runs, against a stand-in host that notes its steps.
     const open = async slowStop => (await fetch(`${url}fixture/phone-holds`, {method:'POST',
       headers:{'Content-Type':'application/json'}, body:JSON.stringify({slow_stop:slowStop})})).json();
-    /** Wait until the host is back; return the steps that led there and whether the choice is still on. */
-    const hostIsBack = async () => {
+    /** Wait until the host has this state, with the saved choice still on; return the steps that led there. */
+    const stepsUntil = async state => {
       let found;
       for (let attempt = 0; attempt < 40; attempt++) {
         found = await (await fetch(`${url}fixture/phone-holds`)).json();
-        if (found.state === 'ready') break;
+        if (found.state === state) break;
         await new Promise(done => setTimeout(done, 250));
       }
-      assert.equal(found.state, 'ready', 'the host is back');
+      assert.equal(found.state, state, 'the state of the host');
       assert.equal(found.enabled, true, 'the saved choice is still on');
       return found.steps;
     };
@@ -62,29 +63,114 @@ async function checkPhoneHolds(browser) {
     await page.locator('#messages .answer').filter({hasText:`Preview response: ${opened.message}`}).waitFor();
     assert.equal(await note.count(), 0, 'the note is gone');
     assert.equal(await page.locator('#messages .message.user').count(), 1, 'the kept message stands in the chat once');
-    assert.deepEqual(await hostIsBack(), ['stop', 'answer', 'start'], 'stop, then the message, then the host again');
-    // 3. A host that does not stop in time: the page says so, keeps the message and starts the host again.
+    assert.deepEqual(await stepsUntil('ready'), ['stop', 'answer', 'start'], 'stop, then the message, then the host again');
+    // 3. A host that does not stop in time: the page says so and keeps the message. The worker sends nothing and does
+    // not start the host by itself, since that host may still run (test_remote_paused.py has the same rule).
     const second = await open(true);
     await page.evaluate(id => selectChat(id), second.task_id);
     const secondNote = page.locator('.phone-holds');
     await secondNote.waitFor({state:'visible'});
     await secondNote.getByRole('button', {name:'Take back', exact:true}).click();
     await page.locator('#error').filter({hasText:PHONE_NOT_STOPPED}).waitFor();
-    assert.deepEqual(await hostIsBack(), ['slow stop', 'stop', 'start'],
-      'no message is sent while Remote Control may still work');
+    await page.waitForTimeout(1000); // A step that came after the refusal would show by now.
+    assert.deepEqual(await stepsUntil('error'), ['slow stop'],
+      'no message is sent and no host is started while Remote Control may still work');
     assert.ok((await page.locator('#messages').textContent()).includes(second.message), 'the message is kept');
     assert.equal(await secondNote.isVisible(), true, 'the note stays while the message is kept');
     assert.deepEqual(errors, []);
+    await page.close();
     console.log('PASS: the phone-held sentence with the kept message, Take back in order with the choice still on, '
       + 'and a host that does not stop in time.');
   } finally {
     fixture.kill('SIGINT');
-    await page.close();
   }
+}
+
+/**
+ * Text typed while the reply to Save name is held stays, stays unsaved, and is saved before Turn on starts the host.
+ * With REMOTE_CONTROL_SHOTS set to a folder, the window after the reply is saved there as a picture.
+ */
+async function checkHeldNameSave(browser) {
+  const shots = process.env.REMOTE_CONTROL_SHOTS;
+  const cases = [
+    {label:'unchanged', posts:['Lake house','start']},
+    {label:'typed-after', later:'Boat house', posts:['Lake house','Boat house','start']},
+    {label:'restart-needed', later:'Boat house', restart:true, posts:['Lake house','Boat house','start']},
+    {label:'turn-on-while-held', later:'Boat house', turnOnWhileHeld:true, posts:['Lake house','Boat house','start']},
+  ];
+  for (const viewport of [{width:390,height:844},{width:1280,height:800}]) for (const row of cases) {
+    const label = `${row.label}-${viewport.width}`;
+    const page = await browser.newPage({viewport});
+    try {
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      const posts = [];
+      let remote = {enabled:false,available:true,state:'off',configured_name:'Home Assistant',log:[]};
+      let release;
+      const held = new Promise(done => { release = done; });
+      await page.route('**/remote-control', route => route.fulfill({json:{ok:true,remote_control:remote}}));
+      await page.route('**/remote-control/name', async route => {
+        const {name} = route.request().postDataJSON();
+        posts.push(name);
+        if (posts.length === 1) await held;
+        remote = {...remote,configured_name:name};
+        const notice = row.restart ? 'The name is saved. It shows here after the app restarts.' : 'The name is saved.';
+        await route.fulfill({json:{ok:true,remote_control:remote,notice}});
+      });
+      await page.route('**/remote-control/start', route => {
+        posts.push('start');
+        remote = {...remote,enabled:true,state:'ready'};
+        return route.fulfill({json:{ok:true,remote_control:remote}});
+      });
+      await page.goto('http://127.0.0.1:9137/preview/');
+      await page.evaluate(() => openConnection());
+      await page.waitForFunction(() => document.querySelector('#remote-control-name').value === 'Home Assistant');
+      const input = page.locator('#remote-control-name');
+      const save = page.locator('#remote-control-name-save');
+      const turnOn = page.locator('#remote-control-start');
+      const note = page.locator('#remote-control-name-note');
+      const expected = row.later || 'Lake house';
+
+      await input.fill('Lake house');
+      const sent = page.waitForRequest('**/remote-control/name');
+      await save.click();
+      await sent;
+      if (row.later) await input.fill(row.later);
+      if (row.turnOnWhileHeld) await turnOn.click();
+      await page.evaluate(() => pollConnection());
+      assert.equal(await input.inputValue(), expected, `${label}: a status poll keeps the text during the save`);
+      const saveLocked = await save.isDisabled();
+      assert.deepEqual(posts, ['Lake house'], `${label}: nothing else is sent before the reply`);
+      release();
+
+      if (!row.turnOnWhileHeld) {
+        await note.filter({hasText:/saved/i}).waitFor();
+        if (shots) await page.screenshot({path:path.join(shots, `save-name-${label}.png`)});
+        assert.equal(await input.inputValue(), expected, `${label}: the reply keeps the text`);
+        await page.evaluate(() => pollConnection());
+        assert.equal(await input.inputValue(), expected, `${label}: a status poll keeps the text after the reply`);
+        const words = await note.textContent();
+        assert.equal(/not saved/.test(words), Boolean(row.later), `${label}: the note tells of unsaved text only when there is some`);
+        assert.ok(words.includes('Lake house'), `${label}: the note says which name was saved`);
+        if (row.restart) assert.match(words, /after the app restarts/, `${label}: the restart instruction stays`);
+        assert.equal(await save.isDisabled(), false, `${label}: Save name works again after the reply`);
+        await turnOn.click();
+      }
+      await page.waitForFunction(() => document.querySelector('#remote-control-name').disabled);
+      assert.deepEqual(posts, row.posts, `${label}: the text in the field is saved before the start`);
+      assert.equal(await input.inputValue(), expected, `${label}: the host starts with the text in the field`);
+      assert.equal(saveLocked, true, `${label}: a status poll does not open Save name during the save`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  }
+  console.log('PASS: text typed during a held Save name stays unsaved in the field and is saved before Turn on.');
 }
 (async () => {
   const browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_EXECUTABLE});
   try {
+    await checkHeldNameSave(browser);
     await checkPhoneHolds(browser);
     const page = await browser.newPage({viewport:{width:390,height:844}});
     const errors = [];

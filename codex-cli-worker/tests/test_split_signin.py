@@ -119,23 +119,26 @@ class StateTests(unittest.TestCase):
 
     def test_the_state_readers_return_what_server_holds(self):
         worker = server.signin_worker
-        self.assertIs(worker.auth_state(), server.auth_state)
-        self.assertIs(worker.auth_lock(), server.auth_lock)
-        self.assertIs(worker.sign_in_check(), server.sign_in_check)
-        self.assertIs(worker.sign_in_check_lock(), server.sign_in_check_lock)
+        self.assertIs(worker.paths, server.paths)
+        self.assertIs(worker.state, server.state)
+        self.assertIs(worker.state.auth_state, server.state.auth_state)
+        self.assertIs(worker.state.auth_lock, server.state.auth_lock)
+        self.assertIs(worker.state.sign_in_check, server.state.sign_in_check)
+        self.assertIs(worker.state.sign_in_check_lock, server.state.sign_in_check_lock)
 
-    def test_the_process_set_on_server_is_the_one_the_names_read(self):
-        """One function returns the process and one sets it; a value set on server is the one the moved code sees."""
+    def test_the_process_set_on_state_is_the_one_the_worker_reads(self):
+        """A value set on server.state.auth_process is the one the moved code sees."""
         process = Process()
         worker = server.signin_worker
-        with patch.object(server, "auth_process", None):
-            server.set_auth_process(process)
+        with patch.object(server.state, "auth_process", None):
+            server.state.auth_process = process
             try:
-                self.assertIs(worker.auth_process(), process)
-                self.assertIs(server.get_auth_process(), process)
+                self.assertIs(worker.state.auth_process, process)
+                with patch.object(server, "codex_login_status", return_value={"status_ok": False}):
+                    self.assertTrue(server.auth_status_payload()["process_running"])
             finally:
-                server.set_auth_process(None)
-            self.assertIsNone(worker.auth_process())
+                server.state.auth_process = None
+            self.assertIsNone(worker.state.auth_process)
 
 
 class ReplacedNameTests(unittest.TestCase):
@@ -156,7 +159,7 @@ class ReplacedNameTests(unittest.TestCase):
                 stack.enter_context(patch.object(server, "dismiss_persistent_notification"))
                 if call == "start":
                     folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-                    stack.enter_context(patch.object(server, "AUTO_SIGN_IN_MARK", folder / "no-such-mark"))
+                    stack.enter_context(patch.object(server.paths, "auto_sign_in_mark", folder / "no-such-mark"))
                     updates: list[dict] = []
                     refreshes: list[bool] = []
                     stack.enter_context(patch.object(server, "update_auth_state",
@@ -167,8 +170,8 @@ class ReplacedNameTests(unittest.TestCase):
                     self.assertEqual(updates, [{"status": "authenticated", "message": expected}])
                     self.assertEqual(refreshes, [False])
                 else:
-                    stack.enter_context(patch.object(server, "auth_process", None))
-                    stack.enter_context(patch.dict(server.auth_state, {"status": "waiting_for_user"}, clear=True))
+                    stack.enter_context(patch.object(server.state, "auth_process", None))
+                    stack.enter_context(patch.dict(server.state.auth_state, {"status": "waiting_for_user"}, clear=True))
                     payload = server.auth_status_payload()
                     self.assertEqual(payload["codex_login"]["message"], expected)
                     self.assertFalse(payload["pending"])
@@ -184,7 +187,7 @@ class ReplacedNameTests(unittest.TestCase):
         )
         for label, recorded, live, kept, expected in cases:
             with self.subTest(case=label), \
-                    patch.dict(server.sign_in_check,
+                    patch.dict(server.state.sign_in_check,
                                {"result": "", "auth_signature": None, "checked_at": ""}, clear=True), \
                     patch.object(server, "_auth_signature", return_value=live):
                 self.assertIs(server.record_sign_in_check("rejected", recorded), kept)
@@ -194,17 +197,17 @@ class ReplacedNameTests(unittest.TestCase):
 class CancelTests(unittest.TestCase):
     """Cancel reaches the moved code: it stops the process server holds, and a cancel at the start wins."""
 
-    def test_a_value_set_as_server_auth_process_is_the_one_cancel_stops(self):
+    def test_a_value_set_as_state_auth_process_is_the_one_cancel_stops(self):
         process = Process()
-        with (patch.object(server, "auth_process", process),
-              patch.dict(server.auth_state, {"login_id": "L1", "status": "waiting_for_user"}, clear=True),
+        with (patch.object(server.state, "auth_process", process),
+              patch.dict(server.state.auth_state, {"login_id": "L1", "status": "waiting_for_user"}, clear=True),
               patch.object(server, "codex_login_status",
                            return_value={"status_ok": False, "server_check": "unchecked"}),
               patch.object(server, "dismiss_persistent_notification")):
             answer = server.cancel_codex_login()
             self.assertTrue(process.stopped.is_set(), "Cancel stopped the process server held")
-            self.assertIsNone(server.get_auth_process())
-            self.assertEqual(server.auth_state["canceled_login_id"], "L1")
+            self.assertIsNone(server.state.auth_process)
+            self.assertEqual(server.state.auth_state["canceled_login_id"], "L1")
         self.assertEqual(answer["status"], "canceled")
         self.assertEqual(answer["user_code"], "")
 
@@ -221,8 +224,8 @@ class CancelTests(unittest.TestCase):
             return process
 
         with (patch.object(server.subprocess, "Popen", side_effect=start),
-              patch.object(server, "auth_process", None),
-              patch.dict(server.auth_state, {"status": "queued", "login_id": "L1"}, clear=True),
+              patch.object(server.state, "auth_process", None),
+              patch.dict(server.state.auth_state, {"status": "queued", "login_id": "L1"}, clear=True),
               patch.object(server, "codex_login_status", return_value={"status_ok": False}),
               patch.object(server, "dismiss_persistent_notification"),
               patch.object(server, "notify") as notify):
@@ -233,8 +236,8 @@ class CancelTests(unittest.TestCase):
                     cancel.join(timeout=10)
             self.assertFalse(any(cancel.is_alive() for cancel in cancels))
             self.assertTrue(process.stopped.is_set())
-            self.assertEqual(server.auth_state["status"], "canceled")
-            self.assertIsNone(server.get_auth_process())
+            self.assertEqual(server.state.auth_state["status"], "canceled")
+            self.assertIsNone(server.state.auth_process)
             notify.assert_not_called()
 
 
@@ -303,14 +306,14 @@ class MovedBehaviourTests(unittest.TestCase):
             with (self.subTest(case=label),
                   patch.object(server, "create_persistent_notification") as notice,
                   patch.object(server, "write_task_log"),
-                  patch.dict(server.auth_state, {"login_id": "L1"}, clear=True)):
+                  patch.dict(server.state.auth_state, {"login_id": "L1"}, clear=True)):
                 handle = io.StringIO("".join(lines))
                 server.auth_reader_thread(handle)
                 # The state is read while the patch holds it; patch.dict puts the old contents back on exit.
                 self.assertEqual(notice.call_count, count)
-                self.assertEqual(server.auth_state["status"], "waiting_for_user")
-                self.assertEqual(server.auth_state["user_code"], code)
-                self.assertEqual(server.auth_state["login_id"], "L1")
+                self.assertEqual(server.state.auth_state["status"], "waiting_for_user")
+                self.assertEqual(server.state.auth_state["user_code"], code)
+                self.assertEqual(server.state.auth_state["login_id"], "L1")
                 if count == 1:
                     self.assertIn("**`ABCD-EFGH2`**", notice.call_args.args[1])
                 else:
@@ -331,8 +334,8 @@ class MovedBehaviourTests(unittest.TestCase):
         )
         for label, process, starts in cases:
             with (self.subTest(case=label),
-                  patch.object(server, "auth_process", process),
-                  patch.dict(server.auth_state,
+                  patch.object(server.state, "auth_process", process),
+                  patch.dict(server.state.auth_state,
                              {"login_id": "L1", "status": "waiting_for_user", "user_code": "ABCD-EFGH2"}
                              if not starts else {}, clear=True),
                   patch.object(server.threading, "Thread") as thread,
@@ -341,13 +344,13 @@ class MovedBehaviourTests(unittest.TestCase):
                 # The state is read while the patch holds it; patch.dict puts the old contents back on exit.
                 if starts:
                     thread.assert_called_once()
-                    self.assertEqual(server.auth_state["status"], "queued")
-                    self.assertTrue(server.auth_state["login_id"])
+                    self.assertEqual(server.state.auth_state["status"], "queued")
+                    self.assertTrue(server.state.auth_state["login_id"])
                     self.assertFalse(payload["process_running"])
                 else:
                     thread.assert_not_called()
-                    self.assertEqual(server.auth_state["login_id"], "L1")
-                    self.assertEqual(server.auth_state["user_code"], "ABCD-EFGH2")
+                    self.assertEqual(server.state.auth_state["login_id"], "L1")
+                    self.assertEqual(server.state.auth_state["user_code"], "ABCD-EFGH2")
                     self.assertTrue(payload["pending"])
 
     def test_logout_stops_only_a_running_sign_in(self):
@@ -359,8 +362,8 @@ class MovedBehaviourTests(unittest.TestCase):
         for label, process, stopped in (("no sign-in is running", None, None),
                                         ("a sign-in is running", Process(), True)):
             with (self.subTest(case=label),
-                  patch.object(server, "auth_process", process),
-                  patch.dict(server.auth_state, {}, clear=True),
+                  patch.object(server.state, "auth_process", process),
+                  patch.dict(server.state.auth_state, {}, clear=True),
                   patch.object(server.subprocess, "run",
                                return_value=types.SimpleNamespace(returncode=0, stdout="", stderr="")),
                   patch.object(server, "codex_login_status", return_value={"status_ok": False}),
@@ -374,8 +377,8 @@ class MovedBehaviourTests(unittest.TestCase):
                 # The state is read while the patches hold it; patch.dict and patch.object put the old
                 # contents back on exit.
                 self.assertTrue(answer["ok"], answer.get("error"))
-                self.assertEqual(server.auth_state["status"], "logged_out")
-                self.assertIsNone(server.get_auth_process())
+                self.assertEqual(server.state.auth_state["status"], "logged_out")
+                self.assertIsNone(server.state.auth_process)
                 if stopped is not None:
                     self.assertTrue(process.stopped.is_set(), "the running sign-in was stopped")
 
@@ -396,8 +399,8 @@ class WorkerSignInReaderRaceTests(unittest.TestCase):
 
         line = "Visit https://sign-in.example/value and enter the code ABCD-EFGH2 (expires in 15 minutes)\n"
         with ExitStack() as stack:
-            stack.enter_context(patch.object(server, "auth_process", None))
-            stack.enter_context(patch.dict(server.auth_state, {"login_id": "L1", "status": "starting"}, clear=True))
+            stack.enter_context(patch.object(server.state, "auth_process", None))
+            stack.enter_context(patch.dict(server.state.auth_state, {"login_id": "L1", "status": "starting"}, clear=True))
             stack.enter_context(patch.object(server, "codex_login_status", return_value={"status_ok": False}))
             stack.enter_context(patch.object(server, "write_task_log"))
             stack.enter_context(patch.object(server, "create_persistent_notification", side_effect=cancel_on_notify))
@@ -405,23 +408,23 @@ class WorkerSignInReaderRaceTests(unittest.TestCase):
 
             server.auth_reader_thread(io.StringIO(line), "L1")
 
-            self.assertEqual(server.auth_state["status"], "canceled")
-            self.assertEqual(server.auth_state["user_code"], "")
-            self.assertEqual(server.auth_state["verification_url"], "")
+            self.assertEqual(server.state.auth_state["status"], "canceled")
+            self.assertEqual(server.state.auth_state["user_code"], "")
+            self.assertEqual(server.state.auth_state["verification_url"], "")
             self.assertEqual(events, ["notify", "dismiss", "dismiss"])
 
     def test_reader_does_not_write_old_code_into_replacement_login(self):
         def replace_login(*_args):
-            with server.auth_lock:
-                server.auth_state.clear()
-                server.auth_state.update(
+            with server.state.auth_lock:
+                server.state.auth_state.clear()
+                server.state.auth_state.update(
                     login_id="L2", status="queued", verification_url="", user_code="", output=""
                 )
 
         line = "Visit https://sign-in.example/value and enter the code ABCD-EFGH2 (expires in 15 minutes)\n"
         with ExitStack() as stack:
-            stack.enter_context(patch.object(server, "auth_process", None))
-            stack.enter_context(patch.dict(server.auth_state, {"login_id": "L1", "status": "starting"}, clear=True))
+            stack.enter_context(patch.object(server.state, "auth_process", None))
+            stack.enter_context(patch.dict(server.state.auth_state, {"login_id": "L1", "status": "starting"}, clear=True))
             stack.enter_context(patch.object(server, "write_task_log", side_effect=replace_login))
             notify = stack.enter_context(patch.object(server, "create_persistent_notification"))
             dismiss = stack.enter_context(patch.object(server, "dismiss_persistent_notification"))
@@ -430,10 +433,10 @@ class WorkerSignInReaderRaceTests(unittest.TestCase):
 
             notify.assert_not_called()
             dismiss.assert_not_called()
-            self.assertEqual(server.auth_state["login_id"], "L2")
-            self.assertEqual(server.auth_state["status"], "queued")
-            self.assertEqual(server.auth_state["user_code"], "")
-            self.assertEqual(server.auth_state["verification_url"], "")
+            self.assertEqual(server.state.auth_state["login_id"], "L2")
+            self.assertEqual(server.state.auth_state["status"], "queued")
+            self.assertEqual(server.state.auth_state["user_code"], "")
+            self.assertEqual(server.state.auth_state["verification_url"], "")
 
     def test_reader_else_branch_does_not_write_output_after_cancel(self):
         calls = 0
@@ -447,8 +450,8 @@ class WorkerSignInReaderRaceTests(unittest.TestCase):
 
         lines = "Visit https://sign-in.example/value\nwaiting for code\n"
         with ExitStack() as stack:
-            stack.enter_context(patch.object(server, "auth_process", None))
-            stack.enter_context(patch.dict(server.auth_state, {"login_id": "L1", "status": "starting"}, clear=True))
+            stack.enter_context(patch.object(server.state, "auth_process", None))
+            stack.enter_context(patch.dict(server.state.auth_state, {"login_id": "L1", "status": "starting"}, clear=True))
             stack.enter_context(patch.object(server, "codex_login_status", return_value={"status_ok": False}))
             stack.enter_context(patch.object(server, "write_task_log"))
             stack.enter_context(patch.object(server, "create_persistent_notification", return_value=True))
@@ -457,8 +460,8 @@ class WorkerSignInReaderRaceTests(unittest.TestCase):
 
             server.auth_reader_thread(io.StringIO(lines), "L1")
 
-            self.assertEqual(server.auth_state["status"], "canceled")
-            self.assertEqual(server.auth_state["output"], "")
+            self.assertEqual(server.state.auth_state["status"], "canceled")
+            self.assertEqual(server.state.auth_state["output"], "")
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+import task_records
 
 
 class ExchangeInfoCacheGithubTests(unittest.TestCase):
@@ -19,12 +20,12 @@ class ExchangeInfoCacheGithubTests(unittest.TestCase):
     def setUp(self) -> None:
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        self.stack.enter_context(patch.dict(server.exchange_info_cache, clear=True))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.exchange_info_cache, clear=True))
 
     def test_can_work_change_under_access_changed_invalidates_cache(self) -> None:
         task_id = "20261201T000000Z-3c4d5e6f"
-        server.tasks[task_id] = {"task_id": task_id, "created_at": "2026-12-01T00:00:00+00:00"}
+        server.state.tasks[task_id] = {"task_id": task_id, "created_at": "2026-12-01T00:00:00+00:00"}
         usable = False
         with (
             patch.object(server.ha_docs, "enabled", return_value=False),
@@ -46,13 +47,13 @@ class NotifyQuestionRedactionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
 
     def test_notify_question_redacts_question_and_choices(self) -> None:
         task_id = "20261201T000000Z-4d5e6f7a"
         turn_id = "2" * 32
         value = uuid.uuid4().hex
-        server.tasks[task_id] = {
+        server.state.tasks[task_id] = {
             "task_id": task_id,
             "status": "waiting_for_input",
             "current_turn_id": turn_id,
@@ -105,7 +106,7 @@ class SetApiTokenAtomicityTests(unittest.TestCase):
             outside.write_text("keep-me", encoding="utf-8")
             token_path.symlink_to(outside)
 
-            with patch.object(server, "WORKER_TOKEN_PATH", token_path):
+            with patch.object(server.paths, "worker_token_path", token_path):
                 self.assertTrue(server.set_api_token(first_value))
                 self.assertFalse(token_path.is_symlink())
                 self.assertEqual(outside.read_text(encoding="utf-8"), "keep-me")
@@ -134,7 +135,7 @@ class CreateSnapshotAtomicityTests(unittest.TestCase):
             (config_root / "automations.yaml").write_text("[]\n", encoding="utf-8")
 
             with (
-                patch.object(server, "CONFIG_ROOT", config_root),
+                patch.object(server.paths, "config_root", config_root),
                 patch.object(server, "task_root", return_value=tasks_root),
                 patch.object(server, "get_run_dir", return_value=run_dir),
                 patch.object(server.tarfile.TarFile, "add", side_effect=OSError("disk full")),
@@ -162,9 +163,9 @@ class FallbackReasoningEffortTests(unittest.TestCase):
     def test_live_model_without_medium_falls_back_to_first_supported_effort(self) -> None:
         live = (server.ChatModel("gpt-9-custom", "GPT-9 Custom", ("high", "max")),)
         now = server.time.monotonic()
-        saved = dict(server.model_list_state)
-        self.addCleanup(lambda: (server.model_list_state.clear(), server.model_list_state.update(saved)))
-        server.model_list_state.update(models=live, default=None, read_at=now, tried_at=now, reading=False)
+        saved = dict(server.state.model_list_state)
+        self.addCleanup(lambda: (server.state.model_list_state.clear(), server.state.model_list_state.update(saved)))
+        server.state.model_list_state.update(models=live, default=None, read_at=now, tried_at=now, reading=False)
 
         resolved_default = server.resolve_chat_settings({"model": None, "reasoning_effort": None}, {"model_choice": "gpt-9-custom"})
         self.assertEqual(resolved_default["reasoning_effort"], "high")
@@ -182,19 +183,19 @@ class FinishActivityFailureTests(unittest.TestCase):
         value = uuid.uuid4().hex
         with tempfile.TemporaryDirectory() as folder:
             with (
-                patch.dict(server.tasks, {task_id: {"task_id": task_id, "status": "running", "current_turn_id": turn_id}}, clear=True),
-                patch.object(server, "task_activity", {}),
+                patch.dict(server.state.tasks, {task_id: {"task_id": task_id, "status": "running", "current_turn_id": turn_id}}, clear=True),
+                patch.object(server.state, "task_activity", {}),
                 patch.object(server, "task_root", return_value=Path(folder)),
                 patch.dict(os.environ, {"SUPERVISOR_TOKEN": value}),
-                patch.object(server, "write_task_log"),
+                patch.object(task_records, "write_task_log"),
             ):
                 server.start_activity(task_id, turn_id)
                 server.record_activity_event(task_id, {
                     "type": "item.started",
                     "item": {"id": "cmd-1", "type": "command_execution", "command": "ls", "status": "in_progress"},
                 })
-                before_seq = server.task_activity[task_id]["seq"]
-                server.tasks[task_id].update(status="failed", summary=f"Stopped on {value}")
+                before_seq = server.state.task_activity[task_id]["seq"]
+                server.state.tasks[task_id].update(status="failed", summary=f"Stopped on {value}")
                 server.finish_activity(task_id)
                 stored = server.load_stored_activity(task_id, turn_id)
 

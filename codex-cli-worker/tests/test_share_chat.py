@@ -130,13 +130,13 @@ class ShareChatTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
         for name, value in (("task_activity", {}), ("running_processes", {})):
-            self.stack.enter_context(patch.object(server, name, value))
+            self.stack.enter_context(patch.object(server.state, name, value))
         self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "start_background_task"))
         self.client = server.app.test_client()
@@ -150,7 +150,7 @@ class ShareChatTests(unittest.TestCase):
         """Create a chat with one finished exchange: a thinking line, a failed command, and an answer."""
         response = self.client.post("/tasks", json={"prompt": "Why is the porch light on?"}, headers=self.headers)
         task_id = response.json["task_id"]
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
         server.update_task(task_id, status="running")
         server.start_activity(task_id, turn_id)
         server.record_activity_event(task_id, item("reasoning", "r0", text="Reading the automations\nthen the logbook"))
@@ -158,7 +158,7 @@ class ShareChatTests(unittest.TestCase):
         server.update_task(task_id, status="completed", summary="A sunset automation turned it on.",
                            completed_at=server.utc_now())
         server.finish_activity(task_id)
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
         return task_id
 
     def test_whole_chat_has_message_steps_and_answer(self):
@@ -179,13 +179,13 @@ class ShareChatTests(unittest.TestCase):
         """An earlier exchange keeps its saved steps, and a running exchange gives the steps so far."""
         task_id = self.finished_chat()
         session_id = "019fc242-910a-7c92-a17d-54c014e19fc4"
-        session_dir = server.CODEX_HOME / "sessions" / "2026" / "09" / "20"
+        session_dir = server.paths.codex_home / "sessions" / "2026" / "09" / "20"
         session_dir.mkdir(parents=True)
         (session_dir / f"rollout-2026-09-20T01-00-00-{session_id}.jsonl").write_text("{}\n")
-        server.tasks[task_id]["session_id"] = session_id
+        server.state.tasks[task_id]["session_id"] = session_id
         response = self.client.post(f"/tasks/{task_id}/continue", json={"message": "And the garage?"}, headers=self.headers)
         self.assertEqual(response.status_code, 200, response.json)
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
         server.update_task(task_id, status="running")
         server.start_activity(task_id, turn_id)
         server.record_activity_event(task_id, item("reasoning", "r9", text="Checking the garage"))
@@ -211,12 +211,12 @@ class ShareChatTests(unittest.TestCase):
             response = self.client.post("/tasks", json={"prompt": f"Message {text}"}, headers=self.headers)
             task_id = response.json["task_id"]
             server.update_task(task_id, status="running")
-            server.start_activity(task_id, server.tasks[task_id]["current_turn_id"])
+            server.start_activity(task_id, server.state.tasks[task_id]["current_turn_id"])
             server.record_activity_event(task_id, item("reasoning", "r1", text=f"Thinking {text}"))
             server.record_activity_event(task_id, command("c1", f"/bin/sh -lc 'echo {text}'"))
             server.update_task(task_id, status="completed", summary=f"Answer {text}", completed_at=server.utc_now())
             server.finish_activity(task_id)
-            server.active_task_runners.discard(task_id)
+            server.state.active_task_runners.discard(task_id)
             shared = self.share(task_id).get_data(as_text=True)
             count = shared.count(secret)
             if expected == "masked":

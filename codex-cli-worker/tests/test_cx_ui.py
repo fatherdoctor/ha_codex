@@ -1,6 +1,6 @@
 """Quiet Studio keeps native boundaries while adding files and conversation controls.
-The words a permission card shows, the statements the card is built from, the five page-script lines this change
-re-wrote, and the page files the audit rows name are checked here too.
+The words a permission card shows, two page-script lines that no browser check of the workflow covers, and the page
+files the audit rows name are checked here too.
 """
 import base64
 import json
@@ -27,8 +27,8 @@ class StudioTests(unittest.TestCase):
 
     def test_permission_choice_narrows_and_never_expands_configured_mode(self):
         task_id = self.create()
-        server.tasks[task_id]['status'] = 'completed'
-        server.active_task_runners.clear()
+        server.state.tasks[task_id]['status'] = 'completed'
+        server.state.active_task_runners.clear()
         # Full access is refused while the owner's switch is off (the default); never is no mode name.
         for invalid in ['full-access', 'never', 'danger-full-access', True, {}, None]:
             response = self.client.post(f'/tasks/{task_id}/settings',
@@ -40,13 +40,13 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(server.task_options(task_id)['codex_sandbox'], 'read-only')
         self.assertEqual(json.loads((server.get_task_dir(task_id)/'task.json').read_text())['permission_mode'], 'read-only')
         with patch.object(server, 'read_options', return_value={'codex_sandbox': 'read-only'}):
-            server.tasks[task_id]['permission_mode'] = 'default'
+            server.state.tasks[task_id]['permission_mode'] = 'default'
             self.assertEqual(server.task_options(task_id)['codex_sandbox'], 'read-only')
 
     def test_mode_is_recorded_on_submitted_turn_and_active_changes_refuse(self):
         response = self.client.post('/tasks', json={'prompt': 'Explain', 'permission_mode': 'read-only'}, headers=self.headers)
         self.assertEqual(response.status_code, 200)
-        task = server.tasks[response.json['task_id']]
+        task = server.state.tasks[response.json['task_id']]
         self.assertEqual(task['permission_mode'], 'read-only')
         self.assertEqual(task['turns'][-1]['permission_mode'], 'read-only')
         response = self.client.post(f"/tasks/{task['task_id']}/settings", json={'permission_mode': 'default'}, headers=self.headers)
@@ -69,9 +69,9 @@ class StudioTests(unittest.TestCase):
             {'kind': 'file', 'name': '../sample.html', 'data': base64.b64encode(source).decode()}]}, headers=self.headers)
         self.assertEqual(response.status_code, 200)
         task_id = response.json['task_id']
-        turn = server.tasks[task_id]['turns'][-1]
+        turn = server.state.tasks[task_id]['turns'][-1]
         attachment = turn['prompt_attachments'][0]
-        path = server.ATTACHMENTS_ROOT / task_id / attachment['path']
+        path = server.paths.attachments_root / task_id / attachment['path']
         self.assertEqual(attachment['kind'], 'file')
         self.assertEqual(attachment['name'], 'sample.html')
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -89,7 +89,7 @@ class StudioTests(unittest.TestCase):
 
     def test_document_writer_stores_private_file_and_rejects_bad_pdf(self):
         task_id = self.create()
-        turn_id = server.tasks[task_id]['turns'][-1]['turn_id']
+        turn_id = server.state.tasks[task_id]['turns'][-1]['turn_id']
         attachment_id, path, mime = server._write_uploaded_document(task_id, turn_id, 'notes.txt', b'synthetic')
         self.assertEqual(path.read_bytes(), b'synthetic')
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
@@ -137,8 +137,8 @@ class StudioTests(unittest.TestCase):
 
     def test_archive_preserves_record_and_restores_without_deletion(self):
         task_id = self.create()
-        server.tasks[task_id]['status'] = 'completed'
-        server.active_task_runners.clear()
+        server.state.tasks[task_id]['status'] = 'completed'
+        server.state.active_task_runners.clear()
         path = server.get_task_dir(task_id)/'user-prompt.txt'
         original = path.read_bytes()
         response = self.client.post(f'/tasks/{task_id}/archive', json={'archived': True}, headers=self.headers)
@@ -159,15 +159,10 @@ class CardWordsTests(unittest.TestCase):
         self.chat = chat_source()
         self.css = (WEB / "assets" / "chat.css").read_text(encoding="utf-8")
 
-    def test_each_sentence_of_codex_carries_its_label(self):
-        # The reason of a request is a word Codex wrote, not the worker's.
-        cases = (
-            ("the reason of a request", 'body.append(textNode("p", `Codex says: ${approval.reason}`))'),
-        )
-        for what, line in cases:
-            with self.subTest(what):
-                self.assertIn(line, self.chat)
-        # The same words are not shown a second time, without the label.
+    def test_the_reason_of_a_request_carries_its_label(self):
+        # The reason of a request is words Codex wrote, not the worker's.
+        self.assertIn('body.append(textNode("p", `Codex says: ${approval.reason}`))', self.chat)
+        # The reason is not shown a second time, without the label.
         self.assertNotIn('textNode("p", approval.reason)', self.chat)
 
     def test_each_box_that_scrolls_says_so_in_words(self):
@@ -238,14 +233,11 @@ class PermissionCardLinesTests(unittest.TestCase):
 
 
 class RewrittenPageLinesTests(unittest.TestCase):
-    """Five statements of the page script that this change re-wrote onto fewer lines, and what each one does.
+    """Two statements of the page script that no browser check of the workflow covers, and what each one does.
 
-    chat-thread.js stood exactly at the 1,000-line limit of scripts/code_checks.py when this change re-wrapped these
-    five statements back onto single lines, so they are held there: the file is shorter now, and a later re-wrap keeps
-    these green while taking a statement out turns them red. What is tested here is the statement, not the wrapping:
-    the re-wrap changes no behavior. Nothing in a Python run executes the page, so the script is read as text, as the
-    other page tests do (chat_scripts.chat_source); each comment follows the statement through the code and says what
-    the page would show without it.
+    Nothing in a Python run executes the page, so the script is read as text, as the other page tests do
+    (chat_scripts.chat_source); each comment follows the statement through the code and says what the page would
+    show without it.
     """
 
     def setUp(self):
@@ -253,24 +245,6 @@ class RewrittenPageLinesTests(unittest.TestCase):
 
     def test_each_rewritten_line_still_does_what_it_says(self):
         cases = (
-            # chatFileLinks. A file named notes#1.md reaches the link as notes%231.md; decoding one part at a time
-            # turns it back, and sizes then holds it, so the message gets a file card. Without this line the name
-            # stays encoded, sizes.has() is false, and no card is drawn. The catch matters too: a name with a bare
-            # % throws out of here, and renderMarkdown's own catch would then show the whole message as plain
-            # text, losing the formatting of every part around the one bad name.
-            ("a file name is decoded part by part, and one that cannot be decoded draws no card",
-             'path.split("/").map(decodeURIComponent).join("/")'),
-            # img.onerror. The image failed to load, so the handler asks the worker for the same URL: a 410 is the
-            # daily cleanup, and then the line says the upload was removed. Any other answer keeps removed false
-            # and the general line. A fetch that throws (offline, blocked) must not leave the handler, so the
-            # catch keeps the general line. Without this line the removed case is never told apart.
-            ("an image the worker has removed says so, and any other failure keeps the general line",
-             'removed = (await fetch(link.href)).status === 410'),
-            # renderConfigCheck returns null unless checkLabels holds the result, so the row always has words.
-            # This line adds the mark beside them: valid a check, invalid a cross, unavailable a question mark.
-            # Without it the row shows the words and no mark.
-            ("a configuration check shows its mark beside its words",
-             '{ valid: "✓", invalid: "✕", unavailable: "?" }[check.result]'),
             # show() records the turn while the Worked for line is open and drops it when it closes, and the line
             # below this one reads that set back on the next draw. Without it, a redraw draws the line closed
             # every time, and a line the owner closed comes back open.
@@ -395,17 +369,17 @@ class QueuedPermissionTests(unittest.TestCase):
     def test_read_only_survives_saved_queue_and_resumed_turn(self):
         running = self.create()
         queued = self.queue_chat('Read this later', permission_mode='read-only')
-        saved = json.loads(server.MESSAGE_QUEUE_FILE.read_text())
+        saved = json.loads(server.paths.message_queue_file.read_text())
         self.assertEqual(saved[0]['permission_mode'], 'read-only')
-        server.message_queue.clear()
+        server.state.message_queue.clear()
         server.load_message_queue()
-        self.assertEqual(server.message_queue[0]['permission_mode'], 'read-only')
+        self.assertEqual(server.state.message_queue[0]['permission_mode'], 'read-only')
         self.finish(running)
         task_id = queued['task_id']
-        self.assertEqual(server.tasks[task_id]['turns'][-1]['permission_mode'], 'read-only')
+        self.assertEqual(server.state.tasks[task_id]['turns'][-1]['permission_mode'], 'read-only')
         self.assertEqual(server.task_options(task_id)['codex_sandbox'], 'read-only')
         self.finish(task_id)
         response = self.post(f'/tasks/{task_id}/continue', {'message': 'Keep reading'})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(server.tasks[task_id]['turns'][-1]['permission_mode'], 'read-only')
+        self.assertEqual(server.state.tasks[task_id]['turns'][-1]['permission_mode'], 'read-only')
         self.assertEqual(server.task_options(task_id)['codex_sandbox'], 'read-only')

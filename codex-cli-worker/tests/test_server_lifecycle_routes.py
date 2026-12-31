@@ -28,21 +28,21 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(isolated_app_folders(server, self.root / "app"))
-        self.stack.enter_context(patch.dict(server.DEFAULT_OPTIONS, {"simultaneous_chats": 1}))
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.default_options, {"simultaneous_chats": 1}))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
         for name, value in (
             ("running_processes", {}),
             ("approval_sessions", {}),
             ("task_activity", {}),
             ("message_queue", []),
         ):
-            self.stack.enter_context(patch.object(server, name, value))
+            self.stack.enter_context(patch.object(server.state, name, value))
         self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
-        self.stack.enter_context(patch.object(server, "ATTACHMENTS_ROOT", self.root / "chat_uploads"))
-        self.stack.enter_context(patch.object(server, "MESSAGE_QUEUE_FILE", self.root / "queue.json"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "attachments_root", self.root / "chat_uploads"))
+        self.stack.enter_context(patch.object(server.paths, "message_queue_file", self.root / "queue.json"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
         (self.root / "codex").mkdir(parents=True, exist_ok=True)
         (self.root / "codex" / "auth.json").write_text("{}", encoding="utf-8")
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
@@ -51,7 +51,7 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
         for name in ("notify", "notify_permission_async", "refresh_usage_status_async"):
             self.stack.enter_context(patch.object(server, name))
         self.options = {
-            **server.DEFAULT_OPTIONS,
+            **server.state.default_options,
             "local_docs": False,
             "task_timeout_seconds": 30,
             "config_check": False,
@@ -77,7 +77,7 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
             {"status": "completed", "summary": "Answered on fallback process"},
         )
         task_id = "20261229T000000Z-livefail"
-        server.tasks[task_id] = {
+        server.state.tasks[task_id] = {
             "task_id": task_id,
             "status": "queued",
             "current_turn_id": "a" * 32,
@@ -85,13 +85,13 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
             "cancellation_requested": False,
         }
         with (
-            patch.object(server, "live_codex", host),
+            patch.object(server.state, "live_codex", host),
             patch.object(server, "spawn_live_process", return_value=BrokenTurnLiveCodex()),
             patch.object(server.subprocess, "Popen", return_value=fallback_proc),
         ):
             server.run_task(task_id, "Check status", None)
 
-        task = server.tasks[task_id]
+        task = server.state.tasks[task_id]
         self.assertEqual(task["status"], "completed")
         self.assertEqual(task["session_id"], fallback_session)
 
@@ -135,13 +135,13 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
 
         proc = SeparateStreamServer()
         task_id = "20261229T000000Z-pipes"
-        server.tasks[task_id] = {
+        server.state.tasks[task_id] = {
             "task_id": task_id,
             "status": "running",
             "current_turn_id": "b" * 32,
             "turns": [{"turn_id": "b" * 32, "message": "Check pipes"}],
         }
-        server.running_processes[task_id] = proc
+        server.state.running_processes[task_id] = proc
         session = server.create_approval_session(
             task_id, proc, "Check pipes", self.root / "final.json", None, {}, self.options,
         )
@@ -166,10 +166,10 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
             queued_id = queued.get_json()["task_id"]
             # Busy task finished and released its slot, while queued_id waits.
             server.update_task(busy_id, status="completed", summary="Done", completed_at=server.utc_now())
-            server.active_task_runners.discard(busy_id)
+            server.state.active_task_runners.discard(busy_id)
             runner.reset_mock()
 
-            with patch.object(server, "_write_uploaded_document", side_effect=OSError("disk full")):
+            with patch.object(server.uploads_engine, "_write_uploaded_document", side_effect=OSError("disk full")):
                 failed = self.client.post(
                     "/tasks",
                     json={"prompt": "With upload", "attachments": attachments},
@@ -178,9 +178,9 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
 
             self.assertEqual(failed.status_code, 500)
             failed_id = failed.get_json()["task_id"]
-            self.assertNotIn(failed_id, server.tasks)
-            self.assertNotIn(failed_id, server.active_task_runners)
-            self.assertFalse((server.ATTACHMENTS_ROOT / failed_id).exists())
+            self.assertNotIn(failed_id, server.state.tasks)
+            self.assertNotIn(failed_id, server.state.active_task_runners)
+            self.assertFalse((server.paths.attachments_root / failed_id).exists())
             runner.assert_called_once_with(queued_id, "Queued next")
 
     def test_create_task_start_failure_advances_queue(self) -> None:
@@ -193,7 +193,7 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
             self.assertEqual(queued.status_code, 202)
             queued_id = queued.get_json()["task_id"]
             server.update_task(busy_id, status="completed", summary="Done", completed_at=server.utc_now())
-            server.active_task_runners.discard(busy_id)
+            server.state.active_task_runners.discard(busy_id)
 
         calls = []
 
@@ -207,7 +207,7 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
 
         self.assertEqual(failed.status_code, 500)
         failed_id = failed.get_json()["task_id"]
-        self.assertEqual(server.tasks[failed_id]["status"], "failed")
+        self.assertEqual(server.state.tasks[failed_id]["status"], "failed")
         self.assertIn((queued_id, "Queued next"), calls)
 
     def test_delete_chat_unloads_live_thread(self) -> None:
@@ -222,7 +222,7 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
             return proc
 
         task_id = "20261229T000000Z-dellive"
-        server.tasks[task_id] = {
+        server.state.tasks[task_id] = {
             "task_id": task_id,
             "status": "queued",
             "current_turn_id": "c" * 32,
@@ -242,14 +242,14 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
             original_remove_session_files(sid)
 
         with (
-            patch.object(server, "live_codex", host),
+            patch.object(server.state, "live_codex", host),
             patch.object(server, "spawn_live_process", side_effect=spawn_live),
             patch.object(host, "pause", side_effect=record_pause),
             patch.object(server, "remove_session_files", side_effect=record_remove_session_files),
         ):
             server.run_task(task_id, "Hello", None)
             self.assertEqual(host.live_chats(), [task_id])
-            session_id = server.tasks[task_id]["session_id"]
+            session_id = server.state.tasks[task_id]["session_id"]
             outcome, error = server.delete_chat(task_id)
 
         self.assertEqual((outcome, error), ("deleted", ""))
@@ -263,15 +263,15 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
     def test_archive_task_rejects_active_runner_and_creates_missing_dir(self) -> None:
         """archive_task rejects a task with an active runner and creates a missing task dir on save."""
         active_id = "20261229T000000Z-archact"
-        server.tasks[active_id] = {"task_id": active_id, "status": "cancelled", "title": "Stopping"}
-        server.active_task_runners.add(active_id)
+        server.state.tasks[active_id] = {"task_id": active_id, "status": "cancelled", "title": "Stopping"}
+        server.state.active_task_runners.add(active_id)
         blocked = self.client.post(f"/tasks/{active_id}/archive", json={"archived": True}, headers=AUTH_HEADERS)
         self.assertEqual(blocked.status_code, 409)
 
-        server.active_task_runners.discard(active_id)
+        server.state.active_task_runners.discard(active_id)
         saved = self.client.post(f"/tasks/{active_id}/archive", json={"archived": True}, headers=AUTH_HEADERS)
         self.assertEqual(saved.status_code, 200)
-        self.assertTrue(server.tasks[active_id]["archived"])
+        self.assertTrue(server.state.tasks[active_id]["archived"])
         self.assertTrue((server.get_task_dir(active_id) / "task.json").is_file())
 
     def test_save_agents_and_start_auth_handle_non_dict_json(self) -> None:
@@ -288,12 +288,12 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
     def test_return_full_access_chats_to_default_saves_queue_even_if_index_save_fails(self) -> None:
         """A failed save_task_index() must not prevent resetting queued Full access entries on disk."""
         task_id = "20261229T000000Z-fullacc"
-        server.tasks[task_id] = {
+        server.state.tasks[task_id] = {
             "task_id": task_id,
             "status": "completed",
             "permission_mode": "full-access",
         }
-        server.message_queue.append({
+        server.state.message_queue.append({
             "queue_id": "q1",
             "task_id": task_id,
             "turn_id": "d" * 32,
@@ -305,7 +305,7 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
         with patch.object(server, "save_task_index", side_effect=OSError("index disk error")):
             server.return_full_access_chats_to_default()
 
-        stored_queue = json.loads(server.MESSAGE_QUEUE_FILE.read_text(encoding="utf-8"))
+        stored_queue = json.loads(server.paths.message_queue_file.read_text(encoding="utf-8"))
         self.assertEqual(stored_queue[0]["permission_mode"], "default")
 
     def test_status_reads_active_counts_from_single_locked_snapshot(self) -> None:
@@ -318,6 +318,7 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
             return {"task-1"} if calls <= 2 else set()
 
         with (
+            patch.object(server.task_records_engine, "_active_task_ids_locked", side_effect=changing_active_ids),
             patch.object(server, "_active_task_ids_locked", side_effect=changing_active_ids),
             patch.object(server, "codex_login_status", return_value={"status_ok": False}),
             patch.object(server, "usage_status_payload", return_value={"status": "unavailable"}),

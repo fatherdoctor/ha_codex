@@ -6,11 +6,11 @@ arguments, but not its `_meta`. Each tool program passes that id on to the worke
 here. The id replaces the per-exchange keys of earlier versions; AUDITING.md says why the sandbox makes the
 keys unnecessary.
 
-A chat's own thread is bound when its exchange starts or when Codex reports the new thread. A sub-agent that
-Codex starts for the chat is its own thread, and its tool calls name that thread, so it is bound to the same
-chat when the chat's completed spawn item names it. Only a spawn counts: in the other collab tools the model
-writes the target thread. A thread that one chat holds is never bound to another. Every binding of a chat goes
-when its exchange ends.
+A chat's own thread, new or resumed, is bound at `thread.started`, just before the worker sends the turn; while the
+exchange is still in preparation no call can use it. A sub-agent that Codex starts for the chat is its own thread,
+and its tool calls name that thread, so it is bound to the same chat when the chat's completed spawn item names it.
+Only a spawn counts: in the other collab tools the model writes the target thread. A thread that one chat holds is
+never bound to another. Every binding of a chat goes when its exchange ends.
 """
 
 import re
@@ -50,8 +50,8 @@ class ChatThreads:
         """Bind a thread to the task. Return False for a bad id or a thread that another task holds.
 
         The first task to bind a thread keeps it until its exchange ends; the same task may bind it again. Only
-        the worker binds, from its own exchange start, from the thread that Codex reports for that exchange, and
-        from the chat's completed spawn items.
+        the worker binds, from the `thread.started` event of its own exchange and from the chat's completed spawn
+        items.
         """
         thread_id = valid_thread_id(thread_id)
         if thread_id is None or not task_id:

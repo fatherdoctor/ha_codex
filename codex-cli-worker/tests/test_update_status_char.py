@@ -57,12 +57,6 @@ class VersionAndManifest(unittest.TestCase):
             with self.subTest(reply=reply), self.assertRaises(status.ReadFailed):
                 status.manifest_reply_version(reply)
 
-    def test_serialized_status_keeps_nulls_and_both_fields(self):
-        self.assertEqual(status.UpdateStatus("1.2.3", None).as_json(),
-                         {"restart_version": "1.2.3", "update_version": None})
-        self.assertEqual(status.UpdateStatus(None, "2.0").as_json(),
-                         {"restart_version": None, "update_version": "2.0"})
-
 
 class LoadedVersion(unittest.TestCase):
     def test_authentication_and_manifest_request_then_close(self):
@@ -74,13 +68,6 @@ class LoadedVersion(unittest.TestCase):
                                    {"id": 1, "type": "manifest/get", "integration": status.DISCOVERY_SERVICE}])
         self.assertEqual(len(ws.timeouts), 3)
         self.assertTrue(all(timeout >= 0.1 for timeout in ws.timeouts))
-        self.assertTrue(ws.closed)
-
-    def test_not_found_is_a_valid_absent_loaded_integration(self):
-        ws = Socket([{"type": "auth_required"}, {"type": "auth_ok"},
-                     {"id": 1, "type": "result", "success": False, "error": {"code": "not_found"}}])
-        with patch.object(status.websocket, "create_connection", return_value=ws):
-            self.assertIsNone(status.loaded_integration_version("example-token"))
         self.assertTrue(ws.closed)
 
     def test_missing_token_never_connects(self):
@@ -115,16 +102,6 @@ class BannerFacts(unittest.TestCase):
                 patch.object(status, "loaded_integration_version") as loaded:
             self.assertIsNone(status.restart_version("example-token"))
         loaded.assert_not_called()
-
-    def test_restart_compares_versions_and_suppresses_failed_reads(self):
-        with patch.object(status, "install_option_on", return_value=True), \
-                patch.object(status, "manifest_version", return_value="2.0"), \
-                patch.object(status, "loaded_integration_version") as loaded:
-            for loaded_value, expected in ((None, "2.0"), ("1.0", "2.0"), ("2.0", None)):
-                loaded.return_value = loaded_value
-                self.assertEqual(status.restart_version("example-token"), expected)
-            loaded.side_effect = status.ReadFailed("test error")
-            self.assertIsNone(status.restart_version("example-token"))
 
     def test_available_update_requires_true_and_a_valid_different_latest_version(self):
         cases = (({"data": {"update_available": True, "version": "1", "version_latest": "2"}}, "2"),

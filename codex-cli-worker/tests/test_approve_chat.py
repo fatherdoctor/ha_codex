@@ -183,33 +183,33 @@ class ChatDecisionApiTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        for item in [patch.dict(server.tasks, {}, clear=True), patch.object(server, "approval_sessions", {}),
-                     patch.object(server, "running_processes", {}), patch.object(server.store, "save_index"),
+        for item in [patch.dict(server.state.tasks, {}, clear=True), patch.object(server.state, "approval_sessions", {}),
+                     patch.object(server.state, "running_processes", {}), patch.object(server.store, "save_index"),
                      patch.object(server, "api_token", return_value="worker-secret"),
                      patch.object(server, "lookup_ha_users", return_value=HA_USERS),
-                     patch.object(server, "admin_cache", {}),
+                     patch.object(server.state, "admin_cache", {}),
                      patch.object(server.store, "task_dir", return_value=Path(self.temp.name) / "task"),
                      patch.object(server, "task_root", return_value=Path(self.temp.name)),
-                     patch.object(server, "TASK_STATE_FILE", Path(self.temp.name) / "index.json"),
+                     patch.object(server.paths, "task_state_file", Path(self.temp.name) / "index.json"),
                      patch.object(server, "write_task_log"), patch.object(server, "notify_permission_async")]:
             item.start()
             self.addCleanup(item.stop)
         self.writer = Transport()
         proc = type("Process", (), {"stdin": self.writer, "poll": lambda _: None})()
-        server.tasks["task"] = {"task_id": "task", "status": "running", "current_turn_id": "worker-turn",
+        server.state.tasks["task"] = {"task_id": "task", "status": "running", "current_turn_id": "worker-turn",
                                 "turns": [{"turn_id": "worker-turn", "status": "running"}]}
-        server.running_processes["task"] = proc
+        server.state.running_processes["task"] = proc
         session = server.create_approval_session("task", proc, "Read history", Path(self.temp.name) / "final", None, {},
-                                                 server.DEFAULT_OPTIONS)
+                                                 server.state.default_options)
         session.thread_id, session.turn_id = "thread", "turn"
-        server.approval_sessions["task"] = session
+        server.state.approval_sessions["task"] = session
         self.session = session
         self.client = server.app.test_client()
 
     def ask(self, request_id, method=COMMAND_APPROVAL, **fields):
         params = {"threadId": "thread", "turnId": "turn", "itemId": "item", "command": "ls", "cwd": "/homeassistant"}
         self.session.receive({"id": request_id, "method": method, "params": {**params, **fields}})
-        return server.tasks["task"]["approvals"][-1]["approval_id"]
+        return server.state.tasks["task"]["approvals"][-1]["approval_id"]
 
     def answer(self, approval_id, decision):
         return self.client.post(f"/tasks/task/approvals/{approval_id}",
@@ -225,7 +225,7 @@ class ChatDecisionApiTests(unittest.TestCase):
         self.assertEqual(self.answer(approval_id, "allow_chat").status_code, 400)
         self.assertEqual(self.answer(approval_id, "acceptForSession").status_code, 400)
         self.assertEqual(self.writer.messages(), [])
-        self.assertEqual(server.tasks["task"]["approvals"][-1]["status"], "pending")
+        self.assertEqual(server.state.tasks["task"]["approvals"][-1]["status"], "pending")
 
 
 if __name__ == "__main__":

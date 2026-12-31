@@ -2,6 +2,9 @@
 
 The live process is a fake app-server that answers many exchanges on one connection, as `codex app-server` does.
 The host is the worker's own (server.make_live_codex) with short time limits, so a failure ends in seconds.
+
+LiveExchangeCase holds the setup both parts share. The Stop of a chat and the helpers of its turns are in
+test_live_exchange_more.py, which takes them from here, so that no test runs twice.
 """
 
 import json
@@ -17,7 +20,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app_server_fixture import StubAppServer
-from test_server import server
+from test_server import server  # It loads server.py, which puts the worker folder on sys.path.
+import helper_activity
 
 LIMITS = {"reply_timeout": 3.0, "ready_timeout": 3.0}
 
@@ -28,20 +32,28 @@ class LiveCodex:
     tool_status is what each tool program reports after a thread loads; tool_statuses, when given, is used up
     first, one per load. hold keeps each turn open until the worker interrupts it. crash_on_turn ends the output
     when a turn starts, as a process that dies would, after it writes error_lines to its error output. deaf ignores
-    turn/interrupt. interrupt_delay ends an interrupted turn that many seconds late.
+    turn/interrupt. interrupt_delay ends an interrupted turn that many seconds late. interrupt_ends False takes the
+    turn/interrupt and answers it without ending the turn, so the test ends it itself and says how. spawn_on_turn
+    names one helper of the thread that starts a turn, and starts the turn that helper runs, as Codex does when a
+    message spawns one. refuse_interrupt refuses the write of turn/interrupt, as a connection that is gone would.
     """
 
     def __init__(self, *, tool_status: str = "ready", hold: bool = False, crash_on_turn: bool = False,
                  deaf: bool = False, tool_statuses: tuple[str, ...] = (), error_lines: tuple[str, ...] = (),
-                 interrupt_delay: float = 0.0, refuse_unload: bool = False) -> None:
+                 interrupt_delay: float = 0.0, refuse_unload: bool = False, spawn_on_turn: bool = False,
+                 refuse_interrupt: bool = False, interrupt_ends: bool = True) -> None:
         self.tool_status = tool_status
         self.tool_statuses = list(tool_statuses)
         self.hold = hold
         self.crash_on_turn = crash_on_turn
         self.deaf = deaf  # Ignore turn/interrupt, as a turn that hangs would.
+        self.refuse_interrupt = refuse_interrupt  # Refuse the write of turn/interrupt, as a lost connection would.
+        self.interrupt_ends = interrupt_ends  # End the turn an interrupt named, or leave that to the test.
         self.interrupt_delay = interrupt_delay
         self.refuse_unload = refuse_unload
         self.error_lines = error_lines
+        self.spawn_on_turn = spawn_on_turn
+        self.children: list[tuple[str, str]] = []  # The thread of each helper it named, and the turn it runs.
         self.sent: list[dict] = []
         self.lines: queue.Queue[str] = queue.Queue()
         self.stdin = self
@@ -54,11 +66,18 @@ class LiveCodex:
     def methods(self, name: str) -> list[dict]:
         return [message for message in self.sent if message.get("method") == name]
 
+    def interrupts(self) -> tuple[tuple[str, str], ...]:
+        """The turns the process was asked to stop, as (thread, turn), in the order it got them."""
+        return tuple((call["params"]["threadId"], call["params"]["turnId"]) for call in self.methods("turn/interrupt"))
+
     def emit(self, **message) -> None:
         self.lines.put(json.dumps(message) + "\n")
 
     def write(self, line: str) -> int:
         message = json.loads(line)
+        if self.refuse_interrupt and message.get("method") == "turn/interrupt":
+            # Nothing is recorded: a write that did not go out never reached the process.
+            raise OSError("the write did not go out")
         self.sent.append(message)
         method, params, request_id = message.get("method"), message.get("params") or {}, message.get("id")
         if request_id is None:
@@ -77,12 +96,13 @@ class LiveCodex:
         elif method == "turn/interrupt":
             self.emit(id=request_id, result={})
             thread_id = self.open_turns.pop(params["turnId"], params["threadId"])
-            completed = partial(self.emit, method="turn/completed", params={
-                "threadId": thread_id, "turn": {"id": params["turnId"], "status": "interrupted"}})
-            if self.interrupt_delay:
-                threading.Timer(self.interrupt_delay, completed).start()
-            else:
-                completed()
+            if self.interrupt_ends:
+                completed = partial(self.emit, method="turn/completed", params={
+                    "threadId": thread_id, "turn": {"id": params["turnId"], "status": "interrupted"}})
+                if self.interrupt_delay:
+                    threading.Timer(self.interrupt_delay, completed).start()
+                else:
+                    completed()
         elif method == "thread/unsubscribe" and self.refuse_unload:
             self.emit(id=request_id, error={"code": -32000, "message": "Unload refused"})
         elif method == "thread/unsubscribe":
@@ -97,6 +117,8 @@ class LiveCodex:
         turn = {"id": f"live-turn-{self.turns}"}
         self.emit(id=request_id, result={"turn": turn})
         self.emit(method="turn/started", params={"threadId": thread_id, "turn": turn})
+        if self.spawn_on_turn:
+            self.spawn_helper(thread_id, turn["id"])
         if self.crash_on_turn:
             threading.Thread(target=self.crash, daemon=True).start()
             return
@@ -104,6 +126,22 @@ class LiveCodex:
             self.open_turns[turn["id"]] = thread_id
             return
         self.answer(thread_id, turn["id"])
+
+    def spawn_helper(self, thread_id: str, turn_id: str) -> str:
+        """Name one helper of this thread with a completed spawn item, then start the turn it runs. Return its thread.
+
+        The helper's turn stays open until the test ends it: a message can detach while its helper still runs.
+        """
+        count = len(self.children) + 1
+        child = f"live-child-{count}"
+        self.emit(method="item/completed", params={"threadId": thread_id, "turnId": turn_id, "item": {
+            "id": f"live-spawn-{count}", "type": "collabAgentToolCall", "tool": "spawnAgent",
+            "senderThreadId": thread_id, "receiverThreadIds": [child], "prompt": "Check the porch light"}})
+        helper_turn = {"id": f"live-child-turn-{count}"}
+        self.open_turns[helper_turn["id"]] = child
+        self.emit(method="turn/started", params={"threadId": child, "turn": helper_turn})
+        self.children.append((child, helper_turn["id"]))
+        return child
 
     def answer(self, thread_id: str, turn_id: str) -> None:
         """End a turn with an answer."""
@@ -173,25 +211,28 @@ class _Errors:
 INVENTED_LIVE_MODELS = (server.ChatModel("invented-default-model", "Invented Default", ("low", "medium", "high")),)
 
 
-class LiveExchangeTests(unittest.TestCase):
-    """Run the real run_task with the worker's host on a fake live process."""
+class LiveExchangeCase:
+    """The setup both parts share: the patched worker, the fake live process, and the ways to run a chat.
+
+    It holds no test of its own, so no test runs from it, and none runs twice.
+    """
 
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
         for name in ["running_processes", "approval_sessions", "task_activity", "admin_cache"]:
-            self.stack.enter_context(patch.object(server, name, {}))
-        self.options = {**server.DEFAULT_OPTIONS, "local_docs": False, "task_timeout_seconds": 30,
+            self.stack.enter_context(patch.object(server.state, name, {}))
+        self.options = {**server.state.default_options, "local_docs": False, "task_timeout_seconds": 30,
                         "config_check": False, "auto_save_lovelace": False}
         self.stack.enter_context(patch.object(server, "read_options", side_effect=lambda: dict(self.options)))
         self.stack.enter_context(patch.object(server.store, "task_dir", return_value=self.root / "tasks" / "task"))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
         self.agents = self.root / "AGENTS.md"
         self.agents.write_text("House rules, version 1.\n", encoding="utf-8")
-        self.stack.enter_context(patch.object(server, "LEGACY_AGENTS_PATH", self.agents))
+        self.stack.enter_context(patch.object(server.paths, "legacy_agents_path", self.agents))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server.store, "save_index"))
         self.stack.enter_context(patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}))
@@ -199,17 +240,20 @@ class LiveExchangeTests(unittest.TestCase):
         self.stack.enter_context(patch.object(server, "notify"))
         self.stack.enter_context(patch.object(server, "notify_permission_async"))
         self.stack.enter_context(patch.object(server, "refresh_usage_status_async"))
+        # A worker of its own: the runtime rows of the helpers start empty here, as after a restart.
+        self.stack.enter_context(patch.object(server, "helper_tracker", helper_activity.HelperTracker()))
         (self.root / "codex").mkdir()
         (self.root / "codex" / "auth.json").write_text("{}", encoding="utf-8")  # Signed in: invented content.
         self.host = server.make_live_codex(**LIMITS)
         self.addCleanup(self.host.close)
-        self.stack.enter_context(patch.object(server, "live_codex", self.host))
+        self.stack.enter_context(patch.object(server.state, "live_codex", self.host))
         self.spawned: list[LiveCodex] = []
         self.next_live = LiveCodex
         self.stack.enter_context(patch.object(server, "spawn_live_process", side_effect=self.spawn))
         self.started_alone: list[StubAppServer] = []
         self.stack.enter_context(patch.object(server.subprocess, "Popen", side_effect=self.start_alone))
         self.turn = 0
+        self.runners: list[threading.Thread] = []  # The message threads the cases started, so a case can wait them out.
 
     def spawn(self, args, env):
         process = self.next_live()
@@ -223,12 +267,13 @@ class LiveExchangeTests(unittest.TestCase):
         self.started_alone.append(process)
         return process
 
-    def message(self, session_id=None, model=None, fast=None) -> dict:
+    def message(self, session_id=None, model=None, fast=None, task_id: str = "task") -> dict:
         """Queue one message in the chat and run it, as start_background_task does; model and fast as the turn
-        resolved them (fast left out of the settings when None, as in a turn saved before Fast mode existed)."""
+        resolved them (fast left out of the settings when None, as in a turn saved before Fast mode existed), and
+        task_id for a chat other than the first one this class runs."""
         self.turn += 1
         turn_id = f"worker-turn-{self.turn}"
-        task = server.tasks.setdefault("task", {"task_id": "task", "turns": []})
+        task = server.state.tasks.setdefault(task_id, {"task_id": task_id, "turns": []})
         task.update(status="queued", current_turn_id=turn_id, cancellation_requested=False)
         turn = {"turn_id": turn_id, "message": f"Message {self.turn}"}
         if model:
@@ -236,12 +281,24 @@ class LiveExchangeTests(unittest.TestCase):
             if fast is not None:
                 turn["execution_settings"]["fast"] = fast
         task["turns"].append(turn)
-        server.run_task("task", f"Message {self.turn}", session_id)
-        return dict(server.tasks["task"])
+        server.run_task(task_id, f"Message {self.turn}", session_id)
+        return dict(server.state.tasks[task_id])
 
     def log(self) -> str:
         path = server.get_task_dir("task") / "codex.log"
         return path.read_text(encoding="utf-8") if path.exists() else ""
+
+    def wait_for(self, condition, seconds: float = 5.0) -> None:
+        stop = threading.Event()
+        for _ in range(int(seconds / 0.02)):
+            if condition():
+                return
+            stop.wait(0.02)
+        self.fail("the condition did not come true in time")
+
+
+class LiveExchangeTests(LiveExchangeCase, unittest.TestCase):
+    """Run the real run_task with the worker's host on a fake live process."""
 
     def test_follow_up_is_one_turn_on_the_same_process(self):
         first = self.message()
@@ -258,7 +315,7 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertEqual(self.started_alone, [])
         self.assertIsNone(live.returncode, "the live process stays up after the exchange")
         self.assertEqual(self.host.live_chats(), ["task"])
-        self.assertNotIn("task", server.running_processes)
+        self.assertNotIn("task", server.state.running_processes)
 
     def test_remote_control_releases_threads(self):
         cases = (
@@ -271,11 +328,12 @@ class LiveExchangeTests(unittest.TestCase):
             remote = server.make_remote_host()
             remote.state_path = self.root / "remote_control.json"
             remote.state_path.write_text(json.dumps({"enabled": saved}), encoding="utf-8")
-            with self.subTest(label=label), patch.dict(server.tasks, clear=True), \
-                    patch.object(server, "remote_control_supervisor", remote):
+            with self.subTest(label=label), patch.dict(server.state.tasks, clear=True), \
+                    patch.object(server, "remote_control_supervisor", remote), \
+                    patch.object(server, "begin_shared_handoff"):  # No host listens here; the page stays as it is.
                 self.host.close()
                 self.host = server.make_live_codex(**LIMITS)
-                server.live_codex = self.host
+                server.state.live_codex = self.host
                 self.addCleanup(self.host.close)
                 self.spawned.clear()
                 self.next_live = lambda: LiveCodex(refuse_unload=refuse_unload)
@@ -286,7 +344,7 @@ class LiveExchangeTests(unittest.TestCase):
                 if turn_on:
                     working_id = self.host.wake("working", {}, server.live_tool_programs())
                     try:
-                        with server.lock:
+                        with server.state.lock:
                             self.host.chat("working").turn_running = True
 
                         def start():
@@ -305,7 +363,7 @@ class LiveExchangeTests(unittest.TestCase):
                         self.assertEqual(self.host.live_chats(), ["working"])
                         self.assertNotEqual(working_id, session_id)
                     finally:
-                        with server.lock:
+                        with server.state.lock:
                             self.host.chat("working").turn_running = False
                 self.assertEqual(
                     [call["params"]["threadId"] for call in live.methods("thread/unsubscribe")],
@@ -320,6 +378,34 @@ class LiveExchangeTests(unittest.TestCase):
                     self.assertEqual(
                         [call["params"]["threadId"] for call in live.methods("thread/resume")], [session_id]
                     )
+
+    def test_an_idle_unload_waits_for_a_live_helper(self):
+        """Remote Control release keeps a chat loaded while a helper of it still runs, and can release it once the
+        helper's row settles; this wait is apart from the admission of the next message, so a follow-up still attaches."""
+        tracker = helper_activity.HelperTracker()
+        tracker.rows.append(helper_activity.HelperRow(chat_id="task", child_id="child-1", turn_id="w-1",
+                                                      label="c", started=0.0))
+        paused: list[str] = []
+
+        class IdleChat:
+            working = False
+
+        class FakeHost:
+            def chat(self, task_id):
+                return IdleChat()
+
+            def pause(self, task_id, **_kwargs):
+                paused.append(task_id)
+
+            def request_restart(self, reason):
+                pass
+
+        with patch.object(server, "helper_tracker", tracker), patch.object(server.state, "live_codex", FakeHost()):
+            server.release_live_chat("task")
+            self.assertEqual(paused, [])  # The helper is still running: the chat stays loaded.
+            tracker.settle("task")
+            server.release_live_chat("task")
+            self.assertEqual(paused, ["task"])  # The row settled: the idle unload releases the chat.
 
     def test_option_off_starts_codex_for_each_message(self):
         self.options["warm_start"] = False
@@ -390,14 +476,6 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertIsNotNone(self.spawned[0].returncode, "the process with the hung turn was stopped")
         self.assertEqual(len(self.spawned), 2)
 
-    def wait_for(self, condition, seconds: float = 5.0) -> None:
-        stop = threading.Event()
-        for _ in range(int(seconds / 0.02)):
-            if condition():
-                return
-            stop.wait(0.02)
-        self.fail("the condition did not come true in time")
-
     def test_cancel_interrupts_only_the_turn_and_tidies_after_it_ends(self):
         self.next_live = lambda: LiveCodex(hold=True, interrupt_delay=0.5)
         tidied: list[bool] = []  # For each tidy of secret copies: whether the chat's turn was still running.
@@ -416,7 +494,7 @@ class LiveExchangeTests(unittest.TestCase):
         self.assertEqual([call["params"]["threadId"] for call in live.methods("turn/interrupt")],
                          [live.methods("turn/start")[0]["params"]["threadId"]])
         self.assertEqual(tidied, [False], "one tidy, after the turn ended")
-        self.assertEqual(server.tasks["task"]["status"], "cancelled")
+        self.assertEqual(server.state.tasks["task"]["status"], "cancelled")
         self.assertIsNone(live.returncode, "the process stays up for the other chats")
         self.assertFalse(self.host.restart_due)
         self.assertEqual(self.host.live_chats(), ["task"])
@@ -446,76 +524,13 @@ class LiveExchangeTests(unittest.TestCase):
         runner.join(10)
         self.assertFalse(runner.is_alive())
         self.assertEqual([call["params"]["turnId"] for call in live.methods("turn/interrupt")], ["live-turn-1"])
-        self.assertEqual(server.tasks["task"]["status"], "cancelled")
+        self.assertEqual(server.state.tasks["task"]["status"], "cancelled")
         self.assertFalse(self.host.restart_due)
         self.assertEqual(len(self.spawned), 1, "the process stays up for the other chats")
 
-    def stop(self):
-        """Press Stop on the chat."""
-        return server.app.test_client().post(
-            "/tasks/task/cancel", headers={"Authorization": f"Bearer {server.api_token()}"})
-
-    def test_stop_ends_the_turn_when_nothing_can_be_saved(self):
-        self.next_live = lambda: LiveCodex(hold=True)
-        for label, stopped_before in (("the first Stop", False), ("a repeated Stop on a turn that still runs", True)):
-            with self.subTest(label):
-                runner = threading.Thread(target=self.message, daemon=True)
-                runner.start()
-                self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
-                with server.lock:
-                    server.tasks["task"]["cancellation_requested"] = stopped_before
-                with patch.object(server.task_store, "atomic_json_write", side_effect=OSError("disk full")):
-                    response = self.stop()
-                    runner.join(10)
-                self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
-                self.assertFalse(runner.is_alive(), "the exchange ended")
-                self.assertEqual(self.spawned[0].open_turns, {}, "Codex stopped the turn")
-
-    def test_a_stopped_chat_keeps_its_place_until_its_turn_is_over(self):
-        self.next_live = lambda: LiveCodex(hold=True, deaf=True)
-        self.stack.enter_context(patch.object(self.host, "cancel", partial(self.host.cancel, timeout=0.2)))
-        for number, ending in enumerate(("the turn completes", "the process is gone")):
-            with self.subTest(ending):
-                runner = threading.Thread(target=self.message, daemon=True)
-                runner.start()
-                self.wait_for(lambda: self.spawned and len(self.spawned[-1].open_turns) == 1)
-                live = self.spawned[-1]
-                [(stopped_turn, stopped_thread)] = live.open_turns.items()
-                other_id = f"other-turn-{number}"
-                server.tasks["other"] = {"task_id": "other", "status": "queued", "current_turn_id": other_id,
-                                         "turns": [{"turn_id": other_id, "message": "Check the porch light"}]}
-                other = threading.Thread(target=server.run_task, args=("other", "Check the porch light"), daemon=True)
-                other.start()
-                self.wait_for(lambda: len(live.open_turns) == 2)
-                [(other_turn, other_thread)] = [turn for turn in live.open_turns.items() if turn[0] != stopped_turn]
-                copy = server.get_run_dir("task") / server.BACKUP_DIR / "secrets.yaml"
-                copy.parent.mkdir(parents=True, exist_ok=True)
-
-                self.assertEqual(self.stop().status_code, 200)
-                self.wait_for(lambda: self.host.restart_due)  # The wait for the interrupted turn is over.
-                copy.write_text("invented: value\n", encoding="utf-8")  # The old turn still writes.
-                runner.join(0.5)
-                self.assertTrue(runner.is_alive(), "the chat keeps its place, so no next message can start")
-                self.assertTrue(self.host.chat("task").working)
-                self.assertIsNone(live.returncode, "the other chat goes on")
-
-                if ending == "the turn completes":
-                    live.answer(stopped_thread, stopped_turn)
-                    runner.join(5)
-                    self.assertFalse(runner.is_alive())
-                    self.assertIsNone(live.returncode, "the other chat goes on")
-                live.answer(other_thread, other_turn)
-                other.join(5)
-                runner.join(5)
-                self.assertFalse(runner.is_alive() or other.is_alive())
-                self.assertIsNotNone(live.returncode, "the process was replaced once no other chat worked")
-                self.assertFalse(copy.exists(), "the secret copy is removed after the turn")
-                self.assertEqual(server.tasks["task"]["status"], "cancelled")
-                self.assertEqual(server.tasks["other"]["status"], "completed", server.tasks["other"].get("error"))
-
     def test_an_old_sign_in_refusal_in_the_log_is_not_about_a_new_sign_in(self):
         self.stack.enter_context(patch.dict(
-            server.sign_in_check, {"result": "", "auth_signature": None, "checked_at": ""}))
+            server.state.sign_in_check, {"result": "", "auth_signature": None, "checked_at": ""}))
         refusal = "workspace routing discovery unauthorized (401)"
         self.next_live = lambda: LiveCodex(
             crash_on_turn=True, error_lines=("invented failure: model gone" if self.spawned else refusal,))
@@ -583,7 +598,7 @@ class LiveExchangeTests(unittest.TestCase):
 
     def test_a_chat_set_back_to_the_default_model_names_it(self):
         session_id = self.message(model="invented-model-a")["session_id"]
-        with patch.object(server, "codex_default_model", return_value="invented-default-model"), \
+        with patch.object(server.model_settings_engine, "codex_default_model", return_value="invented-default-model"), \
                 patch.object(server, "live_models", return_value=INVENTED_LIVE_MODELS):
             self.assertEqual(self.message(session_id, model="default")["status"], "completed")
         turns = self.spawned[0].methods("turn/start")
@@ -604,7 +619,7 @@ class LiveExchangeTests(unittest.TestCase):
     def test_the_default_names_no_service_tier_before_the_cli_named_its_pick(self):
         # A chat that chose nothing resolves to fast None here (turn_fast): Codex runs its own pick, which may run on
         # Fast by default, so the turn must not name the standard tier.
-        with patch.object(server, "codex_default_model", return_value=""):
+        with patch.object(server.model_settings_engine, "codex_default_model", return_value=""):
             self.assertEqual(self.message(model="default")["status"], "completed")
         turn = self.spawned[0].methods("turn/start")[0]["params"]
         self.assertNotIn("model", turn)
@@ -612,7 +627,7 @@ class LiveExchangeTests(unittest.TestCase):
 
     def test_the_owners_fast_choice_reaches_a_turn_that_names_no_model(self):
         # The owner pressed the lightning button: the choice holds even before Codex named its pick.
-        with patch.object(server, "codex_default_model", return_value=""):
+        with patch.object(server.model_settings_engine, "codex_default_model", return_value=""):
             session_id = self.message(model="default", fast=True)["session_id"]
             self.message(session_id, model="default", fast=False)
         turns = [turn["params"] for turn in self.spawned[0].methods("turn/start")]
@@ -623,33 +638,10 @@ class LiveExchangeTests(unittest.TestCase):
 
     def test_the_default_names_no_model_when_the_worker_does_not_know_the_cli_pick(self):
         # A pick that is not a model id either model list has.
-        with patch.object(server, "codex_default_model", return_value="Invented Display Name"), \
+        with patch.object(server.model_settings_engine, "codex_default_model", return_value="Invented Display Name"), \
                 patch.object(server, "live_models", return_value=INVENTED_LIVE_MODELS):
             self.assertEqual(self.message(model="default")["status"], "completed")
         self.assertNotIn("model", self.spawned[0].methods("turn/start")[0]["params"])
-
-
-class EnvironmentRowTests(unittest.TestCase):
-    """The environment row of the fingerprint that decides a restart of the live process."""
-
-    def row(self) -> dict:
-        """The environment row alone; the other rows read files and options that have no part in it."""
-        with (patch.object(server, "build_app_server_args", return_value=[]),
-              patch.object(server, "build_page_instructions", return_value=""),
-              patch.object(server, "_auth_signature", return_value=(1, 2))):
-            return server.live_fingerprint_rows()["environment"]
-
-    def test_web_server_start_does_not_change_the_environment_row(self):
-        """Werkzeug adds its listening descriptor after the warm process can start."""
-        name = "WERKZEUG_SERVER_FD"
-        with patch.dict(os.environ):
-            os.environ.pop(name, None)
-            before = self.row()
-            os.environ[name] = str(12)
-            self.assertNotIn(name, server.codex_env())
-            self.assertEqual(before, self.row())
-            os.environ["OTHER_SETTING"] = "changed"
-            self.assertNotEqual(before, self.row())
 
 
 if __name__ == "__main__":

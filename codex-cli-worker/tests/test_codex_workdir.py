@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from test_server import server
 
-SHIPPED_WORKDIR = server.CODEX_WORKDIR  # read before any test patches it
+SHIPPED_WORKDIR = server.paths.codex_workdir  # read before any test patches it
 
 
 class CodexWorkdirTests(unittest.TestCase):
@@ -23,9 +23,9 @@ class CodexWorkdirTests(unittest.TestCase):
         self.media = self.root / "media"
         self.media.mkdir()
         self.workdir = self.media / ".agents" / "codex"
-        self.enterContext(patch.object(server, "CONFIG_ROOT", self.config))
-        self.enterContext(patch.object(server, "MEDIA_ROOT", self.media))
-        self.enterContext(patch.object(server, "CODEX_WORKDIR", self.workdir))
+        self.enterContext(patch.object(server.paths, "config_root", self.config))
+        self.enterContext(patch.object(server.paths, "media_root", self.media))
+        self.enterContext(patch.object(server.paths, "codex_workdir", self.workdir))
 
     def test_first_start_creates_the_folder(self) -> None:
         """A first install has no /media/.agents/codex; the start makes it, with its parent, and logs nothing."""
@@ -123,7 +123,7 @@ class CodexWorkdirTests(unittest.TestCase):
         self.assertTrue(any(SHIPPED_WORKDIR.is_relative_to(root) for root in server.TASK_WRITABLE_ROOTS))
 
     def test_media_and_the_working_folders_parent_are_writable_roots(self) -> None:
-        """The owner's ruling of 2026-11-22: /media is a writable root.
+        """/media is a writable root.
 
         Codex's sandbox keeps a folder named .agents read-only when it sits directly in a root, so the working
         folder's parent is a root of its own, built from the constant. This checks the list the turn gets; the
@@ -147,7 +147,7 @@ class CodexWorkdirTests(unittest.TestCase):
         """
         rules = server.build_page_instructions()
         self.assertIn(f"Working folder: {self.workdir} ", rules)
-        self.assertIn(f"Home Assistant configuration: {server.CONFIG_ROOT}\n", rules)
+        self.assertIn(f"Home Assistant configuration: {server.paths.config_root}\n", rules)
         self.assertNotIn("@@WORKDIR@@", rules)
 
     def test_a_secret_named_relative_to_the_working_folder_is_still_a_secret(self) -> None:
@@ -168,17 +168,17 @@ class ChosenFolderTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.enterContext(patch.dict(server.working_folder_choice))
+        self.enterContext(patch.dict(server.state.working_folder_choice))
 
     def start(self, name: str, option: str | None, prepare=None):
         """Run the start with this option on a new set of mapped folders; return the root, the log and the notices."""
         root = self.base / name
         for folder in ("homeassistant", "share", "media", "addon_config", "elsewhere"):
             (root / folder).mkdir(parents=True)
-        for constant, value in (("CONFIG_ROOT", root / "homeassistant"), ("SHARE_ROOT", root / "share"),
-                                ("MEDIA_ROOT", root / "media"), ("ADDON_CONFIG_ROOT", root / "addon_config"),
-                                ("CODEX_WORKDIR", root / "media" / ".agents" / "codex")):
-            self.enterContext(patch.object(server, constant, value))
+        for constant, value in (("config_root", root / "homeassistant"), ("share_root", root / "share"),
+                                ("media_root", root / "media"), ("addon_config_root", root / "addon_config"),
+                                ("codex_workdir", root / "media" / ".agents" / "codex")):
+            self.enterContext(patch.object(server.paths, constant, value))
         if prepare:
             prepare(root)
         options = {} if option is None else {"working_folder": option.replace("ROOT", str(root))}
@@ -192,7 +192,7 @@ class ChosenFolderTests(unittest.TestCase):
         with patch.object(server.memory_home, "root", return_value=[]):
             session = server.create_approval_session(
                 "task", type("Process", (), {"stdin": None})(), "Prompt", self.base / "none" / "final", "thread", {},
-                {**server.DEFAULT_OPTIONS, "codex_sandbox": "workspace-write"})
+                {**server.state.default_options, "codex_sandbox": "workspace-write"})
         return session.thread_params["cwd"], session.turn_params["sandboxPolicy"]["writableRoots"]
 
     def test_each_option_gives_its_folder(self) -> None:
@@ -230,7 +230,7 @@ class ChosenFolderTests(unittest.TestCase):
                 self.assertEqual((printed.call_count, notify.call_count), (int(told), int(told)))
                 self.assertEqual(roots, [*server.TASK_WRITABLE_ROOTS, *([] if expected == default else [folder])])
                 self.assertEqual(list((root / "elsewhere").iterdir()), [], "nothing is made behind a link")
-                self.assertTrue(server.CODEX_WORKDIR.is_dir(), "the default folder keeps the pictures")
+                self.assertTrue(server.paths.codex_workdir.is_dir(), "the default folder keeps the pictures")
                 text = server.build_page_instructions()
                 self.assertIn(folder, text)
                 self.assertNotIn("@@WORKDIR@@", text)
@@ -243,7 +243,7 @@ class ChosenFolderTests(unittest.TestCase):
             before = server.live_fingerprint_rows()
             (root / "share" / "project").rmdir()
             self.assertNotEqual(server.live_fingerprint_rows(), before)
-        self.assertEqual(self.turn(), (str(server.CODEX_WORKDIR), list(server.TASK_WRITABLE_ROOTS)))
+        self.assertEqual(self.turn(), (str(server.paths.codex_workdir), list(server.TASK_WRITABLE_ROOTS)))
 
 
 class RemoteControlWorkdirTests(unittest.TestCase):

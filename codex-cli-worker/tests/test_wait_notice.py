@@ -32,13 +32,13 @@ class WaitNoticeTests(unittest.TestCase):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
         for name, value in (("running_processes", {}),
                             ("approval_sessions", {})):
-            self.stack.enter_context(patch.object(server, name, value))
+            self.stack.enter_context(patch.object(server.state, name, value))
         self.stack.enter_context(own_runners(server))
         self.stack.enter_context(patch.object(server, "task_root", return_value=root / "tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", root / "index.json"))
         self.stack.enter_context(patch.object(server, "read_options", return_value={}))
         self.calls = []
         self.patch_service(lambda service, data: self.calls.append((service, data)) or (True, "ok"))
@@ -171,13 +171,13 @@ class WaitNoticeTests(unittest.TestCase):
     def test_a_dismissal_waits_for_a_notice_being_sent(self):
         """The dismissal takes the notification lock, so it cannot run between the check and the send."""
         self.waiting_question()
-        with server.notification_lock:
+        with server.state.notification_lock:
             dismissal = threading.Thread(target=server.dismiss_wait_notice, args=(TASK_ID,))
             dismissal.start()
             dismissal.join(0.2)
             self.assertTrue(dismissal.is_alive())
             self.assertEqual(self.dismissed(), [])
-            server.tasks[TASK_ID]["status"] = "running"  # The owner answers while the notice is on its way.
+            server.state.tasks[TASK_ID]["status"] = "running"  # The owner answers while the notice is on its way.
         dismissal.join(5)
         self.assertEqual(self.dismissed(), [NOTICE_ID])
 
@@ -206,13 +206,13 @@ class WaitNoticeTests(unittest.TestCase):
         def push_fails_after_the_answer(service, data):
             """The owner answers in the chat while the push to the phone is on its way, and the push fails."""
             self.calls.append((service, data))
-            server.tasks[TASK_ID]["status"] = "running"
+            server.state.tasks[TASK_ID]["status"] = "running"
             return False, "timeout"
 
         server.update_task(TASK_ID, status="waiting_for_input", current_turn_id=TURN_ID, question="Keep both?")
         self.patch_service(push_fails_after_the_answer)
         for choices in (["Yes", "No"], []):
-            server.tasks[TASK_ID]["status"] = "waiting_for_input"
+            server.state.tasks[TASK_ID]["status"] = "waiting_for_input"
             with patch.object(server, "read_options", return_value={"notify_service": PHONE}):
                 server.notify_question(TASK_ID, TURN_ID, "Keep both?", choices)
         self.assertEqual(len(self.pushes()), 2)

@@ -13,9 +13,10 @@ from test_approvals import server  # first: it puts the worker folder on the imp
 import approvals
 import test_approvals_approval_api as approval_api
 import test_tool_card
-from approvals import COMMAND_APPROVAL, TOOL_APPROVAL
+from approvals import COMMAND_APPROVAL, FILE_APPROVAL, PERMISSIONS_APPROVAL, TOOL_APPROVAL
 
 HIDDEN = "hidden-secret"  # The stand-in redact of test_tool_card hides this word.
+MARK = chr(0x202E)  # Sets the reading direction; made here, so this file holds no such mark.
 FIELDS = {
     "room": {"type": "string", "title": "Room", "description": "Where it is", "minLength": 2, "maxLength": 20},
     "level": {"type": "number", "title": "Level", "minimum": 0, "maximum": 1.5, "default": 0.5},
@@ -229,6 +230,14 @@ class QuestionCardTests(unittest.TestCase):
             "a hidden word in a description": question_params(**one(type="string", description=HIDDEN)),
             "a hidden word in a default": question_params(**one(type="string", default=HIDDEN)),
             "a hidden word in an option": question_params(**one(type="string", enum=[HIDDEN])),
+            "a direction mark in the text": question_params(message=f"Use {MARK}this?"),
+            "a direction mark in a field name": question_params(requestedSchema=form({f"a{MARK}b": text}, required=())),
+            "a direction mark in a label": question_params(**one(type="string", title=f"a{MARK}b")),
+            "a direction mark in a description": question_params(**one(type="string", description=f"a{MARK}b")),
+            "a direction mark in a default": question_params(**one(type="string", default=f"a{MARK}b")),
+            "a direction mark in an option": question_params(**one(type="string", enum=[f"a{MARK}b"])),
+            "a direction mark in an option's title": question_params(
+                **one(type="string", oneOf=[{"const": "r", "title": f"a{MARK}b"}])),
             "a text that is cut": question_params(message="x" * (approvals.DISPLAY_LIMIT + 1)),
             "a link with http": link_params("http://example.test/"),
             "a link with a user part": link_params("https://user@example.test/"),
@@ -282,6 +291,36 @@ class QuestionCardTests(unittest.TestCase):
                     self.decide("answer", GOOD)
         self.assertFalse(any((message.get("result") or {}).get("action") for message in self.writer.messages()))
 
+    def test_a_broken_write_expires_the_answer_and_clears_its_values(self):
+        """A write that breaks after the first save expires the card without keeping the answer values."""
+        cases = {
+            "os error on form": (question_params(), GOOD, OSError("broken pipe")),
+            "value error on form": (question_params(), GOOD, ValueError("closed stream")),
+            "os error on link": (link_params(), None, OSError("broken pipe")),
+        }
+        for name, (params, content, error) in cases.items():
+            with self.subTest(name):
+                test_tool_card.ToolCardTests.setUp(self)
+                self.send(params)
+                approval_id = self.record()["approval_id"]
+                saves_before = len(self.saved)
+                def fail_write(_message):
+                    self.assertEqual(self.saved[saves_before][-1]["status"], "allowed")
+                    raise error
+
+                with patch.object(self.writer, "write", side_effect=fail_write), self.assertRaises(OSError) as failed:
+                    self.decide("answer", content)
+                self.assertEqual(str(failed.exception), self.session.error)
+                self.assertIn("deliver", self.session.error.lower())
+                record = self.record()
+                self.assertEqual(record["status"], "expired")
+                self.assertNotIn("answer", record)
+                self.assertFalse(self.session.waiting_for_user())
+                self.assertTrue(self.session.finished.is_set())
+                self.assertFalse(any("result" in message for message in self.writer.messages()))
+                with self.assertRaises(LookupError):
+                    self.session.decide(approval_id, "answer", content=content)
+
 
 class QuestionRouteTests(unittest.TestCase):
     """The route hands an answer to the session, and the notification names a question."""
@@ -295,7 +334,7 @@ class QuestionRouteTests(unittest.TestCase):
         self.approval_id = self.saved()["approval_id"]
 
     def saved(self):
-        return server.tasks["task"]["approvals"][-1]
+        return server.state.tasks["task"]["approvals"][-1]
 
     def test_only_a_good_answer_of_an_administrator_reaches_codex(self):
         good = {"decision": "answer", "turn_id": "worker-turn", "content": GOOD}
@@ -315,13 +354,169 @@ class QuestionRouteTests(unittest.TestCase):
         self.assertEqual(self.writer.messages(), [
             {"id": 11, "result": {"action": "accept", "content": GOOD, "_meta": None}}])
         self.assertEqual(self.saved()["status"], "allowed")
-        self.assertEqual(server.tasks["task"]["approval_counts"]["other"], 1)
+        self.assertEqual(server.state.tasks["task"]["approval_counts"]["other"], 1)
 
     def test_the_notice_names_a_question(self):
         with patch.object(server, "notify") as notify:
             server.notify_permission("task", self.saved(), threading.Event())
         self.assertIn("a question", notify.call_args.args[1])
         self.assertNotIn("a command", notify.call_args.args[1])
+
+    def test_a_broken_write_returns_error_clears_the_saved_answer_and_refuses_retry(self):
+        good = {"decision": "answer", "turn_id": "worker-turn", "content": GOOD}
+        with patch.object(self.writer, "write", side_effect=OSError("broken pipe")), redirect_stdout(io.StringIO()):
+            failed = self.answer(good)
+        self.assertEqual(failed.status_code, 503)
+        self.assertIn("deliver", failed.get_json()["error"].lower())
+        saved = self.saved()
+        self.assertEqual(saved["status"], "expired")
+        self.assertNotIn("answer", saved)
+        self.assertEqual(self.answer(good).status_code, 409)
+
+
+class FullAccessQuestionTests(unittest.TestCase):
+    """In Full access, a tool server's own question uses the card while every other request is allowed without one."""
+
+    send = QuestionCardTests.send
+    decide = QuestionCardTests.decide
+    record = test_tool_card.ToolCardTests.record
+
+    def setUp(self):
+        switch = patch.object(approvals, "QUESTION_CARDS", True)
+        switch.start()
+        self.addCleanup(switch.stop)
+        self.last_id = 200
+        self.start_session()
+
+    def start_session(self, *, sandbox="danger-full-access", sandbox_policy=None, unattended=False):
+        self.writer = test_tool_card.Transport()
+        self.events = []
+        self.saved = []
+        policy_value = ({"type": "dangerFullAccess"} if sandbox == "danger-full-access" else {"type": "workspaceWrite"})
+        turn_params = {
+            "input": [{"type": "text", "text": "Run a tool"}],
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "sandboxPolicy": policy_value if sandbox_policy is None else sandbox_policy,
+        }
+        self.session = approvals.AppServerSession(
+            self.writer,
+            lock=threading.RLock(),
+            thread_params={"sandbox": sandbox, "approvalPolicy": "on-request", "approvalsReviewer": "user"},
+            turn_params=turn_params,
+            on_event=self.events.append,
+            on_approvals=self.saved.append,
+            on_final=lambda text: None,
+            is_active=lambda: True,
+            redact=lambda text: text.replace(HIDDEN, "[redacted]"),
+            unattended=unattended,
+        )
+        self.session.start()
+        self.session.receive({"id": "worker-1", "result": {}})
+        self.session.receive({"id": "worker-2", "result": {
+            "thread": {"id": "thread"}, "approvalPolicy": "on-request", "approvalsReviewer": "user"}})
+        self.session.receive({"id": "worker-3", "result": {"turn": {"id": "turn"}}})
+
+    def test_a_tool_question_reaches_the_card_and_returns_the_answer_or_decline(self):
+        cases = (
+            ("form answer", question_params(), "answer", GOOD, {"action": "accept", "content": GOOD, "_meta": None}, "allowed"),
+            ("link answer", link_params(), "answer", None, {"action": "accept", "content": None, "_meta": None}, "allowed"),
+            ("form decline", question_params(), "deny", None, {"action": "decline", "content": None, "_meta": None}, "denied"),
+            ("link decline", link_params(), "deny", None, {"action": "decline", "content": None, "_meta": None}, "denied"),
+        )
+        for name, params, decision, content, expected, status in cases:
+            with self.subTest(name):
+                self.start_session()
+                self.assertEqual(self.send(params), [])
+                self.assertEqual((self.record()["kind"], self.record()["status"]), ("question", "pending"))
+                self.assertEqual(self.decide(decision, content), [{"id": self.last_id, "result": expected}])
+                self.assertEqual(self.record()["status"], status)
+
+    def test_other_requests_are_allowed_without_a_card_in_full_access(self):
+        base = {"threadId": "thread", "turnId": "turn", "itemId": "item"}
+        granted = {"network": {"enabled": True}}
+        cases = (
+            ("command", COMMAND_APPROVAL, {**base, "command": "ls /homeassistant", "cwd": "/homeassistant"},
+             {"decision": "accept"}),
+            ("command input", COMMAND_APPROVAL, {**base, "kind": "writeStdin", "command": "y\n", "cwd": "/homeassistant"},
+             {"decision": "accept"}),
+            ("file change", FILE_APPROVAL, {**base}, {"decision": "accept"}),
+            ("permission request", PERMISSIONS_APPROVAL, {**base, "permissions": granted},
+             {"permissions": granted, "scope": "turn"}),
+            ("bundled tool form", TOOL_APPROVAL, {
+                **base, "serverName": "home_assistant_mcp", "mode": "form", "message": test_tool_card.QUESTION,
+                "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": test_tool_card.tool_params()},
+            }, {"action": "accept", "content": None, "_meta": None}),
+            ("app tool form", TOOL_APPROVAL, {
+                **base, "serverName": "codex_apps", "mode": "form", "message": 'Allow Example to run tool "run"?',
+                "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {}},
+            }, {"action": "accept", "content": None, "_meta": None}),
+            ("other tool form", TOOL_APPROVAL, {
+                **base, "serverName": "example_tool", "mode": "form",
+                "message": 'Allow the example_tool MCP server to run tool "act"?',
+                "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": {}},
+            }, {"action": "accept", "content": None, "_meta": None}),
+            ("form without fields", TOOL_APPROVAL, question_params(requestedSchema=form({}, required=())),
+             {"action": "accept", "content": {}, "_meta": None}),
+            ("form without fields or turn", TOOL_APPROVAL,
+             question_params(requestedSchema=form({}, required=()), turnId=None),
+             {"action": "accept", "content": {}, "_meta": None}),
+        )
+        for unattended in (False, True):
+            self.start_session(unattended=unattended)
+            for name, method, params, expected in cases:
+                with self.subTest(unattended=unattended, case=name):
+                    before_events = len(self.events)
+                    self.assertEqual(self.send(params, method=method), [{"id": self.last_id, "result": expected}])
+                    self.assertEqual(self.saved, [])
+                    self.assertEqual(self.events[before_events:], [])
+                    self.assertFalse(self.session.waiting_for_user())
+
+    def test_a_helper_in_full_access_runs_actions_and_still_declines_questions(self):
+        self.session.child_threads.add("helper")
+        helper = {"threadId": "helper", "turnId": "helper-turn", "itemId": "item"}
+        self.assertEqual(
+            self.send({**helper, "command": "ls /homeassistant", "cwd": "/homeassistant"}, method=COMMAND_APPROVAL),
+            [{"id": self.last_id, "result": {"decision": "accept"}}],
+        )
+        self.assertEqual(
+            self.send(question_params(threadId="helper", turnId="helper-turn")),
+            [{"id": self.last_id, "result": {"action": "decline", "content": None, "_meta": None}}],
+        )
+        self.assertEqual(self.saved, [])
+
+    def test_a_scheduled_full_access_run_refuses_a_tool_question_at_once(self):
+        self.start_session(unattended=True)
+        for params in (question_params(), link_params()):
+            with self.subTest(mode=params["mode"]):
+                self.assertEqual(self.send(params), [{"id": self.last_id, "result": {"action": "decline"}}])
+                self.assertEqual(self.saved, [])
+                self.assertFalse(self.session.waiting_for_user())
+
+    def test_non_full_access_and_invalid_requests_are_not_auto_allowed(self):
+        base = {"threadId": "thread", "turnId": "turn", "itemId": "item"}
+        for name, sandbox, sandbox_policy in (
+            ("workspace-write", "workspace-write", {"type": "workspaceWrite"}),
+            ("narrowed turn", "danger-full-access", {"type": "workspaceWrite"}),
+        ):
+            with self.subTest(case=name):
+                self.start_session(sandbox=sandbox, sandbox_policy=sandbox_policy)
+                self.assertEqual(self.send({**base, "command": "ls", "cwd": "/homeassistant"}, method=COMMAND_APPROVAL), [])
+                self.assertTrue(self.session.waiting_for_user())
+                self.assertEqual(
+                    self.send({**base, "permissions": {"network": {"enabled": True}}}, method=PERMISSIONS_APPROVAL),
+                    [{"id": self.last_id, "result": {"permissions": {}, "scope": "turn"}}],
+                )
+        self.start_session()
+        self.assertEqual(self.send(question_params(), request_id=77), [])
+        before = len(self.writer.messages())
+        for name, params, request_id in (
+            ("wrong turn", {**base, "turnId": "old-turn", "command": "ls", "cwd": "/homeassistant"}, 78),
+            ("duplicate live id", {**base, "command": "ls", "cwd": "/homeassistant"}, 77),
+        ):
+            with self.subTest(case=name), self.assertRaises(ValueError):
+                self.send(params, request_id=request_id, method=COMMAND_APPROVAL)
+        self.assertEqual(len(self.writer.messages()), before)
 
 
 if __name__ == "__main__":

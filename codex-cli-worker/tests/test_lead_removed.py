@@ -51,8 +51,8 @@ class RemovedRouteTests(unittest.TestCase):
         start = Mock()
         patches = [
             patch.object(server.schedule_service.worker, 'schedule_timezone', return_value='UTC'),
-            patch.object(server, 'DATA_ROOT', root),
-            patch.object(server, 'TASK_STATE_FILE', root / 'tasks.json'),
+            patch.object(server.paths, 'data_root', root),
+            patch.object(server.paths, 'task_state_file', root / 'tasks.json'),
             patch.object(server, 'api_token', return_value='synthetic-worker-credential'),
             patch.object(server, 'lookup_ha_users', return_value=[
                 {'id': 'synthetic-admin', 'is_active': True, 'group_ids': ['system-admin']}]),
@@ -62,7 +62,7 @@ class RemovedRouteTests(unittest.TestCase):
         for item in patches:
             item.start()
             self.addCleanup(item.stop)
-        server.admin_cache.clear()
+        server.state.admin_cache.clear()
         self.client = server.app.test_client()
 
     def test_no_lead_or_mailbox_route_answers(self):
@@ -100,9 +100,9 @@ class CodexToolTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         task_id = 'synthetic-task'
-        with patch.object(server, 'DATA_ROOT', Path(temp.name)), \
+        with patch.object(server.paths, 'data_root', Path(temp.name)), \
                 patch.object(server.schedule_service.worker, 'schedule_timezone', return_value='UTC'), \
-                patch.dict(server.tasks, {task_id: {'status': 'running', 'current_turn_id': 'synthetic-turn'}}):
+                patch.dict(server.state.tasks, {task_id: {'status': 'running', 'current_turn_id': 'synthetic-turn'}}):
             thread = test_scheduling.open_exchange(self, task_id)
             for operation, arguments in (('read_mailbox', {}), ('post_mailbox', {'body': 'A sample message.'})):
                 with self.subTest(operation=operation):

@@ -45,7 +45,7 @@ class ListZoneTests(unittest.TestCase):
     request_owner = fixtures.SchedulingApiTests.request_owner
 
     def thread(self):
-        server.tasks[CHAT] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
+        server.state.tasks[CHAT] = {'status': 'running', 'current_turn_id': 'synthetic-turn'}
         return fixtures.open_exchange(self, CHAT)
 
     def call(self, operation, arguments, thread):
@@ -110,8 +110,8 @@ class ListZoneTests(unittest.TestCase):
     def test_without_a_zone_a_cron_schedule_is_not_turned_on_but_can_be_paused_and_deleted(self):
         store = self.service.engine().store
         cron = proposal(spec={'kind': 'cron', 'expression': '0 7 * * *'})
-        paused = store.save(cron, owner=True, now=NOW)
-        store.action(paused['id'], 'pause', NOW)
+        store.action(store.save(cron, owner=True, now=NOW)['id'], 'pause', NOW)
+        paused = store.schedules()[0]  # Read after the pause, which gave the schedule a new revision.
         waiting = store.save(cron, owner=False, author='codex', now=NOW)
         with unittest.mock.patch.object(self.service.worker, 'schedule_timezone', return_value=None):
             for item, action in ((paused, 'resume'), (waiting, 'approve')):

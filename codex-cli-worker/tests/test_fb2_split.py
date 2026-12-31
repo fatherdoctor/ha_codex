@@ -25,7 +25,7 @@ class AddonConfigurationLink(unittest.TestCase):
     """GET /addon-configuration gives the path of this app's Configuration tab, built from Supervisor's slug."""
 
     def setUp(self):
-        patcher = patch.object(server, "_addon_slug", None)
+        patcher = patch.object(server.state, "addon_slug", None)
         patcher.start()
         self.addCleanup(patcher.stop)
         for name, value in (("api_token", "tok"), ("ha_token", "synthetic-supervisor")):
@@ -87,31 +87,12 @@ class SettingsPage(unittest.TestCase):
     def setUp(self):
         self.html = (WEB / "index.html").read_text()
         self.chat = chat_source()
-        self.studio = (WEB / "assets" / "studio.js").read_text()
-
-    def test_moved_and_empty_parts_are_gone(self):
-        # Advanced held Browser permissions from 0.3.6; 0.4 removed both (SettingsAccordion below).
-        for gone in ('id="appearance-section"', 'id="diagnostic-retention"',
-                     'id="save-diagnostic-retention"'):
-            with self.subTest(gone=gone):
-                self.assertNotIn(gone, self.html)
-        self.assertNotIn('api("diagnostics/settings", {', self.chat)
-
-    def test_workspace_rules_open_from_workspace_instructions(self):
-        section = self.html.split('<section id="workspace-section">', 1)[1].split("</section>", 1)[0]
-        self.assertIn('id="workspace-open"', section)
-        self.assertNotIn('id="agents"', section)
-        # The editor lives in its own window and the Settings section stays in Settings.
-        editor = self.html.split('<div id="workspace-content">', 1)[1].split("</div>", 1)[0]
-        self.assertIn('id="agents"', editor)
-        self.assertIn('id="save-agents"', editor)
-        self.assertNotIn('append($("workspace-section"))', self.studio)
 
     def test_one_configuration_row_at_the_foot_opens_the_tab_in_home_assistant(self):
         self.assertEqual(self.html.count('id="addon-configuration"'), 1)
         row = self.html.split('id="addon-configuration"', 1)[1].split("</a>", 1)[0]
         self.assertIn('target="_top"', row)
-        # No href until Supervisor names the slug: a guessed path is wrong on a normal install (review F2).
+        # No href until Supervisor names the slug: a guessed path is wrong on a normal install.
         self.assertNotIn("href=", row)
         self.assertIn('aria-label="Add-on configuration"', row)
         settings = self.html.split('<dialog id="settings">', 1)[1].split("</dialog>", 1)[0]
@@ -126,19 +107,7 @@ class SettingsAccordion(unittest.TestCase):
     """One top-level Settings section open at a time, and no Browser permissions section since 0.4."""
 
     def setUp(self):
-        self.html = (WEB / "index.html").read_text()
         self.chat = chat_source()
-        self.settings = self.html.split('<dialog id="settings">', 1)[1].split("</dialog>", 1)[0]
-
-    def test_no_browser_permissions_and_no_advanced_section(self):
-        """0.4 removed the dashboard browser, so Settings has no Browser permissions and no Advanced section."""
-        self.assertNotIn("browser-permissions", self.settings)
-        self.assertNotIn('id="advanced-section"', self.settings)
-        self.assertNotIn("advanced-section", self.chat)
-        self.assertNotIn("browser-permissions", self.chat)
-        # Only the Add-on configuration row and the result line follow the last section.
-        after = self.settings.split('id="addon-configuration"', 1)[1]
-        self.assertNotIn("<section", after)
 
     def test_opening_a_top_level_section_closes_the_others(self):
         opener = self.chat.split("function openSettingsSection(", 1)[1].split("\n}\n", 1)[0]

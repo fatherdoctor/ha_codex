@@ -1,18 +1,15 @@
 """Turn latency and per-session exchange_info caching tests.
 
-Replays a two-turn device command ("Turn on the office overhead light") with per-step timings
-recorded for exchange_info, verifying that exchange_info is cached once per session and that
-post-approval execution stays well under five seconds.
+TurnLatencyCase holds the setup both parts share. test_turn_latency_more.py takes it from here and replays a
+two-turn device command ("Turn on the office overhead light") with the per-step timings it records, so that no test
+runs twice. Here: exchange_info cached once per session, the notice a changed AGENTS.md carries in the next
+message, the phase timings, and the manifest scan pruning.
 """
 from __future__ import annotations
 
-import itertools
 import json
-import re
 import os
 import tempfile
-import threading
-import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -21,79 +18,17 @@ from unittest.mock import Mock, patch
 from app_server_fixture import StubAppServer
 from test_server import server
 import tool_threads
+import worker_constants
 
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e1aaaa"
 OTHER_SESSION_ID = "019fc242-910a-7c92-a17d-54c014e1bbbb"
 
 
-def _mcp_call(item_id: str, srv: str, tool: str, status: str, arguments: dict | None = None) -> dict:
-    """Build one app-server mcpToolCall item payload."""
-    item: dict = {"id": item_id, "type": "mcpToolCall", "server": srv, "tool": tool, "status": status}
-    if arguments is not None:
-        item["arguments"] = arguments
-    return item
+class TurnLatencyCase:
+    """The setup both parts share: the patched worker, the two session files, and the ways to run a chat.
 
-
-class ReplayAppServer(StubAppServer):
-    """App-server stub that runs scripted MCP tool steps, optional approval handshakes, and final text."""
-
-    def __init__(self, session_id: str, steps, final_text: str, *, approval_params: dict | None = None) -> None:
-        super().__init__(session_id, None)
-        self.scripted_steps = list(steps)
-        self.final_text = final_text
-        self.approval_params = approval_params
-        self.approval_reply = threading.Event()
-        self.approval_decision: dict | None = None
-
-    def write(self, line: str) -> int:
-        message = json.loads(line)
-        if message.get("id") == "call-approval" and "result" in message:
-            self.approval_decision = message["result"]
-            self.approval_reply.set()
-            return len(line)
-        return super().write(line)
-
-    def start_turn(self, message: dict) -> None:
-        turn = {"id": self.turn_id}
-        self.emit(id=message["id"], result={"turn": turn})
-        self.emit(method="turn/started", params={"threadId": self.session_id, "turn": turn})
-        self.started.set()
-        threading.Thread(target=self._run_script, daemon=True).start()
-
-    def _run_script(self) -> None:
-        context = {"threadId": self.session_id, "turnId": self.turn_id}
-        for step in self.scripted_steps:
-            self.emit(method="item/started", params={**context, "item": _mcp_call(
-                step["id"], step["server"], step["tool"], "in_progress", step.get("arguments"),
-            )})
-            if step.get("approval") and self.approval_params is not None:
-                self.emit(
-                    id="call-approval",
-                    method="mcpServer/elicitation/request",
-                    params={**context, **self.approval_params},
-                )
-                if not self.approval_reply.wait(timeout=5):
-                    self.emit(method="turn/completed", params={
-                        "threadId": self.session_id,
-                        "turn": {"id": self.turn_id, "status": "failed", "error": {"message": "approval timeout"}},
-                    })
-                    return
-            action = step.get("action")
-            if action is not None:
-                action()
-            self.emit(method="item/completed", params={**context, "item": _mcp_call(
-                step["id"], step["server"], step["tool"], "completed", step.get("arguments"),
-            )})
-        self.emit(method="item/completed", params={**context, "item": {
-            "id": "final", "type": "agentMessage", "phase": "final_answer", "text": self.final_text,
-        }})
-        self.emit(method="turn/completed", params={
-            "threadId": self.session_id, "turn": {"id": self.turn_id, "status": "completed"},
-        })
-
-
-class TurnLatencyTests(unittest.TestCase):
-    """Per-session exchange_info caching, per-step timing measurement, and manifest scan pruning."""
+    It holds no test of its own, so no test runs from it, and none runs twice.
+    """
 
     def setUp(self):
         self.stack = ExitStack()
@@ -107,25 +42,25 @@ class TurnLatencyTests(unittest.TestCase):
         self.agents_path.parent.mkdir(parents=True)
         self.agents_path.write_text("# Workspace notes\n", encoding="utf-8")
 
-        self.stack.enter_context(patch.dict(server.tasks, clear=True))
-        self.stack.enter_context(patch.dict(server.exchange_info_cache, clear=True))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
+        self.stack.enter_context(patch.dict(server.state.exchange_info_cache, clear=True))
         self.stack.enter_context(patch.object(tool_threads, "CHATS", tool_threads.ChatThreads()))
-        self.stack.enter_context(patch.object(server, "task_activity", {}))
-        self.stack.enter_context(patch.object(server, "running_processes", {}))
-        self.stack.enter_context(patch.object(server, "approval_sessions", {}))
-        self.stack.enter_context(patch.object(server, "message_queue", []))
-        saved_runners = set(server.active_task_runners)
-        server.active_task_runners.clear()
-        self.addCleanup(lambda: (server.active_task_runners.clear(), server.active_task_runners.update(saved_runners)))
+        self.stack.enter_context(patch.object(server.state, "task_activity", {}))
+        self.stack.enter_context(patch.object(server.state, "running_processes", {}))
+        self.stack.enter_context(patch.object(server.state, "approval_sessions", {}))
+        self.stack.enter_context(patch.object(server.state, "message_queue", []))
+        saved_runners = set(server.state.active_task_runners)
+        server.state.active_task_runners.clear()
+        self.addCleanup(lambda: (server.state.active_task_runners.clear(), server.state.active_task_runners.update(saved_runners)))
 
-        self.stack.enter_context(patch.object(server, "DATA_ROOT", self.root / "data"))
-        self.stack.enter_context(patch.object(server, "CONFIG_ROOT", self.config_root))
-        self.stack.enter_context(patch.object(server, "AGENTS_PATH", self.agents_path))
-        self.stack.enter_context(patch.object(server, "ATTACHMENTS_ROOT", self.root / "chat_uploads"))
+        self.stack.enter_context(patch.object(server.paths, "data_root", self.root / "data"))
+        self.stack.enter_context(patch.object(server.paths, "config_root", self.config_root))
+        self.stack.enter_context(patch.object(server.paths, "agents_path", self.agents_path))
+        self.stack.enter_context(patch.object(server.paths, "attachments_root", self.root / "chat_uploads"))
         self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
-        self.stack.enter_context(patch.object(server, "TASK_STATE_FILE", self.root / "index.json"))
-        self.stack.enter_context(patch.object(server, "MESSAGE_QUEUE_FILE", self.root / "queue.json"))
-        self.stack.enter_context(patch.object(server, "CODEX_HOME", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "message_queue_file", self.root / "queue.json"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
         self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
         self.stack.enter_context(patch.object(server, "ha_token", return_value="ha-test-token"))
         self.stack.enter_context(patch.object(server, "refresh_usage_status_async"))
@@ -165,7 +100,11 @@ class TurnLatencyTests(unittest.TestCase):
         server.ha_data.end(task_id)
         tool_threads.CHATS.release(task_id)
         server.finish_activity(task_id)
-        server.active_task_runners.discard(task_id)
+        server.state.active_task_runners.discard(task_id)
+
+
+class TurnLatencyTests(TurnLatencyCase, unittest.TestCase):
+    """Per-session exchange_info caching, per-step timing measurement, and manifest scan pruning."""
 
     def test_exchange_info_cached_once_per_session_across_turns(self):
         """exchange_info builds once per session while keeping per-turn backup folders and attachments current."""
@@ -173,7 +112,7 @@ class TurnLatencyTests(unittest.TestCase):
         recorded_sets: list[dict] = []
         keep_set = server.ha_data.set_exchange_info
         with (
-            patch.object(server, "exchange_info", wraps=server.exchange_info) as info_spy,
+            patch.object(server.run_words_engine, "exchange_info", wraps=server.exchange_info) as info_spy,
             patch.object(server.ha_data, "set_exchange_info",
                          side_effect=lambda tid, info: (recorded_sets.append(dict(info)), keep_set(tid, info))),
             patch.object(server.subprocess, "Popen",
@@ -198,7 +137,7 @@ class TurnLatencyTests(unittest.TestCase):
         # A second independent chat builds its own exchange_info once.
         other_id = self._create_chat("Check the kitchen light")
         with (
-            patch.object(server, "exchange_info", wraps=server.exchange_info) as other_spy,
+            patch.object(server.run_words_engine, "exchange_info", wraps=server.exchange_info) as other_spy,
             patch.object(server.subprocess, "Popen",
                          return_value=StubAppServer(OTHER_SESSION_ID, {"status": "completed", "summary": "Done"})),
         ):
@@ -257,7 +196,7 @@ class TurnLatencyTests(unittest.TestCase):
     def test_a_restart_keeps_what_the_chat_was_told(self):
         """After a restart the worker compares with the saved record, not with its empty memory."""
         task_id = self._first_turn(self._reading_stub("Turn 1"))
-        self.assertTrue(server.tasks[task_id].get("told_exchange_info"))
+        self.assertTrue(server.state.tasks[task_id].get("told_exchange_info"))
 
         server.clear_exchange_info_cache()  # a restart: the in-memory cache is gone, task.json stays
         self.assertEqual(self._resume(task_id, "Nothing changed", self._reading_stub("Turn 2")), "Nothing changed")
@@ -270,27 +209,27 @@ class TurnLatencyTests(unittest.TestCase):
     def test_a_turn_that_fails_before_reading_the_details_tells_the_next_message_again(self):
         """A failed turn is not a delivery: the notice repeats until Codex calls exchange_info."""
         task_id = self._first_turn(self._reading_stub("Turn 1"))
-        told = server.tasks[task_id]["told_exchange_info"]
+        told = server.state.tasks[task_id]["told_exchange_info"]
         self._edit_owner_file_in_the_same_instant("# Workspace NOTES\n")
 
         failed_prompt = self._resume(task_id, "Turn it off", self._silent_stub("Turn 2", turn_error="model failed"))
         self.assertTrue(failed_prompt.startswith(server.EXCHANGE_INFO_CHANGED + "\n\n"))
-        self.assertEqual(server.tasks[task_id]["told_exchange_info"], told)
+        self.assertEqual(server.state.tasks[task_id]["told_exchange_info"], told)
 
         retry_prompt = self._resume(task_id, "Turn it off", self._reading_stub("Turn 3"))
         self.assertTrue(retry_prompt.startswith(server.EXCHANGE_INFO_CHANGED + "\n\n"))
-        self.assertNotEqual(server.tasks[task_id]["told_exchange_info"], told)
+        self.assertNotEqual(server.state.tasks[task_id]["told_exchange_info"], told)
         self.assertEqual(self._resume(task_id, "Thanks", self._silent_stub("Turn 4")), "Thanks")
 
     def test_a_thread_that_never_read_the_details_gets_no_notice(self):
         """Direct answers add no notice: a thread with no record calls exchange_info before it acts, by the rules."""
         task_id = self._first_turn(self._silent_stub("Hello"))
-        self.assertNotIn("told_exchange_info", server.tasks[task_id])
+        self.assertNotIn("told_exchange_info", server.state.tasks[task_id])
         self._edit_owner_file_in_the_same_instant("# Workspace NOTES\n")
         self.assertEqual(self._resume(task_id, "Hi again", self._silent_stub("Hi")), "Hi again")
-        self.assertNotIn("told_exchange_info", server.tasks[task_id])
+        self.assertNotIn("told_exchange_info", server.state.tasks[task_id])
         self.assertEqual(self._resume(task_id, "Turn it on", self._reading_stub("Turn 3")), "Turn it on")
-        self.assertTrue(server.tasks[task_id]["told_exchange_info"])
+        self.assertTrue(server.state.tasks[task_id]["told_exchange_info"])
 
     def test_exchange_info_cache_cleared_on_delete_chat(self):
         """Deleting a chat removes its cache entry."""
@@ -299,164 +238,14 @@ class TurnLatencyTests(unittest.TestCase):
                           return_value=StubAppServer(SESSION_ID, {"status": "completed", "summary": "Done"})):
             server.run_task(task_id, "Turn on the office overhead light")
             self._finish_exchange(task_id)
-        self.assertIn(task_id, server.exchange_info_cache)
+        self.assertIn(task_id, server.state.exchange_info_cache)
         outcome, _ = server.delete_chat(task_id)
         self.assertEqual(outcome, "deleted")
-        self.assertNotIn(task_id, server.exchange_info_cache)
-
-    def test_replay_turn_records_timings_under_five_seconds_without_adding_readback(self):
-        """Replay the two-turn light request with the page's own tools and a real approval."""
-        task_id = self._create_chat("Turn on the office overhead light")
-        turn1_id = server.tasks[task_id]["current_turn_id"]
-        exchange_info_results: list[dict] = []
-        writes: list[tuple[str, dict]] = []
-        ticks = itertools.count()
-        wait_offset = 0.0
-        self.stack.enter_context(patch.object(server, "time", Mock(
-            wraps=time, monotonic=lambda: next(ticks) / 1024 + wait_offset,
-        )))
-
-        def do_exchange_info():
-            exchange_info_results.append(
-                server.ha_data.dispatch({"operation": "exchange_info", "thread_id": SESSION_ID})
-            )
-
-        def do_write_service():
-            """What a write tool of the bundled Home Assistant MCP server sends when it runs."""
-            writes.append(("/api/services/light/turn_on", {"entity_id": "light.office_overhead"}))
-
-        turn1_stub = ReplayAppServer(
-            SESSION_ID,
-            steps=[
-                {"id": "ei-1", "server": "home_assistant_data", "tool": "exchange_info", "action": do_exchange_info},
-                {"id": "ask-1", "server": "home_assistant_data", "tool": "ask_owner",
-                 "arguments": {"question": "Turn on light.office_overhead?", "choices": ["Yes", "No"]}},
-            ],
-            final_text="Turn on light.office_overhead?",
-        )
-
-        arguments = {"domain": "light", "service": "turn_on", "data": {"entity_id": "light.office_overhead"}}
-        approval_params = {
-            "serverName": "home_assistant_mcp",
-            "mode": "form",
-            "message": 'Allow the home_assistant_mcp MCP server to run tool "call_service_tool"?',
-            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_params": arguments},
-        }
-        turn2_stub = ReplayAppServer(
-            SESSION_ID,
-            steps=[
-                {"id": "write-1", "server": "home_assistant_mcp", "tool": "call_service_tool",
-                 "arguments": arguments, "approval": True, "action": do_write_service},
-            ],
-            final_text="**The office overhead light is on.**",
-            approval_params=approval_params,
-        )
-
-        with patch.object(server, "exchange_info", wraps=server.exchange_info) as info_spy:
-            with patch.object(server.subprocess, "Popen", return_value=turn1_stub):
-                server.run_task(task_id, "Turn on the office overhead light")
-            self._finish_exchange(task_id)
-
-            self.assertEqual(server.tasks[task_id]["status"], "waiting_for_input")
-            self.assertEqual(len(exchange_info_results), 1)
-            self.assertEqual(exchange_info_results[0]["status"], "observed")
-            turn1_activity = server.load_stored_activity(task_id, turn1_id)
-            self.assertIsNotNone(turn1_activity)
-            turn1_timings = turn1_activity["timings"]
-            self.assertEqual(turn1_timings["steps"]["exchange_info"]["count"], 1)
-            self.assertEqual(turn1_timings["steps"]["checking_changes"]["count"], 1)
-            self.assertIsNone(turn1_timings["approval_to_answer_ms"])
-
-            # Turn 2: confirm and approve the write tool without calling exchange_info again.
-            self._queue_reply(task_id, "Yes", route="reply")
-            turn2_id = server.tasks[task_id]["current_turn_id"]
-            admin_id = "a" * 32
-            ha_users = [{"id": admin_id, "name": "Test Admin", "is_active": True,
-                         "system_generated": False, "group_ids": ["system-admin"]}]
-            ingress_kwargs = {
-                "headers": {"X-Ingress-Path": "/api/hassio_ingress/test", "X-Remote-User-Id": admin_id},
-                "environ_base": {"REMOTE_ADDR": server.INGRESS_PROXY_IP},
-            }
-            with (
-                patch.object(server, "lookup_ha_users", return_value=ha_users),
-                patch.object(server, "admin_cache", {}),
-                patch.object(server.subprocess, "Popen", return_value=turn2_stub),
-            ):
-                runner = threading.Thread(
-                    target=server.run_task,
-                    args=(task_id, "Turn on the office overhead light", SESSION_ID, "Yes"),
-                )
-                runner.start()
-                try:
-                    deadline = time.monotonic() + 5
-                    approval_id = ""
-                    while time.monotonic() < deadline:
-                        approvals = server.tasks[task_id].get("approvals") or []
-                        pending = [item for item in approvals if item.get("status") == "pending"]
-                        if pending:
-                            approval_id = pending[0]["approval_id"]
-                            break
-                        time.sleep(0.01)
-                    self.assertTrue(approval_id, "expected a pending approval of the bundled write tool")
-                    # The tool is already open. Advance only the worker clock while permission is pending.
-                    wait_offset += 0.25
-                    approved_at = time.monotonic()
-                    response = self.client.post(
-                        f"/tasks/{task_id}/approvals/{approval_id}",
-                        json={"turn_id": turn2_id, "decision": "allow"},
-                        **ingress_kwargs,
-                    )
-                    self.assertEqual(response.status_code, 200, response.json)
-                finally:
-                    turn2_stub.approval_reply.set()
-                    runner.join(timeout=5)
-                self.assertFalse(runner.is_alive())
-                self.assertLess(time.monotonic() - approved_at, 5)
-            self._finish_exchange(task_id)
-
-        # exchange_info was built once and invoked once for the entire session.
-        self.assertEqual(info_spy.call_count, 1)
-        self.assertEqual(writes, [("/api/services/light/turn_on", {"entity_id": "light.office_overhead"})])
-        self.assertEqual(server.tasks[task_id]["status"], "completed")
-        self.assertEqual(server.tasks[task_id]["summary"], "**The office overhead light is on.**")
-
-        turn2_activity = server.load_stored_activity(task_id, turn2_id)
-        self.assertIsNotNone(turn2_activity)
-        turn2_timings = turn2_activity["timings"]
-        self.assertEqual(turn2_timings["steps"]["exchange_info"]["count"], 0)
-        self.assertEqual(turn2_timings["steps"]["checking_changes"]["count"], 1)
-        self.assertIsInstance(turn2_timings["approval_to_answer_ms"], int)
-        self.assertGreaterEqual(turn2_timings["approval_to_answer_ms"], 0)
-        self.assertLess(turn2_timings["approval_to_answer_ms"], 5000)
-
-        timing_lines = [line for tid, stream, line in self.logs
-                        if tid == task_id and stream == "worker" and line.startswith("Turn timings: ")]
-        self.assertEqual(len(timing_lines), 2)
-        self.assertIn("approval_to_answer=", timing_lines[1])
-        self.assertIn("exchange_info=0x/", timing_lines[1])
-        self.assertIn("checking_changes=1x/", timing_lines[1])
-
-        for turn_id, timing_line, expected in zip(
-            (turn1_id, turn2_id), timing_lines, (turn1_timings, turn2_timings), strict=True,
-        ):
-            with self.subTest(turn=turn_id):
-                timings = server.load_stored_activity(task_id, turn_id)["timings"]
-                self.assertEqual(timings, expected)
-                phases = timings["phases_ms"]
-                self.assertTrue(timings["phases_complete"])
-                self.assertEqual(sum(phases.values()), timings["total_ms"])
-                logged = {name: int(ms) for name, ms in re.findall(r"\b(\w+)=(\d+)ms", timing_line)}
-                self.assertEqual({name: logged.get(name) for name in phases}, phases)
-                self.assertEqual(logged["total"], timings["total_ms"])
-
-        self.assertNotIn("approval_wait", turn1_timings["phases_ms"])
-        self.assertGreaterEqual(turn2_timings["phases_ms"]["approval_wait"], 250)
-        self.assertGreater(turn2_timings["phases_ms"]["execution"], 0)
-        self.assertLess(turn2_timings["phases_ms"]["execution"], 250)
+        self.assertNotIn(task_id, server.state.exchange_info_cache)
 
     def test_phase_boundaries(self):
         task_id = self._create_chat("Check the worker clock")
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
 
         def item(item_id, status, kind="tool_call"):
             server.append_activity_step(task_id, {"id": item_id, "kind": kind, "status": status, "text": ""})
@@ -514,7 +303,7 @@ class TurnLatencyTests(unittest.TestCase):
                     actions[action]()
                 clock.return_value = end
                 status = {"open launch at failure": "failed", "open command at cancellation": "cancelled"}
-                server.tasks[task_id]["status"] = status.get(name, "completed")
+                server.state.tasks[task_id]["status"] = status.get(name, "completed")
                 server.finish_activity(task_id)
                 timings = server.load_stored_activity(task_id, turn_id)["timings"]
                 self.assertEqual(timings["phases_ms"], phases)
@@ -522,7 +311,7 @@ class TurnLatencyTests(unittest.TestCase):
 
     def test_a_repeated_completion_keeps_the_first_duration(self):
         task_id = self._create_chat("Check the duration of one step")
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
         item = {"id": "info", "type": "mcp_tool_call", "server": "home_assistant_data", "tool": "exchange_info"}
         with patch.object(server.time, "monotonic", return_value=0) as clock:
             server.start_activity(task_id, turn_id)
@@ -543,9 +332,9 @@ class TurnLatencyTests(unittest.TestCase):
 
     def test_capped_activity_flags_partial_phase_coverage(self):
         task_id = self._create_chat("Check the activity limit")
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
         server.start_activity(task_id, turn_id)
-        with patch.object(server, "ACTIVITY_MAX_STEPS", 1):
+        with patch.object(worker_constants, "ACTIVITY_MAX_STEPS", 1):
             server.start_phase(task_id, "launch", "")
             server.record_activity_event(task_id, {"type": "turn.started"})
         server.finish_activity(task_id)
@@ -555,7 +344,7 @@ class TurnLatencyTests(unittest.TestCase):
 
     def test_activity_saved_before_phase_timing_still_opens(self):
         task_id = self._create_chat("Open an earlier turn")
-        turn_id = server.tasks[task_id]["current_turn_id"]
+        turn_id = server.state.tasks[task_id]["current_turn_id"]
         path = server.activity_file(task_id, turn_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         old_timings = {"total_ms": 250, "approval_to_answer_ms": None, "steps": {}}

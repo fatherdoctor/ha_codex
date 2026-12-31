@@ -1,6 +1,7 @@
 "use strict";
 // Follow the open chat's work: the live steps, the saved work log, the Stop button and the reads of the chat. Its last
-// part is the card of a question of Codex with choices, which renderTask puts under the answer.
+// two parts are the cards renderTask adds to a turn that has an answer: a question of Codex with choices inside the
+// answer, and the work log of an earlier answer above it.
 // Loads right after chat-thread.js, whose functions use the names below only once every script has loaded.
 
 // Steps Codex reports while it works on the latest message: reasoning
@@ -33,10 +34,14 @@ state.full = false;
 function chatWorks(id) {
   return state.activeIds.has(id);
 }
-/** Count a chat that has just started as working until the next read of the list. */
+/**
+ * Count a chat that has just started as working until the next read of the list. That read comes after a second, in
+ * place of the one an idle page had planned, so a question Codex asks at once shows at once.
+ */
 function noteStarted(id) {
   state.activeIds.add(id);
   state.active ||= id;
+  polls.refresh.after(1000);
 }
 /** Whether the open chat works, also in the moment between its end and the worker being free again. */
 function chatWorking() {
@@ -88,7 +93,7 @@ function textSelected(node = $("messages")) {
  */
 function holdDrawing() {
   if (textHold.over || !state.signature || !textSelected()) return false;
-  const requests = state.task?.status === "running" ? state.task.turns?.at(-1)?.approvals || [] : [];
+  const requests = state.task?.status === "running" ? currentPageTurn()?.approvals || [] : [];
   if (requests.some(item => item.status === "pending" && !state.approvalsShown.has(item.approval_id))) return false;
   textHold.waiting = true;
   return true;
@@ -105,6 +110,7 @@ function drawHeld() {
   const before = state.signature;
   renderTask();
   if (state.signature === before) renderActivity();
+  redrawHelpers(); // The holds waited for this: the groups take the latest snapshot now.
   area.scrollTop = scrollTop;
 }
 /** Stop waiting for this selection, although it is still there; its next change starts a new wait. */
@@ -128,9 +134,9 @@ for (const type of ["pointerup", "pointercancel"])
   }, true);
 // The browser copies after this event, so the redraw comes a moment later.
 document.addEventListener("copy", () => { if (textSelected()) setTimeout(endHold); });
-// An answer to a request, and Stop, show their result at once, also where such a tap leaves the text selected.
+// An answer to a request, Stop, and the Stop of one helper show their result at once, also where such a tap leaves the text selected.
 document.addEventListener("click", event => {
-  if (event.target.closest?.(".permission-action, #cancel")) textHold.over = true;
+  if (event.target.closest?.(".permission-action, #cancel, .helper-stop")) textHold.over = true;
 }, true);
 /** Replace what the step list block shows, and leave Stop where it is. */
 function fillActivity(block, first, ...rest) {
@@ -143,6 +149,7 @@ function resetActivity(id) {
   polls.activity.stop();
   forgetChatReads();
   closeStatus();
+  forgetHelpers(id); // The helper rows of the chat that opens start from its own task read.
   state.activity = id
     ? {
         id,
@@ -178,7 +185,8 @@ function ensureActivity() {
     return;
   // A chat that is still waiting in the queue has no steps to load yet.
   if (state.task?.status === "in_queue") return;
-  if (!activity.loaded || activity.running || taskActive() || connectionLost("steps")) polls.activity.run();
+  // A helper that still runs or stops keeps the reads going, beside the parent's own flag.
+  if (!activity.loaded || activity.running || taskActive() || helperActive() || connectionLost("steps")) polls.activity.run();
 }
 /** Whether the open chat has a step list that no request is loading now. */
 function activityIdle() {
@@ -194,13 +202,17 @@ async function pollActivity() {
   if (!activityIdle()) return null;
   const activity = state.activity;
   const generation = state.generation;
+  const helperRead = nextHelperRead();
   let restart = false;
   activity.loading = true;
   try {
     const path = `tasks/${encodeURIComponent(state.id)}/activity?after=${activity.seq}`;
     const data = await watchRead("steps", () => api(path));
-    if (generation === state.generation && state.activity === activity)
+    if (generation === state.generation && state.activity === activity) {
+      // The helpers ride along with the steps read: the full snapshot, even when the read brings no new step.
+      if (data.helpers) applyHelperSnapshot(activity.id, data.helpers, helperRead);
       restart = mergeActivity(activity, data);
+    }
   } catch (error) {
     // The connection line shows a lost read; the steps just pause.
   } finally {
@@ -254,7 +266,9 @@ function activityDelay(polled) {
   if (polled === undefined) return activityIdle() ? 1000 : null;
   if (!polled || state.activity !== polled.activity) return null;
   if (polled.restart) return 0;
-  return polled.activity.running || taskActive() ? 1000 : null;
+  // The reads go on while a helper runs or stops, whatever the parent's flag says; they end when the parent and
+  // every child have settled.
+  return polled.activity.running || taskActive() || helperActive() ? 1000 : null;
 }
 poll("activity", pollActivity, activityDelay);
 /**
@@ -270,7 +284,7 @@ function renderActivity() {
   if (!block || !activity || activity.id !== state.id) return;
   const all = [...activity.steps.values()].sort((a, b) => a.index - b.index);
   const running = activity.running || taskActive();
-  const turn = state.task?.turns?.at(-1);
+  const turn = currentPageTurn();
   // While Codex works, its text messages show outside the closed list, so the owner can follow along. Once the
   // exchange is over they move into the list, and the answer starts right under the "Worked for" line.
   const entries = running
@@ -396,7 +410,7 @@ function groupWorkLog(nodes, open, redraw, running = false) {
   flush();
   return out;
 }
-// What a group heading says for each kind of step, for one and for several (CX-WORKLOG-GROUPS).
+// What a group heading says for each kind of step, for one and for several.
 const STEP_GROUP_WORDS = {
   command: ["ran a command", n => `ran ${n} commands`],
   file_change: ["edited a file", n => `made ${n} file edits`],
@@ -511,10 +525,14 @@ function renderStep(step, open, redraw) {
  * redraws it even when nothing changed. A response that arrives after another
  * chat was opened is dropped.
  */
-async function fetchSelected(force = false) {
+let selectedRead = 0;
+let appliedSelectedRead = 0;
+async function fetchSelected(force = false, {shared = false} = {}) {
   const id = state.id;
   const generation = state.generation;
   if (!id) return;
+  const read = ++selectedRead;
+  const helperRead = nextHelperRead();
   let data;
   try {
     data = await watchRead("chat", () => api(`tasks/${encodeURIComponent(id)}`));
@@ -530,9 +548,13 @@ async function fetchSelected(force = false) {
       return selectChat(null);
     throw error;
   }
-  if (generation !== state.generation || id !== state.id) return;
+  if (generation !== state.generation || id !== state.id || read < appliedSelectedRead
+      || (shared && (state.busy || state.settingsBusy || taskActive()))) return;
+  appliedSelectedRead = read;
   const before = state.task?.status;
   state.task = data.task;
+  if (!shared) polls.sharedChat.after(sharedChatDelay());
+  if (data.task?.helpers) applyHelperSnapshot(id, data.task.helpers, helperRead); // Seed the helper group from the task read.
   // An exchange that just ended may have proposed a schedule; the Settings icon reads the schedules at once. A
   // chat opened after its exchange already ended has no earlier status, so any change to a finished status counts.
   if (!["queued", "running"].includes(data.task.status) && before !== data.task.status)
@@ -638,4 +660,79 @@ function renderChoiceCard(turn, next, waits, open) {
   card.append(renderMarkdown(turn.question, "message question"));
   if (open) card.append(renderChoices(turn));
   return card;
+}
+// Only an exchange with a turn id of this form can have saved steps (see TURN_ID_RE in server.py).
+const SAVED_TURN_ID = /^[0-9a-f]{32}$/;
+/** Return the cache entry for an earlier answer's saved steps, made empty the first time. */
+function earlierSteps(taskId, turnId) {
+  const key = `${taskId}/${turnId}`;
+  const entry = state.earlierSteps.get(key) ||
+    {steps: null, loading: false, failed: false, open: new Set(), redraws: new Set()};
+  state.earlierSteps.set(key, entry);
+  return entry;
+}
+/**
+ * Fetch an earlier answer's saved steps once, then redraw its list. A chat redrawn while the fetch runs adds its own list
+ * to the ones redrawn after it. A failed fetch leaves the steps unknown, so the next opening tries again.
+ */
+async function loadEarlierSteps(taskId, turn, entry, redraw) {
+  if (entry.steps) return;
+  entry.redraws.add(redraw);
+  if (entry.loading) return;
+  entry.loading = true;
+  try {
+    const data = await api(`tasks/${encodeURIComponent(taskId)}/activity?turn=${encodeURIComponent(turn.turn_id)}`);
+    entry.steps = workLogEntries(data.steps, turn);
+    entry.failed = false;
+  } catch (error) {
+    entry.failed = true;
+  } finally {
+    entry.loading = false;
+  }
+  const redraws = [...entry.redraws];
+  entry.redraws.clear();
+  for (const draw of redraws) draw();
+}
+/** Build the work log of an earlier answer, or one line that says why there is none. */
+function earlierStepRows(entry, redraw) {
+  if (entry.steps === null)
+    return [textNode("p", entry.failed ? "Could not load the steps. Close and open this line to try again." : "Loading steps…", "muted")];
+  if (!entry.steps.length)
+    return [textNode("p", "No steps were saved for this answer.", "muted")];
+  return entry.steps.map(step => workLogNode(step, entry.open, redraw));
+}
+/**
+ * Build the "Worked for" line of an earlier answer: closed, like the latest answer's line, and opening the same list of
+ * steps. The steps load from the worker the first time the line opens. An answer with no saved steps possible (an old
+ * chat) keeps the plain line, and with no times either it is left out.
+ */
+function renderWorked(turn, taskId) {
+  const label = workedLabel(turn) || (turn.shared_steps ? "Steps" : "");
+  const saved = SAVED_TURN_ID.test(turn.turn_id || "");
+  if (!(saved && label)) return label ? textNode("p", label, "worked-line") : null;
+  const block = textNode("div", "", "activity worked");
+  const toggle = textNode("button", "", "activity-toggle");
+  toggle.type = "button";
+  toggle.append(textNode("span", "", "activity-chevron"), textNode("span", label));
+  const list = textNode("div", "", "activity-steps");
+  let entry = earlierSteps(taskId, turn.turn_id);
+  const revision = [turn.shared_steps, turn.shared_steps_version, turn.status].join("/");
+  if (turn.shared_source && entry.revision !== revision) {
+    state.earlierSteps.delete(`${taskId}/${turn.turn_id}`);
+    const open = entry.open;
+    entry = earlierSteps(taskId, turn.turn_id);
+    Object.assign(entry, {revision, open});
+  }
+  const fill = () => list.replaceChildren(...groupWorkLog(earlierStepRows(entry, fill), entry.open, fill));
+  const show = open => {
+    state.workedOpen[open ? "add" : "delete"](turn.turn_id);
+    toggle.setAttribute("aria-expanded", String(open));
+    list.hidden = !open;
+    if (open) loadEarlierSteps(taskId, turn, entry, fill);
+  };
+  fill();
+  show(state.workedOpen.has(turn.turn_id));
+  toggle.onclick = () => show(list.hidden);
+  block.append(toggle, list);
+  return block;
 }

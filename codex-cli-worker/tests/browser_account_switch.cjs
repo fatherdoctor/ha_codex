@@ -10,11 +10,11 @@ const assert = require('node:assert/strict');
     const page = await browser.newPage({viewport:{width:1100,height:844}});
     const errors=[]; page.on('pageerror', error=>errors.push(error.message));
     let signedIn=true, plan='pro', weekly=41, holdStatus=null, statusHeld=()=>{};
-    await page.route('**/status', async route => {
-      if (new URL(route.request().url()).pathname.endsWith('/auth/status')) {
-        return route.fulfill({json:{ok:true,auth:{pending:false,status:signedIn?'ok':'idle',
-          codex_login:{status_ok:signedIn,has_auth_file:signedIn,message:'Logged in using ChatGPT'}}}});
-      }
+    await page.route('**/preview/auth/status', route => route.fulfill({json:{ok:true,auth:{pending:false,
+      status:signedIn?'ok':'idle',
+      codex_login:{status_ok:signedIn,has_auth_file:signedIn,message:'Logged in using ChatGPT'}}}}));
+    // Only the worker's own status: the terminal has a status address too, and it answers with a page while it is off.
+    await page.route('**/preview/status', async route => {
       // The reply carries the account that was signed in when the read was asked for.
       const asked={plan,weekly};
       if (holdStatus) { statusHeld(); await holdStatus; }

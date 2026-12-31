@@ -76,7 +76,7 @@
     value.onclick = async () => {
       value.disabled = true;
       try { await action(); await refresh(); }
-      catch (error) { message(error); }
+      catch (error) { message(error); await readChanged(error); }
       finally { value.disabled = false; }
     };
     return value;
@@ -143,6 +143,11 @@
   function editorError(error) {
     el("schedule-error").textContent = error ? String(error.message || error) : "";
     el("schedule-error").hidden = !error;
+    readChanged(error);
+  }
+  /** After a conflict, read the list again, so the schedule opened next is the changed one. The editor keeps its draft. */
+  async function readChanged(error) {
+    if (error?.status === 409) await refresh();
   }
   /**
    * How the editor shows a saved timing: one of the four choices under "When?" (when), or else a timing of More
@@ -256,6 +261,11 @@
   }
   /** The chat whose menu opened the editor; "" when Settings opened it. */
   let openedFrom = "";
+  /**
+   * The revision of the schedule the editor opened with. It is kept also after a background refresh, and goes with
+   * every edit and action of the editor, so a change made from before a newer one is refused and the draft stays.
+   */
+  let openedRevision = null;
   /** Whether a chat is not "this chat": the one whose menu opened the editor, or the open chat behind Settings. */
   const elsewhere = (id) => Boolean(id) && id !== (openedFrom || state.id);
   /**
@@ -281,16 +291,18 @@
     list.value = selected;
     showTargetNote();
   }
+  /** Where a run of a schedule with a chat goes, as the worker decides it; the summary and More options both say it. */
+  const CHAT_RULE = "Each run uses the chat while it can continue. If the chat is deleted or archived, or cannot continue, the run opens a new chat.";
   function showTargetNote() {
     const target = el("schedule-chat").selectedOptions[0];
     const [answers, note] = !target.value ? ["Each run opens a new chat", "The chat has the name of the schedule."]
       : target.dataset.gone ? ["The next run opens a new chat", "This chat was not found."]
-        : elsewhere(target.value) ? ["Answers come to another chat", "Runs in, under More options, names that chat."]
-          : ["Answers come to this chat", "It never opens a new one."];
+        : elsewhere(target.value) ? ["Answers come to another chat", `${CHAT_RULE} Runs in, under More options, names the chat.`]
+          : ["Answers come to this chat", CHAT_RULE];
     el("schedule-answers").textContent = answers;
     el("schedule-answers-note").textContent = note;
     el("schedule-chat-note").textContent = target.value
-      ? "Each run is the next message in this chat. If the chat is deleted or archived, or cannot continue, the run starts a new chat, and later runs continue there. While this chat is working, the run waits."
+      ? `${CHAT_RULE} Later runs then continue in the new chat. While the chat is working, the run waits.`
       : "Each run starts a new chat named for the schedule.";
   }
   /** False for a proposal with a masked prompt: the worker refuses its approval. True for every other schedule. */
@@ -374,6 +386,7 @@
     el("schedule-form").reset();
     el("schedule-title").textContent = schedule ? "Edit schedule" : "Schedule this chat";
     el("schedule-id").value = schedule?.id || "";
+    openedRevision = schedule?.revision || null;
     el("schedule-name").value = schedule?.name || start.name || "";
     el("schedule-prompt").value = schedule?.prompt || start.prompt || "";
     el("schedule-mode").value = schedule?.mode || "default";
@@ -405,6 +418,9 @@
       const schedule = scheduleOfChat(id);
       if (schedule) { openEditor(schedule, { chat_id: id }); return; }
       const task = (await api(`tasks/${encodeURIComponent(id)}`)).task;
+      // The run log keeps only the newest runs; the chat itself keeps the ID of the schedule that opened it.
+      const origin = latest.schedules.find((item) => item.id === task.schedule_id);
+      if (origin) { openEditor(origin, { chat_id: id }); return; }
       const first = (task.turns || [])[0];
       openEditor(null, { chat_id: id, name: (task.title || "Untitled chat").slice(0, 80), prompt: first?.message || "" });
     } catch (error) { showError(error); }
@@ -441,9 +457,10 @@
           ? "Prompt contains masked credentials. Create a replacement with a complete prompt; editing is disabled."
           : "Prompt contains masked credentials, so this proposal cannot be approved or edited. Delete it and make a new one with a complete prompt.", "muted"));
         actions.append(editButton);
+        // Each action carries the revision the row shows; a newer change refuses it, and the row stays.
         const action = schedule.approved ? schedule.enabled ? "pause" : "resume" : "approve";
         if (canApprove(schedule)) actions.append(button({pause: "Pause", resume: "Resume", approve: "Approve this proposal"}[action], () => api(`schedules/${schedule.id}/${action}`, {revision: schedule.revision})));
-        actions.append(button("Delete", () => api(`schedules/${schedule.id}/delete`, {})));
+        actions.append(button("Delete", () => api(`schedules/${schedule.id}/delete`, {revision: schedule.revision})));
         item.append(actions); list.append(item);
       }
       if (!data.schedules.length) list.append(node("p", "No schedules saved. To make one, open a chat, press the button with three dots and choose Schedule.", "muted"));
@@ -464,6 +481,8 @@
         name: el("schedule-name").value, prompt: el("schedule-prompt").value, mode: el("schedule-mode").value,
         spec: specOfForm(), model: el("schedule-model").value || null, chat_id: el("schedule-chat").value,
       };
+      // The revision the editor opened with: a newer change elsewhere refuses this edit, and the draft stays.
+      if (id) data.revision = openedRevision;
       await api(id ? `schedules/${id}` : "schedules", data, id ? "PATCH" : "POST");
       editor.close();
       message("Schedule saved and approved.");
@@ -474,9 +493,9 @@
   /** Pause, resume or approve the schedule in the editor, then show its new state. */
   el("schedule-toggle").onclick = async () => {
     const id = el("schedule-id").value;
-    const schedule = latest.schedules.find((item) => item.id === id);
     try {
-      await api(`schedules/${id}/${el("schedule-toggle").dataset.action}`, { revision: schedule?.revision });
+      // The revision the editor opened with, not the newest one a background refresh may hold.
+      await api(`schedules/${id}/${el("schedule-toggle").dataset.action}`, { revision: openedRevision });
       await load();
       const changed = latest.schedules.find((item) => item.id === id);
       if (changed) { openEditor(changed, { chat_id: openedFrom }); el("schedule-advanced").open = true; }
@@ -486,7 +505,7 @@
   };
   el("schedule-delete").onclick = async () => {
     try {
-      await api(`schedules/${el("schedule-id").value}/delete`, {});
+      await api(`schedules/${el("schedule-id").value}/delete`, { revision: openedRevision });
       editor.close();
       await refresh();
     } catch (error) { editorError(error); }

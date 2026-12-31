@@ -1,4 +1,4 @@
-"""What the Codex entities show to every Home Assistant user (CX-04-V8 F1, F3, F4, F5).
+"""What the Codex entities show to every Home Assistant user.
 
 A state and its attributes reach every signed-in user and the recorder, so they must not carry the sign-in code,
 the chat's own text or a piece of the status screen. All values here are invented.
@@ -85,6 +85,26 @@ async def test_last_task_is_unknown_with_no_task(hass):
     """F3: with no task the state is None (Home Assistant's unknown), not a word that looks like a state."""
     sensor = next(e for e in await entities_of(hass, "sensor", {}) if e._key == "last_task")
     assert sensor.native_value is None
+
+
+@pytest.mark.parametrize(("login", "signed_in", "auth_status"), [
+    pytest.param({"status_ok": True, "status_known": True, "has_auth_file": True}, True, "logged_in", id="signed in"),
+    pytest.param({"status_ok": False, "status_known": True, "has_auth_file": False}, False, "not_logged_in",
+                 id="signed out"),
+    pytest.param({"status_ok": False, "status_known": True, "has_auth_file": True, "server_check": "rejected"},
+                 False, "auth_file_present", id="refused by OpenAI"),
+    pytest.param({"status_ok": False, "status_known": False, "has_auth_file": True}, None, None,
+                 id="did not finish"),
+    pytest.param({"status_ok": True, "has_auth_file": True}, True, "logged_in", id="no mark, signed in"),
+    pytest.param({"status_ok": False, "has_auth_file": True}, False, "auth_file_present", id="no mark, not working"),
+])
+async def test_the_sign_in_entities_tell_unknown_from_signed_out(hass, login, signed_in, auth_status):
+    """A check that did not finish is unknown on both entities; a worker without the mark is read as before."""
+    data = {"codex_login": login}
+    sensor = next(e for e in await entities_of(hass, "sensor", data) if e._key == "auth_status")
+    binary = next(e for e in await entities_of(hass, "binary_sensor", data) if e.translation_key == "signed_in")
+    assert binary.is_on is signed_in
+    assert sensor.native_value == auth_status
 
 
 def test_the_last_task_options_are_the_worker_task_states():

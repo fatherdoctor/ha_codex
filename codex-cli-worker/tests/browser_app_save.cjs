@@ -171,6 +171,50 @@ async function testInApp(browser, output, errors) {
   await context.close();
 }
 
+/** A tap on an uploaded PDF either shares it or tells the owner how to recover. */
+async function testUploadedPdf(browser, errors) {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, userAgent: APP_AGENT,
+  });
+  try {
+    const page = await openPage(context, errors);
+    const name = "park map.pdf";
+    const pdf = "%PDF-1.7\nsynthetic\n";
+    await page.getByRole("button", { name: "Open conversations", exact: true }).click();
+    await page.getByRole("button", { name: "New chat", exact: false }).click();
+    await page.locator("#document-input").setInputFiles({
+      name, mimeType: "application/pdf", buffer: Buffer.from(pdf),
+    });
+    await page.locator(".pending-name", { hasText: name }).waitFor();
+    await page.locator("#message").fill("Check this map.");
+    await page.locator("#send").click();
+    const card = page.locator("#messages .user-attachments a.document-attachment", { hasText: name });
+    const url = new URL(await card.getAttribute("href"), page.url()).href;
+    const error = page.locator("#error");
+    const cases = [
+      { status: 200 },
+      { status: 500, advice: /try again/i },
+      { status: 410, advice: /attach.*original/i },
+    ];
+    for (const { status, advice } of cases) {
+      await setSheet(page, { changing: false });
+      if (advice) await page.route(url, (route) => route.fulfill({ status }));
+      await card.click();
+      if (advice) {
+        await error.waitFor();
+        assert.match(await error.textContent(), advice, `HTTP ${status} recovery advice`);
+        await page.unroute(url);
+      } else {
+        assert.deepEqual(await sharedFiles(page, 1), [{ name, type: "application/pdf", text: pdf }]);
+        assert.equal(await error.isHidden(), true);
+      }
+      assert.equal((await counts(page))[1], advice ? 0 : 1, `HTTP ${status} share sheet calls`);
+    }
+  } finally {
+    await context.close();
+  }
+}
+
 /** In a desktop browser that also has a share sheet, the Download link still downloads and never shares. */
 async function testInBrowser(browser, errors) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 950 }, acceptDownloads: true });
@@ -183,6 +227,7 @@ async function testInBrowser(browser, errors) {
 
 /** Run both checks. */
 async function testAppSave(browser, output, errors) {
+  await testUploadedPdf(browser, errors);
   await testInApp(browser, output, errors);
   await testInBrowser(browser, errors);
 }

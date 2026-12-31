@@ -73,11 +73,11 @@ SUPERVISOR_NAMES = ("SUPERVISOR_TOKEN", "HASSIO_TOKEN")
 OTHER_STEPS = (
     "make_worker_undumpable", "migrate_agents_file", "write_starter_agents_file", "migrate_task_folders",
     "retire_public_sign_in_images", "ensure_runtime_files", "link_agents_file", "write_full_access_requirements_at_start",
-    "apply_interaction_limit", "interaction_logs", "load_task_index", "load_message_queue",
+    "apply_interaction_limit", "load_task_index", "load_message_queue",
     "schedule_service", "old_path_scan", "ha_data", "backup_cleanup_loop", "chat_retention_loop",
     "migrate_attachments", "attachment_cleanup_loop", "github_service",
     "auto_start_login_if_needed", "account_access_loop",
-    "remote_control_supervisor", "stdin_reader", "live_codex", "start_next_queued",
+    "resume_remote_control", "stdin_reader", "start_next_queued",
 )
 # The two steps of main() that belong to the worker's documentation object, ha_docs, and not to a name of server.py.
 DOCS_STEPS = ("prepare", "refresh_loop")
@@ -91,7 +91,7 @@ class RunningApp:
         self.folder = folder
 
     def turn(self, on: bool) -> None:
-        server.OPTIONS_PATH.write_text(json.dumps({"terminal": on}), encoding="utf-8")
+        server.paths.options_path.write_text(json.dumps({"terminal": on}), encoding="utf-8")
 
     def connect(self):
         return closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=15))
@@ -129,16 +129,18 @@ def running(monkeypatch):
         (programs / "ttyd").write_text(f"#!{sys.executable}\n{FAKE_TTYD}", encoding="utf-8")
         (programs / "ttyd").chmod(0o755)
         monkeypatch.setenv("PATH", f"{programs}:{os.environ.get('PATH', os.defpath)}")
-        server.terminal_door.prepare_folder(server.TERMINAL_FOLDER)
-        terminal = server.terminal_door.Terminal(server.TERMINAL_FOLDER, server.terminal_launch)
-        stack.enter_context(patch.multiple(server, terminal=terminal, INGRESS_PROXY_IP="127.0.0.1", admin_cache={},
+        server.terminal_door.prepare_folder(server.paths.terminal_folder)
+        terminal = server.terminal_door.Terminal(server.paths.terminal_folder, server.terminal_launch)
+        stack.enter_context(patch.object(server, "INGRESS_PROXY_IP", "127.0.0.1"))
+        stack.enter_context(patch.multiple(server, terminal=terminal,
                                            lookup_ha_users=lambda: USERS))
+        stack.enter_context(patch.object(server.state, "admin_cache", {}))
         stack.callback(terminal.close)
         web = make_server("127.0.0.1", 0, server.app, threaded=True)
         threading.Thread(target=web.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         stack.callback(web.server_close)
         stack.callback(web.shutdown)
-        app = RunningApp(web.server_port, server.TERMINAL_FOLDER)
+        app = RunningApp(web.server_port, server.paths.terminal_folder)
         app.turn(True)
         yield app
     for thread in set(threading.enumerate()) - before:
@@ -249,14 +251,14 @@ def test_ttyd_gets_codex_and_the_key_in_its_environment_only(running, monkeypatc
     assert {name for name, item in start["env"].items() if item == value} == {"SUPERVISOR_TOKEN", "HA_TOKEN"}
     assert start["env"]["HA_URL"] == "http://supervisor/core"
     assert value not in json.dumps(start["args"])
-    assert start["env"]["CODEX_HOME"] == str(server.CODEX_HOME)
+    assert start["env"]["CODEX_HOME"] == str(server.paths.codex_home)
     assert start["args"][start["args"].index("-c") + 1] == server.codex_workdir()
     assert server.CODEX_BINARY in start["args"][-1]
     assert f"mcp_servers.{server.hass_mcp.SERVER_NAME}." in start["args"][-1]
 
 
 def test_the_start_removes_the_retired_sockets_and_serves_the_others(running):
-    old = [server.DATA_ROOT / name for name in ("ha-call.sock", "ha-call-relay.sock", "relay-read.sock",
+    old = [server.paths.data_root / name for name in ("ha-call.sock", "ha-call-relay.sock", "relay-read.sock",
                                               "verification.sock")]
     for path in old:
         path.write_text("invented", encoding="utf-8")
@@ -264,6 +266,8 @@ def test_the_start_removes_the_retired_sockets_and_serves_the_others(running):
     docs = {name: MagicMock() for name in DOCS_STEPS}
     with patch.multiple(server, codex_version_status=lambda: {"version": "invented", "error": ""},
                         sandbox_readiness=lambda: {"message": "invented"}, **steps), \
+            patch.object(server.state, "interaction_logs", MagicMock()), \
+            patch.object(server.state, "live_codex", MagicMock()), \
             patch.multiple(server.ha_docs, **docs), \
             patch.object(server.app, "run"), patch.object(server.atexit, "register"):
         server.main()
@@ -271,7 +275,7 @@ def test_the_start_removes_the_retired_sockets_and_serves_the_others(running):
     served = {"ha_data": "ha-data.sock",
               "schedule_service": "schedules.sock", "github_service": "github.sock"}
     for name, socket_name in served.items():
-        assert steps[name].serve.call_args_list == [call(server.DATA_ROOT / socket_name)], name
+        assert steps[name].serve.call_args_list == [call(server.paths.data_root / socket_name)], name
 
 
 @pytest.mark.parametrize("usable", [True, False])
@@ -293,6 +297,8 @@ def test_the_start_makes_the_folder_before_codex_and_goes_on_without_it(running,
 
     with patch.multiple(server, codex_version_status=first_codex, sandbox_readiness=lambda: {"message": "invented"},
                         **{name: MagicMock() for name in OTHER_STEPS}), \
+            patch.object(server.state, "interaction_logs", MagicMock()), \
+            patch.object(server.state, "live_codex", MagicMock()), \
             patch.multiple(server.ha_docs, **{name: MagicMock() for name in DOCS_STEPS}), \
             patch.object(server.app, "run", side_effect=serve), \
             patch.object(server.atexit, "register") as at_exit:

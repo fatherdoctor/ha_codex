@@ -165,8 +165,8 @@ def worker_approval_session(proc, workspace, root, mode, resume_id, approve, fin
         return True
 
     with (
-        patch.dict(server.tasks, {task_id: task}, clear=True),
-        patch.object(server, "running_processes", {task_id: proc}),
+        patch.dict(server.state.tasks, {task_id: task}, clear=True),
+        patch.object(server.state, "running_processes", {task_id: proc}),
         patch.object(server, "api_token", return_value="fixture-worker-token"),
         patch.object(server, "update_task", side_effect=update_task),
         patch.object(server, "write_task_log"),
@@ -210,7 +210,7 @@ def main():
     parser.add_argument("--ssh", action="store_true", help="Exercise the packaged SSH client against a local fixed-command server")
     args = parser.parse_args()
     binary = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
-    assert "0.179.0" in subprocess.check_output([binary, "--version"], text=True)
+    assert "0.180.0" in subprocess.check_output([binary, "--version"], text=True)
     # Adopt orphaned plugin workers so the test can wait for them on Linux.
     if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
         error = ctypes.get_errno()

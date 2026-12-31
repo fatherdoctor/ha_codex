@@ -38,14 +38,14 @@ class DiagnosticsReviewTests(unittest.TestCase):
 
     def test_non_admin_ingress_is_refused_but_worker_token_still_exports(self):
         with (
-            patch.object(server, 'interaction_logs', self.store),
+            patch.object(server.state, 'interaction_logs', self.store),
             patch.object(server, 'is_ingress_request', return_value=True),
             patch.object(server, 'ingress_admin', return_value=(None, 'Administrator required')),
         ):
             response = server.app.test_client().get('/diagnostics/export')
         self.assertEqual(response.status_code, 403)
         with (
-            patch.object(server, 'interaction_logs', self.store),
+            patch.object(server.state, 'interaction_logs', self.store),
             patch.object(server, 'api_token', return_value='synthetic-token'),
             patch.object(server, 'is_ingress_request', return_value=False),
         ):
@@ -70,10 +70,10 @@ class DiagnosticsReviewTests(unittest.TestCase):
         for name in ('begin', 'activity', 'event', 'finish'):
             getattr(recorder, name).side_effect = RecursionError('synthetic storage failure')
         with ExitStack() as stack:
-            stack.enter_context(patch.object(server, 'diagnostics', recorder))
-            stack.enter_context(patch.object(server, 'tasks', {'sample': {'status': 'completed'}}))
-            stack.enter_context(patch.object(server, 'approval_sessions', {}))
-            stack.enter_context(patch.object(server, 'running_processes', {}))
+            stack.enter_context(patch.object(server.state, 'diagnostics', recorder))
+            stack.enter_context(patch.object(server.state, 'tasks', {'sample': {'status': 'completed'}}))
+            stack.enter_context(patch.object(server.state, 'approval_sessions', {}))
+            stack.enter_context(patch.object(server.state, 'running_processes', {}))
             run = stack.enter_context(patch.object(server, 'run_task'))
             release = stack.enter_context(patch.object(server, 'start_next_queued'))
             for name in ('finish_activity', 'remove_run_artifacts', 'cleanup_backups'):
@@ -148,14 +148,14 @@ class DiagnosticsReviewTests(unittest.TestCase):
     def test_settings_are_read_by_an_admin_and_set_by_the_option_only(self):
         # 0.3.5: the number is the interactions_to_keep option; the page reads it and cannot save it.
         with (
-            patch.object(server, 'interaction_logs', self.store),
+            patch.object(server.state, 'interaction_logs', self.store),
             patch.object(server, 'is_ingress_request', return_value=True),
             patch.object(server, 'ingress_admin', return_value=(None, 'Administrator required')),
         ):
             client = server.app.test_client()
             self.assertEqual(client.get('/diagnostics/settings').status_code, 403)
         with (
-            patch.object(server, 'interaction_logs', self.store),
+            patch.object(server.state, 'interaction_logs', self.store),
             patch.object(server, 'is_ingress_request', return_value=True),
             patch.object(server, 'ingress_admin', return_value=({'id': 'synthetic-admin'}, '')),
         ):
@@ -167,7 +167,7 @@ class DiagnosticsReviewTests(unittest.TestCase):
     def test_option_wins_and_an_unset_option_keeps_the_saved_number(self):
         # An install that saved 60 on the page before 0.3.5 and never set the option keeps 60.
         self.store.configure(60)
-        with patch.object(server, 'interaction_logs', RollingDiagnostics(self.store.path)) as store:
+        with patch.object(server.state, 'interaction_logs', RollingDiagnostics(self.store.path)) as store:
             server.apply_interaction_limit({})
             self.assertEqual(store.capacity, 60)
             server.apply_interaction_limit({'interactions_to_keep': None})
@@ -182,7 +182,7 @@ class DiagnosticsReviewTests(unittest.TestCase):
         self.assertEqual(RollingDiagnostics(self.store.path).capacity, 60)
 
     def test_a_new_install_keeps_25(self):
-        with patch.object(server, 'interaction_logs', RollingDiagnostics(self.store.path.with_name('new.json'))) as store:
+        with patch.object(server.state, 'interaction_logs', RollingDiagnostics(self.store.path.with_name('new.json'))) as store:
             server.apply_interaction_limit({})
             self.assertEqual(store.capacity, 25)
 
@@ -190,7 +190,7 @@ class DiagnosticsReviewTests(unittest.TestCase):
         # A review case: 80 finished rows and one left running, the option says 100, no number saved on
         # the page. The startup repair wrote the rows back at 25 before the option applied, so 56 rows were lost.
         path = self.root / 'restart.json'
-        with patch.object(server, 'interaction_logs', RollingDiagnostics(path, repair=False)) as store:
+        with patch.object(server.state, 'interaction_logs', RollingDiagnostics(path, repair=False)) as store:
             server.apply_interaction_limit({'interactions_to_keep': 100})
             recorder = InteractionRecorder(store)
             for index in range(80):
@@ -201,7 +201,7 @@ class DiagnosticsReviewTests(unittest.TestCase):
         saved = json.loads(path.read_text())
         self.assertEqual((len(saved), sum(row['outcome'] == 'running' for row in saved)), (81, 1))
         # The same steps as main(): a store that does not repair, the option, then the repair.
-        with patch.object(server, 'interaction_logs', RollingDiagnostics(path, repair=False)) as store:
+        with patch.object(server.state, 'interaction_logs', RollingDiagnostics(path, repair=False)) as store:
             server.apply_interaction_limit({'interactions_to_keep': 100})
             store.close_abandoned()
             rows = store.export()['interactions']
@@ -211,11 +211,11 @@ class DiagnosticsReviewTests(unittest.TestCase):
     def test_the_worker_repairs_the_store_only_after_it_applies_the_option(self):
         source = inspect.getsource(server)
         self.assertIn(
-            'interaction_logs = RollingDiagnostics(DATA_ROOT / "interaction-diagnostics.json", repair=False)\n', source
+            'interaction_logs=RollingDiagnostics(paths.data_root / "interaction-diagnostics.json", repair=False)', source
         )
         main = inspect.getsource(server.main)
         self.assertLess(
-            main.index('apply_interaction_limit(read_options())'), main.index('interaction_logs.close_abandoned()')
+            main.index('apply_interaction_limit(read_options())'), main.index('state.interaction_logs.close_abandoned()')
         )
 
     def test_legacy_bare_hashes_are_removed_from_disk_during_migration(self):

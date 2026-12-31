@@ -273,6 +273,15 @@ async function checkCodeOver({page, world}, label) {
   assert.deepEqual(world.posts, ['cancel', 'start'], `${label}: the old code is canceled first`);
 }
 
+/** A failed sign-in shows this title and the worker's reason, no code, and the main button gets a new one. */
+async function checkFailed({page}, label, title) {
+  await page.locator('#signin-page').getByText(REASON, {exact: true}).waitFor();
+  assert.equal(await page.locator('#signin-title').innerText(), title, `${label}: the title`);
+  assert.equal(await page.locator('#signin-page .signin-code').count(), 0, `${label}: no code`);
+  await pressed(page, 'Get a new code');
+  await assertCode(page);
+}
+
 /** Set the state of the integration that the fixture reports with its next status. */
 async function setIntegration(context, state) {
   const answer = await context.request.post(`${PAGE}fixture/integration`, {data: {state}});
@@ -389,12 +398,10 @@ const PAGE_CASES = [
     await assertPageShows(page, false, label);
     assert.equal(await page.locator('#signin-line').isVisible(), false, `${label}: no line`);
   }},
-  {name: 'code ended', world: {auth: failed}, check: async ({page}, label) => {
-    await page.locator('#signin-page').getByText(REASON, {exact: true}).waitFor();
-    assert.equal(await page.locator('#signin-page .signin-code').count(), 0, `${label}: no code`);
-    await pressed(page, 'Get a new code');
-    await assertCode(page);
-  }},
+  {name: 'code ended', world: {auth: {...failed, user_code: waiting.user_code}},
+    check: (opened, label) => checkFailed(opened, label, 'This code has ended')},
+  {name: 'failed before a code', world: {auth: failed},
+    check: (opened, label) => checkFailed(opened, label, 'The sign-in did not start')},
   {name: 'no clipboard', world: {auth: waiting, clipboard: false}, check: async ({page, context}, label) => {
     await assertCode(page);
     assert.equal(await pressLargeLink(page, context), waiting.verification_url, `${label}: the link`);

@@ -20,7 +20,8 @@ class SandboxOptionTests(unittest.TestCase):
                 self.subTest(value=value),
                 patch.object(server, "read_options", return_value={"codex_sandbox": value}),
                 patch.object(server.shutil, "which", return_value="/usr/bin/bwrap"),
-                patch.object(server, "_bubblewrap_probe", return_value={"ok": True, "error": ""}) as probe,
+                patch.object(server.codex_checks_engine, "_bubblewrap_probe",
+                             return_value={"ok": True, "error": ""}) as probe,
             ):
                 self.assertEqual(server.task_mode_settings("invented-task")["sandbox"], "workspace-write")
                 self.assertEqual(server.sandbox_readiness()["mode"], "workspace-write")
@@ -33,11 +34,11 @@ class SandboxOptionTests(unittest.TestCase):
         root = Path(temp.name)
         home = root / "codex-home"
         with (
-            patch.object(server, "CODEX_HOME", home),
-            patch.object(server, "CODEX_CONFIG_PATH", home / "config.toml"),
-            patch.object(server, "DATA_ROOT", root),
-            patch.object(server, "OLD_AUTH_QR_DIR", root / "qr"),
-            patch.object(server, "task_root", return_value=root / "tasks"),
+            patch.object(server.paths, "codex_home", home),
+            patch.object(server.paths, "codex_config_path", home / "config.toml"),
+            patch.object(server.paths, "data_root", root),
+            patch.object(server.paths, "old_auth_qr_dir", root / "qr"),
+            patch.object(server.start_files_engine, "task_root", return_value=root / "tasks"),
             patch.object(server, "api_token", return_value="x" * 40),
         ):
             server.ensure_runtime_files()

@@ -5,11 +5,14 @@ status, question and choices from the ask_owner and report_failure tool calls.
 The app-server messages here are written by hand from the Codex 0.166.0 protocol types (thread/start and
 thread/resume take developerInstructions; turn/start takes input; an mcpToolCall item carries server, tool, status
 and arguments). They are not recordings of a real app server.
+
+The tests that run a whole exchange through run_task, and the turns that send a Home Assistant notification, are
+in test_app_thread_store_more.py, which builds the stand-in app server it uses itself; the helpers that file
+takes from here (ASK and FAIL) stay, so that no test runs twice.
 """
 import json
 import os
 from pathlib import Path
-import queue
 import socket
 import tempfile
 import threading
@@ -17,10 +20,10 @@ import unittest
 from unittest.mock import patch
 
 from test_server import server
+import start_files  # noqa: E402
 import tool_threads
 from ha_data import DataError
 import test_approvals as approvals
-import test_approvals_approval_api as approval_api
 import test_attachments as attachments
 import test_ha_data as data
 import ha_data_mcp
@@ -35,11 +38,11 @@ class ProtocolTests(unittest.TestCase):
         """A running task and a fake app-server transport that keeps what the worker writes."""
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        patcher = patch.dict(server.tasks, clear=True)
+        patcher = patch.dict(server.state.tasks, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
         for name, value in (("running_processes", {}),):
-            patcher = patch.object(server, name, value)
+            patcher = patch.object(server.state, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         patcher = patch.object(server, "write_task_log")
@@ -47,14 +50,14 @@ class ProtocolTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.writer = approvals.Transport()
         self.proc = type("Process", (), {"stdin": self.writer, "poll": lambda _: None})()
-        server.tasks["task"] = {"task_id": "task", "status": "running", "current_turn_id": "worker-turn",
+        server.state.tasks["task"] = {"task_id": "task", "status": "running", "current_turn_id": "worker-turn",
                                 "turns": [{"turn_id": "worker-turn", "status": "running"}]}
-        server.running_processes["task"] = self.proc
+        server.state.running_processes["task"] = self.proc
 
     def requests(self, session_id):
         """Run initialize and the thread request, and return the thread and turn requests the worker sent."""
         session = server.create_approval_session("task", self.proc, OWNER_TEXT, Path(self.temp.name) / "final",
-                                                 session_id, {}, server.DEFAULT_OPTIONS)
+                                                 session_id, {}, server.state.default_options)
         session.start()
         initialize = self.writer.messages()[-1]
         session.receive({"id": initialize["id"], "result": {}})
@@ -78,8 +81,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(thread["method"], "thread/resume")
         self.assertEqual(thread["params"]["threadId"], "thread")
         self.assertEqual(thread["params"]["developerInstructions"], server.PAGE_INSTRUCTIONS)
-        # A chat from before 0.6 resumes in Codex's working folder and is told what its old /config/ paths mean
-        # (CX-HA-PATH).
+        # A chat from before 0.6 resumes in Codex's working folder and is told what its old /config/ paths mean.
         self.assertEqual(thread["params"]["cwd"], server.codex_workdir())
         self.assertIn(server.old_config_note(), thread["params"]["developerInstructions"])
         self.assertEqual(turn["params"]["input"], [{"type": "text", "text": OWNER_TEXT}])
@@ -89,7 +91,7 @@ class FixedTextTests(unittest.TestCase):
     """The fixed rules hold nothing that changes from one message to the next."""
 
     def test_the_rules_map_an_old_config_path_and_keep_home_assistants_own_yaml(self):
-        """Since 0.6 the folder is /homeassistant; /config/ in Home Assistant's own YAML stays (CX-HA-PATH)."""
+        """Since 0.6 the folder is /homeassistant; /config/ in Home Assistant's own YAML stays."""
         text = server.PAGE_INSTRUCTIONS
         self.assertIn("Home Assistant configuration: /homeassistant\n", text)
         self.assertIn("Home Assistant's configuration folder is /homeassistant. /config does not exist here; a path "
@@ -174,8 +176,8 @@ class ExchangeRecordTests(unittest.TestCase):
         task_id = self.create(OWNER_TEXT)
         info, message = self.run_and_record_plain(task_id)
         self.assertEqual(message, "Draw a sheep")
-        self.assertEqual(server.tasks[task_id]["told_rules"], server.rules_stamp(server.build_page_instructions()))
-        self.assertTrue(server.tasks[task_id]["page_instructions"])  # still written, for 0.5 after a rollback
+        self.assertEqual(server.state.tasks[task_id]["told_rules"], server.rules_stamp(server.build_page_instructions()))
+        self.assertTrue(server.state.tasks[task_id]["page_instructions"])  # still written, for 0.5 after a rollback
         self.assertNotIn("rules", info)
         self.assertEqual(info["task_id"], task_id)
         info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="And now the porch")
@@ -189,7 +191,7 @@ class ExchangeRecordTests(unittest.TestCase):
         """
         task_id = self.create(OWNER_TEXT)
         server.update_task(task_id, session_id=attachments.SESSION_ID)
-        self.assertNotIn("told_rules", server.tasks[task_id])
+        self.assertNotIn("told_rules", server.state.tasks[task_id])
         info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="Check the porch light")
         # Its permissions are told once too: what the app set for the thread is not known here.
         changed = server.PERMISSIONS_CHANGED.format(note=info["permissions"])
@@ -264,8 +266,8 @@ class ExchangeRecordTests(unittest.TestCase):
         with patch.object(server.full_access, "is_on", return_value=True):
             with patch.object(server.subprocess, "Popen", side_effect=OSError("no such file")):
                 server.run_task(task_id, "Draw a sheep", attachments.SESSION_ID, "Fix the porch")
-            server.active_task_runners.discard(task_id)
-            self.assertEqual(server.tasks[task_id]["status"], "failed")
+            server.state.active_task_runners.discard(task_id)
+            self.assertEqual(server.state.tasks[task_id]["status"], "failed")
             info, message = self.run_and_record_plain(task_id, session_id=attachments.SESSION_ID, reply="Fix it now")
         self.assertEqual(message, server.PERMISSIONS_CHANGED.format(note=info["permissions"]) + "\n\nFix it now")
         self.assertIn("sandbox danger-full-access", info["permissions"])
@@ -296,7 +298,7 @@ class ExchangeRecordTests(unittest.TestCase):
         task_id = self.create(OWNER_TEXT)
         workdir = Path(self.enterContext(tempfile.TemporaryDirectory())) / "codex"
         workdir.mkdir()
-        with patch.object(server, "CODEX_WORKDIR", workdir):
+        with patch.object(server.paths, "codex_workdir", workdir):
             session = server.create_approval_session(
                 task_id, attachments.StubAppServer(attachments.SESSION_ID), "Prompt", Path("final"), None, {},
                 {"codex_sandbox": "workspace-write"})
@@ -463,7 +465,7 @@ class StatusToolBridgeTests(unittest.TestCase):
 
 
 class StatusCallTests(unittest.TestCase):
-    """Which tool calls the worker uses, and in which order (F3.3, F3.4)."""
+    """Which tool calls the worker uses, and in which order."""
 
     def test_only_a_finished_good_call_to_the_worker_tools_counts(self):
         """A call in progress or failed, to another server, or over the limits is not used."""
@@ -493,8 +495,8 @@ class StatusCallTests(unittest.TestCase):
         ask = server.status_call(ASK)
         other_ask = {**ask, "question": "Which one?", "choices": []}
         failure = server.status_call(FAIL)
-        worker_failure = {"status": "failed", "summary": "Codex exited before writing the final response file.",
-                          "details": "returncode=1"}
+        worker_failure = {"status": "failed", "summary": "Codex stopped before it answered.",
+                          "details": "The last lines of the log."}
 
         self.assertEqual(server.apply_status_calls(worker_failure, [failure, ask]), (worker_failure, ""))
         final, reason = server.apply_status_calls(answer, [ask, failure, other_ask])
@@ -523,16 +525,35 @@ class StatusCallTests(unittest.TestCase):
             final_file.write_text("```json\n" + json.dumps(old) + "\n```")
             self.assertEqual(server.parse_final(final_file, 0), old)
 
-    def test_a_non_zero_exit_code_fails_the_answer_and_names_the_code(self):
-        """A timeout or a broken exchange passes a non-zero code; the answer is then failed, also without a file."""
+    def test_a_non_zero_exit_code_fails_a_written_answer(self):
+        """A timeout or a broken exchange passes a non-zero code; the answer is then failed and keeps its text."""
         with tempfile.TemporaryDirectory() as folder:
             final_file = Path(folder) / "final.json"
-            missing = server.parse_final(final_file, -1)
-            self.assertEqual(missing["status"], "failed")
-            self.assertIn("returncode=-1", missing["summary"])
             final_file.write_text("Partly done.")
             self.assertEqual(server.parse_final(final_file, 1),
-                             {"status": "failed", "summary": "Partly done.", "details": "returncode=1"})
+                             {"status": "failed", "summary": "Partly done.", "details": ""})
+
+    def test_a_missing_answer_file_is_told_in_plain_words(self):
+        """The summary is one short plain sentence; details holds the end of the log, or nothing without a log."""
+        long_log = "first line\n" + "x" * 3000 + "\nlast line\n"
+        cases = [
+            # exit code, log text (None: no log file), status, details
+            (-1, None, "failed", ""),
+            (1, " \n", "failed", ""),
+            (1, "stderr: connection lost\n", "failed", "stderr: connection lost"),
+            (1, long_log, "failed", long_log[-2000:].strip()),
+            (0, None, "completed", ""),
+            (0, "stderr: connection lost\n", "completed", "stderr: connection lost"),
+        ]
+        for returncode, log, status, details in cases:
+            with self.subTest(returncode=returncode, log=log and log[:30]), tempfile.TemporaryDirectory() as folder:
+                if log is not None:
+                    (Path(folder) / "codex.log").write_text(log, encoding="utf-8")
+                missing = server.parse_final(Path(folder) / "final.json", returncode)
+                self.assertEqual((missing["status"], missing["details"]), (status, details))
+                self.assertIn("Codex", missing["summary"])
+                self.assertLessEqual(len(missing["summary"].split()), 12)
+                self.assertNotRegex(missing["summary"], r"(?i)returncode|response file|\d")
 
     def test_an_example_of_the_old_answer_inside_a_plain_answer_stays_plain(self):
         """Only a whole answer is read as an old JSON answer, so an example of one does not set the status."""
@@ -543,202 +564,90 @@ class StatusCallTests(unittest.TestCase):
             self.assertEqual(server.parse_final(final_file, 0), {"status": "completed", "summary": plain, "details": ""})
 
 
-class StatusRunTests(unittest.TestCase):
-    """A whole exchange through run_task with a stand-in app server (messages written by hand, see the top)."""
+class WorkFolderStartTests(unittest.TestCase):
+    """The start's folder reads: the chosen working folder and the memory move each ask the plain-folder
+    predicate of start_files at the moment of the call, so the predicate they reach is the one a test replaces there."""
 
-    # The same isolated worker as the approval run tests: temporary storage, no Home Assistant, no notifications.
-    setUp = approval_api.ApprovalRunTests.setUp
+    def test_the_chosen_folder_wins_only_while_it_is_a_plain_folder(self):
+        """working_folder() answers the chosen folder while it is a real folder, and the default CODEX_WORKDIR otherwise."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            default = root / "media" / "codex"
+            default.mkdir(parents=True)
+            chosen = root / "media" / "chosen"
+            chosen.mkdir()
+            missing = root / "media" / "gone"
+            with (patch.object(server.paths, "codex_workdir", default),
+                  patch.dict(server.state.working_folder_choice, {"folder": None})):
+                self.assertEqual(server.working_folder(), default)
+                with patch.dict(server.state.working_folder_choice, {"folder": chosen}):
+                    self.assertEqual(server.working_folder(), chosen)
+                with patch.dict(server.state.working_folder_choice, {"folder": missing}):
+                    self.assertEqual(server.working_folder(), default)
 
-    def process(self, items, final_text):
-        """A stand-in app server that answers the handshake, then sends the items and the final answer of the turn."""
-        output = queue.Queue()
-        thread_id = "019fc242-910a-7c92-a17d-54c014e19fc4"
-        self.sent = []
+    def test_the_memory_move_uses_the_work_folder_only_while_it_is_plain(self):
+        """Old notes move and the owner is told while CODEX_WORKDIR is a plain folder; a folder that is a link is left alone."""
+        for name, link in (("plain", False), ("link", True)):
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                config = root / "config"
+                config.mkdir()
+                real = root / "elsewhere"
+                (real / "memory").mkdir(parents=True)
+                (real / "memory" / "MEMORY.md").write_text("notes", encoding="utf-8")
+                workdir = root / "media" / "codex"
+                workdir.parent.mkdir(parents=True)
+                if link:
+                    workdir.symlink_to(real, target_is_directory=True)
+                else:
+                    (workdir / "memory").mkdir(parents=True)
+                    (workdir / "memory" / "MEMORY.md").write_text("notes", encoding="utf-8")
+                with (patch.object(server.paths, "config_root", config),
+                      patch.object(server.paths, "codex_workdir", workdir),
+                      patch.object(server, "create_persistent_notification") as notify):
+                    server.ensure_codex_memory()
+                if link:
+                    notify.assert_not_called()
+                    self.assertTrue((real / "memory" / "MEMORY.md").is_file())
+                    self.assertFalse((real / "memory.moved-0.6").exists())
+                else:
+                    notify.assert_called_once()
+                    self.assertTrue((workdir / "memory").is_symlink())
+                    self.assertEqual((workdir / "memory.moved-0.6" / "MEMORY.md").read_text(encoding="utf-8"), "notes")
+                    self.assertTrue((config / ".codex" / "memory" / "MEMORY.md").is_file())
 
-        def emit(message):
-            """Queue one protocol line for the worker's reader thread."""
-            output.put(json.dumps(message) + "\n")
+    def test_the_folder_reads_ask_the_module_predicate_at_the_moment_of_the_call(self):
+        """working_folder and the memory move call start_files.is_plain_folder as it stands when they run:
+        a replaced predicate is the one that answers, whatever the real folders would say."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            default = root / "media" / "codex"
+            default.mkdir(parents=True)
+            missing = root / "media" / "gone"
 
-        class Output:
-            """The app server's stdout."""
+            def always_plain(folder):
+                """Call every folder plain, so only the replaced predicate answers as it does."""
+                return True
 
-            def readline(self):
-                """Wait for the next line, or EOF."""
-                return output.get(timeout=5)
+            with (patch.object(server.paths, "codex_workdir", default),
+                  patch.dict(server.state.working_folder_choice, {"folder": missing}),
+                  patch.object(start_files, "is_plain_folder", always_plain)):
+                self.assertEqual(server.working_folder(), missing)
 
-        sent = self.sent
-
-        class Input(approvals.Transport):
-            """The app server's stdin: answers each request of the worker in turn."""
-
-            def write(self, value):
-                """Reply to initialize, thread/start and turn/start; after turn/start, play the turn."""
-                result = super().write(value)
-                message = json.loads(value)
-                sent.append(message)
-                method = message.get("method")
-                if method == "initialize":
-                    emit({"id": message["id"], "result": {}})
-                elif method in {"thread/start", "thread/resume"}:
-                    emit({"id": message["id"], "result": {"thread": {"id": thread_id},
-                          "approvalPolicy": "on-request", "approvalsReviewer": "user"}})
-                elif method == "turn/start":
-                    emit({"id": message["id"], "result": {"turn": {"id": "native-turn"}}})
-                    for item in items:
-                        emit({"method": "item/completed", "params": {"threadId": thread_id, "turnId": "native-turn",
-                              "item": item}})
-                    emit({"method": "item/completed", "params": {"threadId": thread_id, "turnId": "native-turn",
-                          "item": {"id": "final", "type": "agentMessage", "phase": "final_answer", "text": final_text}}})
-                    emit({"method": "turn/completed", "params": {"threadId": thread_id,
-                          "turn": {"id": "native-turn", "status": "completed"}}})
-                return result
-
-            def close(self):
-                """End the reader at EOF."""
-                output.put("")
-
-        class Process:
-            """The app server process: it exits when the worker closes its stdin."""
-
-            stdin, stdout, stderr = Input(), Output(), approvals.io.StringIO()
-            returncode = None
-
-            def poll(self):
-                """Running until the worker waits for it."""
-                return self.returncode
-
-            def wait(self, timeout=None):
-                """A clean exit."""
-                self.returncode = 0
-                return 0
-
-        return Process()
-
-    def run_exchange(self, items, final_text, *, message="Tidy up my automations"):
-        """Run one page exchange and return the stored task."""
-        proc = self.process(items, final_text)
-        self.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
-        server.run_task("task", message)
-        return server.tasks["task"]
-
-    def mcp_item(self, call):
-        """The same call as the app server sends it (camel-case type)."""
-        return {**call, "type": "mcpToolCall"}
-
-    def test_completed_the_answer_is_stored_as_plain_text_and_the_turn_had_no_schema(self):
-        """No tool call: the plain answer is the summary, and turn/start carried no output schema."""
-        task = self.run_exchange([], "I renamed the automation to Porch light at sunset.")
-        self.assertEqual(task["status"], "completed")
-        self.assertEqual(task["summary"], "I renamed the automation to Porch light at sunset.")
-        self.assertEqual((task["question"], task["choices"], task["details"], task["error"]), ("", [], "", ""))
-        turn_start = next(message for message in self.sent if message.get("method") == "turn/start")
-        self.assertNotIn("outputSchema", turn_start["params"])
-
-    def test_a_plain_message_with_no_tool_call_still_has_its_details_ready_and_its_own_words_as_input(self):
-        """A plain question answered with no tool call: the worker set this message's details once, before the turn,
-        so a call would get them, and the turn input is the user's words only."""
-        recorded = []
-        keep = server.ha_data.set_exchange_info
-        self.stack.enter_context(patch.object(server.ha_data, "set_exchange_info",
-                                              side_effect=lambda *a: (recorded.append(a), keep(*a))))
-        task = self.run_exchange([], "4", message="How many lights are on in the kitchen?")
-        self.assertEqual((task["status"], task["summary"], task["error"]), ("completed", "4", ""))
-        self.assertEqual([item[0] for item in recorded], ["task"])
-        self.assertIn("backups", recorded[0][1])
-        turn_start = next(message for message in self.sent if message.get("method") == "turn/start")
-        self.assertEqual(turn_start["params"]["input"][0],
-                         {"type": "text", "text": "How many lights are on in the kitchen?"})
-
-    def test_needs_input_comes_from_ask_owner_with_its_choices(self):
-        """ask_owner sets the question and the choices; the answer text stays the summary."""
-        text = "Two automations turn on the porch light. Remove the duplicate automation? Go ahead, or Keep both."
-        task = self.run_exchange([self.mcp_item(ASK)], text)
-        self.assertEqual(task["status"], "waiting_for_input")
-        self.assertEqual(task["summary"], text)
-        self.assertEqual(task["question"], "Remove the duplicate automation?")
-        self.assertEqual(task["choices"], ["Go ahead", "Keep both"])
-
-    def test_failed_comes_from_report_failure_with_its_reason_as_the_error(self):
-        """report_failure fails the task, and its reason is the task's error."""
-        text = "I could not do this: the entity light.porch does not exist."
-        task = self.run_exchange([self.mcp_item(FAIL)], text)
-        self.assertEqual(task["status"], "failed")
-        self.assertEqual(task["summary"], text)
-        self.assertEqual(task["error"], "The entity light.porch does not exist.")
-
-    def test_an_old_json_answer_still_gives_its_status_and_choices(self):
-        """A thread from 0.3.2 or earlier can still answer with the JSON object."""
-        old = {"status": "needs_input", "summary": "Two automations match.", "question": "Remove one?",
-               "details": "", "choices": ["Yes", "No"]}
-        task = self.run_exchange([], json.dumps(old))
-        self.assertEqual((task["status"], task["summary"], task["question"], task["choices"]),
-                         ("waiting_for_input", "Two automations match.", "Remove one?", ["Yes", "No"]))
-
-    def test_a_failed_turn_wins_over_a_question_in_an_old_json_answer(self):
-        """A turn that ends as failed fails the task, also when an old JSON answer asks a question."""
-        old_question = {"status": "needs_input", "summary": "Edited.", "question": "Remove one?",
-                        "details": "", "choices": ["Yes"]}
-        proc = attachments.StubAppServer("019fc242-910a-7c92-a17d-54c014e19fc4", old_question,
-                                         turn_error="Model connection lost")
-        self.stack.enter_context(patch.object(server.subprocess, "Popen", return_value=proc))
-        server.run_task("task", "Tidy up my automations")
-        task = server.tasks["task"]
-        self.assertEqual(task["status"], "failed")
-        self.assertEqual(task["question"], "")
-        self.assertIn("Model connection lost", task["details"])
-
-
-class OwnerNoticeTests(unittest.TestCase):
-    """A turn sends a Home Assistant notification only when it needs the owner.
-
-    A plain answer to the owner's own question sends nothing: the owner reads it in the chat. A failure sends
-    nothing either; it shows in the chat. A question and a permission request still send one.
-    """
-
-    # The same stand-in exchange as StatusRunTests, without running its tests a second time.
-    setUp = StatusRunTests.setUp
-    process = StatusRunTests.process
-    run_exchange = StatusRunTests.run_exchange
-    mcp_item = StatusRunTests.mcp_item
-
-    def titles(self):
-        """The titles of the notifications sent so far (server.notify is a stand-in from the setUp)."""
-        return [call.args[0] for call in server.notify.call_args_list]
-
-    def test_a_plain_answer_sends_no_notification(self):
-        """No tool call: the turn is completed and nobody is notified."""
-        task = self.run_exchange([], "The porch light turns on 10 minutes after sunset.")
-        self.assertEqual(task["status"], "completed")
-        self.assertEqual(self.titles(), [])
-
-    def test_a_question_sends_one_notification(self):
-        """ask_owner: one notification with the question."""
-        task = self.run_exchange([self.mcp_item(ASK)], "Remove the duplicate automation? Go ahead, or Keep both.")
-        self.assertEqual(task["status"], "waiting_for_input")
-        self.assertEqual(self.titles(), ["Codex needs input"])
-        self.assertIn("Remove the duplicate automation?", server.notify.call_args.args[1])
-
-    def test_a_failure_sends_no_notification(self):
-        """report_failure: the failure shows in the chat, and nobody is notified."""
-        task = self.run_exchange([self.mcp_item(FAIL)], "I could not do this: the entity light.porch does not exist.")
-        self.assertEqual(task["status"], "failed")
-        self.assertEqual(self.titles(), [])
-
-    def test_a_permission_request_sends_one_notification(self):
-        """An approval prompt is notified on its own path, which a completed turn does not change."""
-        withdrawn = threading.Event()
-        server.notify_permission("task", {"kind": "command", "reason": "List the configuration folder"}, withdrawn)
-        self.assertEqual(self.titles(), ["Codex needs permission"])
-
-    def test_a_canceled_task_sends_no_notification(self):
-        """The owner cancels a chat task on purpose: the result event goes out, a notification does not."""
-        events = []
-        server.fire_ha_event.side_effect = lambda name, data: events.append((name, data)) or (True, "")
-        accepted, _process, error = server.request_task_cancellation("task")
-        self.assertTrue(accepted, error)
-        self.assertTrue(server.publish_cancelled_task_outcome("task"))
-        self.assertEqual([(name, data["status"]) for name, data in events], [("codex_cli_task_result", "cancelled")])
-        self.assertEqual(self.titles(), [])
+            config = root / "config"
+            config.mkdir()
+            real = root / "elsewhere"
+            (real / "memory").mkdir(parents=True)
+            (real / "memory" / "MEMORY.md").write_text("notes", encoding="utf-8")
+            workdir = root / "media" / "linked"
+            workdir.symlink_to(real, target_is_directory=True)
+            with (patch.object(server.paths, "config_root", config),
+                  patch.object(server.paths, "codex_workdir", workdir),
+                  patch.object(server, "create_persistent_notification") as notify,
+                  patch.object(start_files, "is_plain_folder", always_plain)):
+                server.ensure_codex_memory()
+            notify.assert_called_once()
+            self.assertEqual((workdir / "memory.moved-0.6" / "MEMORY.md").read_text(encoding="utf-8"), "notes")
 
 
 if __name__ == "__main__":

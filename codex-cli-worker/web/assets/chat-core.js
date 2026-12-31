@@ -13,41 +13,321 @@ const labels = {
   waiting_for_input: "Needs your reply",
   completed: "Completed",
   failed: "Failed",
+  stopping: "Stopping",
   cancelled: "Stopped",
 };
+// The chats whose stop is recorded while the worker still holds them: their last turn can still write.
+const stoppingIds = new Set();
+/** Let the status of a stopped chat or turn read "stopping" for as long as the worker holds the chat. */
+function markStopping(record, id) {
+  if (record.status !== "cancelled") return;
+  // Read at each drawing, so a record that was fetched earlier follows the newest list.
+  Object.defineProperty(record, "status", {
+    configurable: true,
+    enumerable: true,
+    get: () => (stoppingIds.has(id) ? "stopping" : "cancelled"),
+  });
+}
+/** Take over from an answer of the worker which chats are stopping, and mark the chats that it holds. */
+function noteStopping(data) {
+  const listed = Array.isArray(data.tasks);
+  const chats = listed ? data.tasks : data.task ? [data.task] : [];
+  if (listed) {
+    const one = data.active_task_id ? [data.active_task_id] : [];
+    const active = Array.isArray(data.active_task_ids) ? data.active_task_ids : one;
+    const others = new Set(chats.filter((chat) => chat.status !== "cancelled").map((chat) => chat.task_id));
+    stoppingIds.clear();
+    // One that this page of the list does not show can be the open chat; its own record says whether it was stopped.
+    for (const id of active) if (!others.has(id)) stoppingIds.add(id);
+  }
+  for (const chat of chats) {
+    markStopping(chat, chat.task_id);
+    const turn = chat.current_turn_id && (chat.turns || []).find((entry) => entry.turn_id === chat.current_turn_id);
+    if (turn) markStopping(turn, chat.task_id);
+  }
+}
 // Mirrors the worker's limits for images attached to a message.
 const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const UPLOADS_PER_MESSAGE = 6;
 const UPLOAD_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const UPLOAD_MAX_EDGE = 2048;
+// DraftMap is adapted from https://github.com/fatherdoctor/parlor-room, branch release/v0.5,
+// https://github.com/fatherdoctor/parlor-room/commit/10877eda36c0
+// parlor_room/web/lib/device-prefs.js lines 73-119 (readDraft, saveDraft, clearDrafts) and
+// parlor_room/web/composer/box.js lines 40-41 and 59-66 (restore once per window).
+// MIT License, Copyright (c) 2026 the Parlor Room contributors. The full notice is in web/NOTICE.
 const DRAFT_PREFIX = "codex-draft:";
+const CHANGED_CHAT_NOTICE = "The chat changed while you were typing, so press Send again to send this draft.";
 /**
- * The typed text of each chat by its id, null for a new chat. A copy in the tab's sessionStorage outlives a
- * reload; when that storage is full or blocked, the text is kept on this page only, as the files always are.
+ * The typed text of each chat by its id, null for a new chat. Every edit is written to two places: the tab's
+ * sessionStorage, this window's own copy that outlives a reload, and the localStorage copy that outlives the app.
+ * The window's copy is read first; the shared copy is read once per chat in a new window. Each edit carries the
+ * chat's revision and a write identifier, so a send can tell whether the chat changed and a clear can leave a
+ * later write from another window alone. When storage is full or blocked, the text is kept on this page only, as
+ * the files always are.
  */
 class DraftMap extends Map {
-  get(id) {
-    if (this.has(id)) return super.get(id);
+  constructor() {
+    super();
+    this.warned = new Set();
+    this.carried = new Set();
+    // The chat revision captured when drafting started, by chat id; kept through the edits that follow.
+    this.revisions = new Map();
+    this.writeSeq = 0;
+  }
+  /** Where a chat's draft is stored. A null id identifies the new-chat box. */
+  slot(id) {
+    return DRAFT_PREFIX + (id || "");
+  }
+  /** Read one stored draft: a JSON record, the plain text of an earlier version, or null when there is none. */
+  static parse(raw) {
+    if (raw === null || raw === undefined) return null;
     try {
-      return sessionStorage.getItem(DRAFT_PREFIX + (id || "")) || "";
+      const parsed = JSON.parse(raw);
+      // A record this code wrote carries a text and a write identifier; plain text, even text that parses as
+      // JSON, is read as the text it is.
+      if (parsed && typeof parsed === "object" && typeof parsed.text === "string" && "write" in parsed)
+        return parsed;
     } catch (_) {
-      return "";
+      /* Not JSON: an earlier version stored the plain text. */
+    }
+    return { text: String(raw), revision: "", write: null };
+  }
+  readWindow(id) {
+    try {
+      return DraftMap.parse(sessionStorage.getItem(this.slot(id)));
+    } catch (_) {
+      return null;
     }
   }
-  set(id, text) {
-    if (super.get(id) === text) return this;
-    super.set(id, text);
+  readShared(id) {
     try {
-      if (text) sessionStorage.setItem(DRAFT_PREFIX + (id || ""), text);
-      else sessionStorage.removeItem(DRAFT_PREFIX + (id || ""));
+      return DraftMap.parse(localStorage.getItem(this.slot(id)));
+    } catch (_) {
+      return null;
+    }
+  }
+  /** A new write identifier, stored with the chat's draft so a clear can tell this write from a later one. */
+  nextWrite() {
+    this.writeSeq += 1;
+    return `${Date.now().toString(36)}-${this.writeSeq.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+  /** Take a stored record into this page, with its revision and its carry mark. */
+  adopt(id, record) {
+    super.set(id, record);
+    if (record.revision) this.revisions.set(id, record.revision);
+    if (record.carried) this.carried.add(id);
+    if (record.warned) this.warned.add(id);
+  }
+  /**
+   * Read a chat's draft (readDraft): this window's own copy first. Only when this window has none, and has not
+   * restored this chat before, the shared copy comes back; it is then kept as this window's copy too.
+   */
+  readDraft(id) {
+    if (this.has(id)) return super.get(id).text;
+    const own = this.readWindow(id);
+    if (own) {
+      this.adopt(id, own);
+      return own.text;
+    }
+    const shared = this.readShared(id);
+    // Keep the result of the first restore, including an empty result, through reloads.
+    const record = shared?.text ? shared : { text: "", revision: "", write: null };
+    this.adopt(id, record);
+    this.writeWindow(id, record);
+    return record.text;
+  }
+  writeWindow(id, record) {
+    try {
+      sessionStorage.setItem(this.slot(id), JSON.stringify(record));
     } catch (_) {
       /* Storage may be full or disabled. */
     }
+  }
+  /**
+   * Write a chat's draft (saveDraft) to this window's copy and, for a text that is not empty, to the shared copy.
+   * Each edit carries the chat revision captured when drafting started and a write identifier. An emptied box keeps
+   * an empty marker in this window's copy and clears the shared copy only while this window still owns it. The same
+   * text again, as from a controls update or a chat switch, is no new write.
+   */
+  saveDraft(id, text) {
+    if (!this.has(id)) {
+      // Not read on this page yet: take over the revision and the write identifier that went with this window's copy.
+      const kept = this.readWindow(id);
+      if (kept) this.adopt(id, kept);
+    }
+    if (!text) {
+      // Drafting ended: the next text starts with its own revision and no warning.
+      this.revisions.delete(id);
+      this.warned.delete(id);
+      this.carried.delete(id);
+    }
+    if (text && !this.revisions.has(id)) {
+      const chat = draftChatRecord(id);
+      // A list summary row carries no turns, so its revision could never match the open chat's; capture nothing
+      // until the chat is open and state.task gives the full record.
+      if (chat && Array.isArray(chat.turns)) this.revisions.set(id, chatRevision(chat));
+    }
+    const own = super.get(id);
+    if (own && own.text === text) {
+      // A text typed before its chat was loaded gets its revision now.
+      if (text && own.revision !== (this.revisions.get(id) || "")) this.restamp(id);
+      return this;
+    }
+    const write = text ? this.nextWrite() : null;
+    const record = { text, revision: this.revisions.get(id) || "", write, carried: this.carried.has(id) };
+    super.set(id, record);
+    this.writeWindow(id, { ...record, warned: this.warned.has(id) });
+    if (text) {
+      try {
+        localStorage.setItem(this.slot(id), JSON.stringify(record));
+      } catch (_) {
+        /* Storage may be full or disabled. */
+      }
+    } else {
+      this.clearShared(id, own?.write ?? null);
+    }
     return this;
   }
+  /**
+   * Store the revision and the carry mark of an unchanged text. It keeps its write identifier, and the shared copy
+   * follows only while this window still owns it.
+   */
+  restamp(id) {
+    const own = super.get(id);
+    if (!own) return;
+    const record = { text: own.text, write: own.write, revision: this.revisions.get(id) || "", carried: this.carried.has(id) };
+    super.set(id, record);
+    this.writeWindow(id, { ...record, warned: this.warned.has(id) });
+    if (!own.write || this.readShared(id)?.write !== own.write) return;
+    try {
+      localStorage.setItem(this.slot(id), JSON.stringify(record));
+    } catch (_) {
+      /* Storage may be full or disabled. */
+    }
+  }
+  warn(id) {
+    this.warned.add(id);
+    this.writeWindow(id, { ...super.get(id), warned: true });
+  }
+  /** The person pressed Send again after the warning: the text now belongs to the chat as it is shown. */
+  confirm(id) {
+    this.warned.delete(id);
+    this.carried.delete(id);
+    const chat = draftChatRecord(id);
+    if (chat) this.revisions.set(id, chatRevision(chat));
+    this.restamp(id);
+  }
+  /**
+   * Another window removed the shared draft of a chat after its own send or an emptied box. If this window holds a
+   * different unsent text for that chat, put it in the free place, so it also stays when this window closes. A
+   * deletion and a sign-out empty the shared draft before they remove it, so they bring nothing back.
+   */
+  keepOwn(event) {
+    if (!event.key?.startsWith(DRAFT_PREFIX) || event.newValue !== null) return;
+    const id = event.key.slice(DRAFT_PREFIX.length) || null;
+    const own = this.has(id) ? super.get(id) : this.readWindow(id);
+    const removed = DraftMap.parse(event.oldValue);
+    if (!own?.text || !removed?.text || own.write === removed.write) return;
+    try {
+      if (event.storageArea === localStorage && localStorage.getItem(event.key) === null)
+        localStorage.setItem(event.key, JSON.stringify({ ...own, warned: false }));
+    } catch (_) {
+      /* Storage may be full or disabled. */
+    }
+  }
+  /**
+   * Remove a chat's shared draft. With `owned`, only while the shared copy still carries that write identifier;
+   * without it, always, and no other window puts its text back (keepOwn).
+   */
+  clearShared(id, owned) {
+    let shared = null;
+    try {
+      const raw = localStorage.getItem(this.slot(id));
+      if (raw !== null) shared = DraftMap.parse(raw);
+    } catch (_) {
+      return;
+    }
+    if (!shared) return;
+    if (owned !== undefined && shared.write !== owned) return; // A later write from another window survives.
+    DraftMap.removeShared(this.slot(id), owned === undefined);
+  }
+  /** Remove one shared draft. With `final` it is emptied first, which tells the other windows to put nothing back. */
+  static removeShared(key, final) {
+    try {
+      if (final) localStorage.setItem(key, "");
+    } catch (_) {
+      /* Storage may be full. */
+    }
+    try {
+      localStorage.removeItem(key);
+    } catch (_) {
+      /* Storage may be disabled. */
+    }
+  }
+  /** Clear one chat's draft everywhere, with its revision and warnings, as a deletion in this window does. */
   delete(id) {
-    this.set(id, "");
-    return super.delete(id);
+    this.clearShared(id);
+    return this.discardDraft(id);
+  }
+  /**
+   * Clear one chat's draft after an accepted send, or when its text moved to the new chat: this window's copy goes,
+   * and the shared copy only while this window still owns it, so a later write from another window survives.
+   */
+  discardDraft(id) {
+    this.saveDraft(id, "");
+  }
+  /** Clear every shared draft, as a sign-out does. */
+  clearDrafts() {
+    const keys = [];
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith(DRAFT_PREFIX)) keys.push(key);
+      }
+    } catch (_) {
+      return;
+    }
+    for (const key of keys) DraftMap.removeShared(key, true);
+  }
+  /** Clear this window's own drafts, as a sign-out does. */
+  clearWindow() {
+    let keys = [];
+    try {
+      for (let i = 0; i < sessionStorage.length; i += 1) {
+        const key = sessionStorage.key(i);
+        if (key && key.startsWith(DRAFT_PREFIX)) keys.push(key);
+      }
+    } catch (_) {
+      keys = [];
+    }
+    for (const key of keys) {
+      try {
+        sessionStorage.removeItem(key);
+      } catch (_) {
+        /* Storage may be disabled. */
+      }
+    }
+    this.clear();
+    this.warned.clear();
+    this.carried.clear();
+    this.revisions.clear();
+  }
+  /**
+   * Whether the saved draft of a chat is older than the chat's title and turn state: those the page shows, or those of
+   * a record just read from the worker.
+   */
+  isStale(id, chat = draftChatRecord(id)) {
+    if (id === null || id === undefined) return this.carried.has(null);
+    const saved = this.revisions.get(id);
+    if (!saved) return false;
+    return Boolean(chat) && chatRevision(chat) !== saved;
+  }
+  get(id) {
+    return this.readDraft(id);
+  }
+  set(id, text) {
+    return this.saveDraft(id, text);
   }
 }
 const state = {
@@ -77,6 +357,26 @@ const state = {
   // The saved steps of earlier answers, by "<chat id>/<turn id>", loaded the first time their line opens.
   earlierSteps: new Map(),
 };
+/** The record of a chat the draft revision compares with: the open chat itself, or its row in the loaded list. */
+function draftChatRecord(id) {
+  if (id === null || id === undefined) return null;
+  if (id === state.id) return state.task || null;
+  return state.chats.find((chat) => chat.task_id === id) || null;
+}
+/**
+ * A short string of a chat's title and turn state, so a rename, another device's send (a new turn), or an ended
+ * turn (the last turn's status) changes it. The chat-level status field is left out: it moves while a person works
+ * and must not, by itself, make a send warn. The last turn's own status is included, so a turn ending changes it.
+ */
+function chatRevision(chat) {
+  if (!chat) return "";
+  const turns = chat.turns || [];
+  const last = turns.at(-1);
+  // A turn that goes from queued to running has not ended, so the two count as one. So do a stop and its end.
+  const status = ["queued", "running"].includes(last?.status) ? "working"
+    : last?.status === "stopping" ? "cancelled" : last?.status || "";
+  return JSON.stringify([chat.title || "", turns.length, last?.turn_id || "", status, chat.queued_message?.queue_id || ""]);
+}
 /** Whether the chat has a message waiting in the queue. */
 function chatQueued(id) {
   return (id === state.id && Boolean(state.task?.queued_message)) ||
@@ -340,6 +640,7 @@ async function api(path, body, method, { limitMs } = {}) {
       response.status,
       Boolean(data.error),
     );
+  noteStopping(data);
   return data;
 }
 
@@ -377,6 +678,7 @@ const SHARE_TYPES = {
 async function fileForShare(url, name) {
   // The download of a file for the share sheet: a large file can need more than the short limit.
   const response = await pageFetch(url, { cache: "no-store", limitMs: LONG_REQUEST_TIMEOUT_MS });
+  if (response.status === 410) throw new Error("The attachment was removed. Attach the original file again.");
   if (!response.ok) throw new Error("The file could not be loaded. Try again.");
   const blob = await response.blob();
   const extension = name.includes(".") ? name.split(".").pop().toLowerCase() : "";

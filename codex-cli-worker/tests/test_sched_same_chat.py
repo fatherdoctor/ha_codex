@@ -162,9 +162,9 @@ class WorkerTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
         self.addCleanup(isolated_app_folders(server, Path(temp.name)).close)
-        saved = dict(server.tasks); server.tasks.clear()
-        self.addCleanup(lambda: (server.tasks.clear(), server.tasks.update(saved)))
-        self.addCleanup(server.active_task_runners.clear)
+        saved = dict(server.state.tasks); server.state.tasks.clear()
+        self.addCleanup(lambda: (server.state.tasks.clear(), server.state.tasks.update(saved)))
+        self.addCleanup(server.state.active_task_runners.clear)
         self.started = []
         self.enter(patch.object(server, 'read_options', return_value={}))
         # The worker's own objects and functions, except the four that would read the options or start Codex.
@@ -177,7 +177,7 @@ class WorkerTests(unittest.TestCase):
         context.start(); self.addCleanup(context.stop)
 
     def owner_chat(self, **changes):
-        server.tasks[CHAT] = {
+        server.state.tasks[CHAT] = {
             'task_id': CHAT, 'title': 'Lights', 'status': 'completed', 'session_id': SESSION, 'prompt': 'First message',
             'chat_settings': {'model': 'owner-model'}, 'permission_mode': 'default', 'current_turn_id': 'owner-turn',
             'turns': [{'turn_id': 'owner-turn', 'message': 'First message', 'status': 'completed'}], **changes}
@@ -188,9 +188,9 @@ class WorkerTests(unittest.TestCase):
     def test_the_run_continues_the_chat_thread_and_marks_it_unread(self):
         self.owner_chat()
         placed = self.submit(model='schedule-model')
-        task = server.tasks[CHAT]
+        task = server.state.tasks[CHAT]
         self.assertEqual(placed, scheduling.Placed(CHAT, task['current_turn_id']))
-        self.assertNotIn(NEW, server.tasks)
+        self.assertNotIn(NEW, server.state.tasks)
         self.assertEqual(self.started, [((CHAT, 'First message'), {'session_id': SESSION, 'reply': PROMPT})])
         turn = task['turns'][-1]
         self.assertEqual((turn['message'], turn['task_source'], turn['background_mode']), (PROMPT, 'schedule', 'default'))
@@ -212,7 +212,7 @@ class WorkerTests(unittest.TestCase):
         self.owner_chat()
         self.submit(mode='read-only')
         self.assertEqual(server.task_options(CHAT)['codex_sandbox'], 'read-only')
-        task = server.tasks[CHAT]
+        task = server.state.tasks[CHAT]
         task['turns'].append({'turn_id': 'owner-next', 'message': 'Thanks', 'status': 'running'})
         task['current_turn_id'] = 'owner-next'
         self.assertIsNone(server.unattended_mode(task))
@@ -224,34 +224,34 @@ class WorkerTests(unittest.TestCase):
                  'made in Settings': {}}
         for label, changes in cases.items():
             with self.subTest(label):
-                server.tasks.clear(); self.started.clear(); server.active_task_runners.clear()
+                server.state.tasks.clear(); self.started.clear(); server.state.active_task_runners.clear()
                 if changes is not None:
                     self.owner_chat(**changes)
                 placed = self.submit(mode='read-only', chat_id='' if label == 'made in Settings' else CHAT)
                 self.assertEqual(placed.task_id, NEW)
-                new = server.tasks[NEW]
+                new = server.state.tasks[NEW]
                 self.assertEqual((new['title'], new['task_source'], new['background_mode'], new['unread']),
                                  ('Hello', 'schedule', 'read-only', True))
                 self.assertEqual(self.started, [((NEW, PROMPT), {})])
                 if changes is not None:
-                    self.assertEqual(len(server.tasks[CHAT]['turns']), 1)
+                    self.assertEqual(len(server.state.tasks[CHAT]['turns']), 1)
 
     def test_a_run_whose_chat_is_mid_exchange_waits_and_never_opens_a_new_chat(self):
         for status in ('queued', 'running'):
             with self.subTest(status):
-                server.tasks.clear(); self.started.clear(); server.active_task_runners.clear()
+                server.state.tasks.clear(); self.started.clear(); server.state.active_task_runners.clear()
                 self.owner_chat(status=status)
                 with self.assertRaises(scheduling.Busy):
                     self.submit()
-                self.assertEqual((list(server.tasks), self.started), ([CHAT], []))
-                self.assertEqual(len(server.tasks[CHAT]['turns']), 1)
+                self.assertEqual((list(server.state.tasks), self.started), ([CHAT], []))
+                self.assertEqual(len(server.state.tasks[CHAT]['turns']), 1)
 
     def test_a_busy_worker_refuses_the_run_so_it_stays_due(self):
         self.owner_chat()
-        server.active_task_runners.add('other-chat')
+        server.state.active_task_runners.add('other-chat')
         with self.assertRaises(scheduling.Busy):
             self.submit()
-        self.assertEqual(len(server.tasks[CHAT]['turns']), 1)
+        self.assertEqual(len(server.state.tasks[CHAT]['turns']), 1)
 
 
 class UnreadTests(unittest.TestCase):
@@ -260,20 +260,20 @@ class UnreadTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
         self.addCleanup(isolated_app_folders(server, Path(temp.name)).close)
-        saved = dict(server.tasks); server.tasks.clear()
-        self.addCleanup(lambda: (server.tasks.clear(), server.tasks.update(saved)))
+        saved = dict(server.state.tasks); server.state.tasks.clear()
+        self.addCleanup(lambda: (server.state.tasks.clear(), server.state.tasks.update(saved)))
         for name, value in (('save_task_index', None), ('api_token', 'test-token')):
             context = patch.object(server, name, return_value=value); context.start(); self.addCleanup(context.stop)
-        server.tasks[CHAT] = {'task_id': CHAT, 'status': 'completed', 'unread': True,
+        server.state.tasks[CHAT] = {'task_id': CHAT, 'status': 'completed', 'unread': True,
                               'updated_at': '2027-03-01T01:00:00+00:00'}
 
     def test_reading_the_chat_clears_the_mark_and_keeps_its_place(self):
-        self.assertTrue(server.task_payload(server.tasks[CHAT], summary=True)['unread'])
+        self.assertTrue(server.task_payload(server.state.tasks[CHAT], summary=True)['unread'])
         response = server.app.test_client().post(f'/tasks/{CHAT}/read', headers={'Authorization': 'Bearer test-token'},
                                                  json={})
         self.assertEqual(response.status_code, 200)
-        self.assertFalse(server.task_payload(server.tasks[CHAT], summary=True)['unread'])
-        self.assertEqual(server.tasks[CHAT]['updated_at'], '2027-03-01T01:00:00+00:00')
+        self.assertFalse(server.task_payload(server.state.tasks[CHAT], summary=True)['unread'])
+        self.assertEqual(server.state.tasks[CHAT]['updated_at'], '2027-03-01T01:00:00+00:00')
         missing = server.app.test_client().post('/tasks/no-such-chat/read', headers={'Authorization': 'Bearer test-token'},
                                                 json={})
         self.assertEqual(missing.status_code, 404)

@@ -6,6 +6,10 @@ cannot reach this house. What each command answers is in docs/design/remote-cont
 
 It reads only exit codes and the one JSON object on stdout. No text of Codex reaches a message, a log line or an
 exception; the machine's name and the pairing code are the only values it shows, each after a check of its form.
+
+The page's connection to the host's socket (HostLine, SharedHost and the constants it reads) stands in
+remote_host_parts.py, except UNLOAD_SECONDS, which stays here. Every name a caller imports from this module stays
+here.
 """
 
 from __future__ import annotations
@@ -16,17 +20,29 @@ import json
 import os
 import re
 import signal
+import socket
 import stat
 import subprocess
 import tempfile
 import threading
 import time
+import types
 import urllib.parse
 from collections import deque
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
+
+import approvals
+import codex_host
+import tool_threads
+
+# remote_host_parts holds the page's connection to the host's socket. This module keeps every name it had before the
+# split, whether its own code uses it or a caller imports it from here.
+from remote_host_parts import (CONNECT_SECONDS, CLOSING, HostLine, QUIET_STATUS, SharedHost,  # noqa: F401
+                               TOOL_POLL_SECONDS, TOOL_STATUS)
 
 START = ("remote-control", "start", "--json")
 PAIR = ("remote-control", "pair", "--json")
@@ -39,7 +55,6 @@ REFRESH = ("app-server", "daemon", "update", "--from-cli", "--yes")
 COMMAND_SECONDS = 90.0
 STOP_SECONDS = 30.0
 RETRY_SECONDS = 15.0
-CONNECT_SECONDS = 120.0
 MINUTE = 60.0
 HOUR = 3600.0
 DAY = 24 * HOUR
@@ -49,6 +64,13 @@ MAX_ANSWER_BYTES = 1024 * 1024
 FAILED_STATUS = ("errored", "disabled")
 # The exit code this module gives for a command that did not start, was ended, or passed its limit.
 NO_ANSWER = 124
+
+# The socket the Remote Control host listens on: a link in the kept folder points at the socket in the private
+# folder, and the page joins it there. The first card's proof opened two clients on this socket.
+HOST_SOCKET_NAME = "app-server-control.sock"
+# How long a thread may take to unload: the first card measured 3 s until its tools ended. remote_host_parts reads it
+# at the moment of the call, so a test that replaces it here reaches that code too.
+UNLOAD_SECONDS = 10.0
 
 DEFAULT_NAME = "Home Assistant"
 MAX_NAME_BYTES = 63
@@ -102,6 +124,28 @@ def socket_folder(user_id: int) -> Path:
     return Path(f"/tmp/codex-daemon-{user_id}")
 
 
+def host_socket_path(codex_home: Path) -> Path:
+    """Return the link that points at the host's socket (docs/design/remote-control-commands.md)."""
+    return Path(codex_home) / "app-server-control" / HOST_SOCKET_NAME
+
+
+def socket_gone(path: Path) -> bool:
+    """Return whether no host listens on this socket: the connection is refused, or the socket is not there.
+
+    The probe opens the socket and closes it again; it sends nothing. Any other answer, a slow one too, counts as a
+    host that listens.
+    """
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.setblocking(False)
+        try:
+            probe.connect(str(path))
+        except (FileNotFoundError, ConnectionRefusedError):
+            return True
+        except OSError:
+            return False
+    return False
+
+
 def command_runner(codex_binary: str, env_factory: Callable[[], dict[str, str]]) -> Callable[..., tuple[int, str]]:
     """Return the function that RemoteHost runs its commands with; it never raises for a command that fails."""
 
@@ -133,10 +177,8 @@ def command_runner(codex_binary: str, env_factory: Callable[[], dict[str, str]])
 def _end(proc: subprocess.Popen[bytes]) -> None:
     """End a command and what it started in its own session; a host that already runs has a session of its own."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
+        with suppress(OSError):
             os.killpg(proc.pid, sig)
-        except OSError:
-            pass
         try:
             proc.wait(timeout=3)
             return
@@ -159,7 +201,7 @@ class RemoteHost:
         codex_home: Path,
         state_path: Path,
         name_factory: Callable[[], Any],
-        signed_in: Callable[[], bool],
+        signed_in: Callable[[], bool | None],
         workdir_factory: Callable[[], str],
         keep_folders: Callable[[], Any] = lambda: None,
         zone: Callable[[], tzinfo | None] = lambda: None,
@@ -167,13 +209,16 @@ class RemoteHost:
         ticks: Callable[[], float] = time.monotonic,
         pause: Callable[[threading.Event, float], bool] = lambda event, seconds: event.wait(seconds),
         private_socket_folder: Path | None = None,
+        gone: Callable[[], bool] | None = None,
     ) -> None:
         """Keep the functions the host needs; nothing runs and nothing is written here.
 
         run(arguments, cwd=, timeout=, cancelled=) gives the exit code and stdout (command_runner makes the real
-        one). clock is the time of day, for the pairing code's end and the day of the message; ticks only counts
-        seconds, for waits, so a clock that is set at start does not end them. pause waits, and returns True when
-        its event was set meanwhile.
+        one). signed_in answers True, False, or None when the sign-in check did not finish. clock is the time of day,
+        for the pairing code's end and the day of the message; ticks only counts seconds, for waits, so a clock that
+        is set at start does not end them. pause waits, and returns True when its event was set meanwhile. gone says
+        whether nothing listens on the host's socket; without one, the socket below codex_home is probed
+        (socket_gone).
         """
         self.run = run
         self.codex_home = codex_home
@@ -186,6 +231,7 @@ class RemoteHost:
         self.clock = clock
         self.ticks = ticks
         self.pause = pause
+        self.gone = gone or (lambda: socket_gone(host_socket_path(codex_home)))
         # The first folder holds the link that clients open, the second one the socket itself. codex-bwrap hides both.
         self.private_folders = (codex_home / "app-server-control", private_socket_folder or socket_folder(os.geteuid()))
         self.settings_path = codex_home / "app-server-daemon" / "settings.json"
@@ -207,6 +253,7 @@ class RemoteHost:
         self.down_since: float | None = None
         self.down_reason = ""
         self.cut_off: float | None = None  # When a stop that keeps the choice began, until the host is back.
+        self.revived: float | None = None  # When revive() last started a host that was down, until one is ready.
 
     def prepare(self) -> None:
         """Make the socket's folders, mode 0700, before any sandbox starts: codex-bwrap hides only what exists."""
@@ -304,8 +351,34 @@ class RemoteHost:
         finally:
             self.turn.release()
 
+    def revive(self, start: bool = True) -> str:
+        """After the host's socket refused a connection or was gone: look at once, and start a host that is down.
+
+        Returns the state after the look: "starting" when a start is under way, "error" when the host is down and no
+        start is tried now. A host that does not start is started again an hour later at the earliest, so a caller
+        never waits twice for the same failure. With `start` False it only looks. A signed-out Codex starts no host.
+        """
+        with self.lock:
+            if not self.enabled() or self.state == "off":
+                return self.state
+            if self.state == "ready" and self.gone():
+                self._set_down("host_down")
+        self.check()
+        with self.lock:
+            down = self.state == "error" and self.down_reason != "signed_out"
+            if start and down and self.starting is None and self.enabled():
+                now = self.ticks()
+                if self.revived is None or now - self.revived >= HOUR:
+                    self.revived = now
+                    self._begin()
+            return self.state
+
     def watch(self, ended: threading.Event | None = None) -> None:
-        """Check at once, then each day, and each hour while the house is down; keep the writable folders each minute."""
+        """Check at once, then each day, and each hour while the house is down; keep the writable folders each minute.
+
+        Each minute it also probes the socket of a host that counts as ready; one that is gone is looked at then and
+        started again (revive).
+        """
         ended = ended or threading.Event()
         checked: float | None = None
         while True:
@@ -316,7 +389,10 @@ class RemoteHost:
                 with self.lock:
                     self.log.append("A writable folder could not be made again.")
             now = self.ticks()
-            if checked is None or now - checked >= (HOUR if self.down_since is not None else DAY):
+            if self.state == "ready" and self.gone():
+                self.revive()
+                checked = now
+            elif checked is None or now - checked >= (HOUR if self.down_since is not None else DAY):
                 if self.check():
                     checked = now
             if self.pause(ended, MINUTE):
@@ -446,11 +522,12 @@ class RemoteHost:
     def _why_down(self, cancel: threading.Event) -> str:
         """Return why the app cannot reach the house, or an empty text when the host runs and is connected."""
         try:
-            signed_in = bool(self.signed_in())
+            signed_in = self.signed_in()
         except Exception:
-            signed_in = True  # Nobody could say; whether the host runs is still worth asking.
-        if not signed_in:
+            signed_in = None
+        if signed_in is False:
             return "signed_out"
+        # With None nobody could say; whether the host runs is still worth asking.
         if self.host == "old":
             return "start_failed"  # A host that would not stop may hold old rules, so it is never called ready.
         # VERSION first, so that a check does not start a host that is gone.
@@ -473,10 +550,8 @@ class RemoteHost:
             return None
         url = ""
         if isinstance(opaque, str) and 0 < len(opaque) <= 2048:
-            try:
+            with suppress(UnicodeError):
                 url = "https://chatgpt.com/codex/pair?pairing_code=" + urllib.parse.quote(opaque, safe="")
-            except UnicodeError:
-                pass
         return typed, url if len(url.encode("utf-8")) <= 2048 else "", end
 
     def _write_settings(self) -> None:
@@ -524,6 +599,7 @@ class RemoteHost:
             self.log.append(f"The phone was cut off for {self.ticks() - self.cut_off:.0f} seconds.")
             self.cut_off = None
         self.host = "up"
+        self.revived = None
         self.state, self.message = "ready", READY
         self.down_since, self.down_reason = None, ""
 

@@ -6,10 +6,13 @@ it could not see. It fails only when a step could not be made or a command left 
 are recorded, not required.
 
 By hand: HA_TEST_CODEX=<pinned codex> pytest -s <this file>. That is the pinned app-server without the image, so the
-answer about codex-bwrap is [not seen] there. The Verification checks container job runs this file in the built
-image, through load_tests of test_live_proofs.py.
+answer about codex-bwrap is [not seen] there. The Verification checks container job runs this file and
+test_live_two_clients_more.py in the built image, through load_tests of test_live_proofs.py.
 
 A stand-in client is not the phone: how the ChatGPT app behaves stays [not seen] until the owner's test.
+
+The table of gaps the later cards depend on moved to test_live_two_clients_more.py; the host, the two clients and the
+turns both halves share stay here, in TwoClientsShared, which holds no test method.
 """
 
 from __future__ import annotations
@@ -113,9 +116,13 @@ def said(found: Any) -> str:
     return "yes" if found else f"no (not within {SEEN_WAIT} s)"
 
 
-@unittest.skipUnless(importlib.util.find_spec("websocket"), "websocket-client is required")
-@needs_cli
-class TwoClientsOneHost(unittest.TestCase):
+if os.environ.get("HA_TEST_REQUIRE_CODEX") == "1" and importlib.util.find_spec("websocket") is None:
+    raise RuntimeError("The built-image two-client proof requires websocket-client")
+
+
+class TwoClientsShared:
+    """The host, the two clients and the turns both two-client proofs share. It holds no test method."""
+
     tearDown = proofs.LiveProofs.tearDown
     required_names = proofs.LiveProofs.required_names
 
@@ -124,6 +131,7 @@ class TwoClientsOneHost(unittest.TestCase):
         folder = self.root / "rpc"
         folder.mkdir(mode=0o700)
         path = folder / "host.sock"
+        self.socket_path = path
         self.host = AppServer(self.root, self.model, ["--listen", f"unix://{path}",
                                                       "-c", "thread_unload_delay_secs=0"], self.tool_args)
         self.apps.append(self.host)
@@ -146,10 +154,18 @@ class TwoClientsOneHost(unittest.TestCase):
             time.sleep(0.05)
 
     def start(self, client: SocketClient, name: str, *steps: dict[str, Any], **settings: Any) -> str:
-        """Start one turn that follows `steps`; return its id."""
-        self.model.scripts[name] = list(steps)
-        return client.turn(self.chat, f"[script:{name}]", wait=False, **settings)["id"]
+        """Start one turn that follows `steps` on the shared chat; return its id."""
+        return self.start_on(client, self.chat, name, *steps, **settings)
 
+    def start_on(self, client: SocketClient, chat: str, name: str, *steps: dict[str, Any], **settings: Any) -> str:
+        """Start one turn that follows `steps` on one chat; return its id."""
+        self.model.scripts[name] = list(steps)
+        return client.turn(chat, f"[script:{name}]", wait=False, **settings)["id"]
+
+
+@unittest.skipUnless(importlib.util.find_spec("websocket"), "websocket-client is required")
+@needs_cli
+class TwoClientsOneHost(TwoClientsShared, unittest.TestCase):
     def test_two_clients_of_one_host_share_one_chat(self) -> None:
         a, b = self.a, self.b
         image = "in the built image" if WRAPPER.is_file() else "without the built image"

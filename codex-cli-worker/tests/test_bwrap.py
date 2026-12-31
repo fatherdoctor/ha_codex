@@ -1,4 +1,18 @@
-"""Exercise the real wrapper using a fake Bubblewrap, without namespaces."""
+"""Exercise the real wrapper using a fake Bubblewrap, without namespaces.
+
+A fake cannot show what the kernel does with the mounts. Codex 0.180.0 changed how it mounts folders, links and closed
+paths, so try this on a real Home Assistant OS box, with AppArmor on, before a release. Use new test files only:
+
+1. Install the app as an update with a higher version. The log and /health say that the sandbox is ready.
+2. In Ask for approval, a command writes a new file in /homeassistant, /share, /media, /media/.agents/codex and
+   /addon_config with no card, and a write in /data or in /homeassistant/.git fails or asks.
+3. In Read only, each of these writes fails or asks.
+4. In both modes, /data/options.json reads as empty; /data/github, /run/s6, /run/codex-terminal, /tmp/codex-daemon-0
+   and /data/codex-home/app-server-control are empty, with the terminal and Remote Control on.
+5. A link in /share to a folder outside the writable folders gives no way to write there.
+6. Two chats run commands at the same time. When one ends, the other still writes, and step 4 still holds.
+7. Repeat steps 2 and 4 from Remote Control and from Codex in the terminal.
+"""
 
 from __future__ import annotations
 
@@ -208,6 +222,23 @@ class BubblewrapCompatibilityTests(unittest.TestCase):
         _, record = self.run_wrapper(args, stderr=b"", exit_code=0)
         masks = [word for folder in folders for word in ("--tmpfs", str(folder))]
         self.assertEqual(record["args"], ["--cap-drop", "ALL", *args[:6], *masks, *args[6:]])
+
+    def test_the_masks_come_after_every_mount_in_any_order(self) -> None:
+        """Codex may change the order of its mounts with a version; no mount may come after the app's masks."""
+        root = Path(self.directory.name)
+        (root / "data" / "github").mkdir(parents=True)
+        (root / "data" / "options.json").write_text("{}", encoding="utf-8")
+        masks = ["--tmpfs", str(root / "data" / "github"), "--ro-bind", "/dev/null", str(root / "data" / "options.json")]
+        read, write = ["--ro-bind", "/", "/"], ["--bind", str(root / "data"), str(root / "data")]
+        closed = ["--perms", "555", "--tmpfs", "/closed", "--remount-ro", "/closed"]
+        proc = ["--proc", "/proc"]
+        command = ["--", "/usr/local/bin/codex", "--apply-seccomp-then-exec", "--", "/bin/true"]
+        for name, mounts in (("read first", [*read, *write, *closed, *proc]),
+                             ("write first", [*write, *read, *proc, *closed]),
+                             ("closed folder first", [*read, *closed, *proc, *write])):
+            with self.subTest(name):
+                _, record = self.run_wrapper([*mounts, *command], stderr=b"", exit_code=0)
+                self.assertEqual(record["args"], ["--cap-drop", "ALL", *mounts, *masks, *command])
 
     def test_version_and_help_remain_usable(self) -> None:
         """The --version and --help options still reach Bubblewrap and return its output."""

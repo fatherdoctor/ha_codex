@@ -103,7 +103,11 @@ class ReplacedNameTests(unittest.TestCase):
         for label, replacements, headers, environ, expected in cases:
             with self.subTest(case=label), ExitStack() as stack:
                 for name, replacement in replacements:
-                    stack.enter_context(patch.object(server, name, replacement))
+                    if name == "admin_cache":
+                        target = server.state
+                    else:
+                        target = server
+                    stack.enter_context(patch.object(target, name, replacement))
                 answer = self.probe_client().get("/probe", headers=headers, environ_overrides=environ)
                 self.assertEqual(answer.get_json(), expected)
 
@@ -179,8 +183,8 @@ class DoorTests(unittest.TestCase):
         Each row is one request through the real decorator. The last column is whether the integration's last-seen
         time was updated, which happens only on an authenticated worker request.
         """
-        seen_before = server.integration_state["seen"]
-        self.addCleanup(lambda: server.integration_state.update(seen=seen_before))
+        seen_before = server.state.integration_state["seen"]
+        self.addCleanup(lambda: server.state.integration_state.update(seen=seen_before))
         with patch.object(server, "api_token", return_value=VALUE):
             client = self.require_auth_client()
             cases = (
@@ -195,10 +199,10 @@ class DoorTests(unittest.TestCase):
             )
             for label, headers, environ, status, seen in cases:
                 with self.subTest(case=label):
-                    server.integration_state["seen"] = None
+                    server.state.integration_state["seen"] = None
                     answer = client.get("/probe", headers=headers, environ_overrides=environ)
                     self.assertEqual(answer.status_code, status)
-                    self.assertEqual(server.integration_state["seen"] is None, not seen)
+                    self.assertEqual(server.state.integration_state["seen"] is None, not seen)
 
     def test_an_empty_token_refuses_before_any_call(self):
         """lookup_ha_users refuses an empty credential before it reaches the WebSocket; any call proves it did not."""

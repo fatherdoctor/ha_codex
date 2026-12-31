@@ -45,11 +45,11 @@ COPY_PREFIX = ".codex-clone-"  # an unfinished copy in /share; valid_folder() ta
 PUSH_REFUSED_RE = re.compile(r"Write access to repository not granted|Permission to \S+ denied"
                              r"|requested URL returned error: 403")
 
-# F4: names Codex passes are checked before they reach git.
+# Names Codex passes are checked before they reach git.
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 FOLDER_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$")
 
-# F1: the only repository settings a credentialed git command runs with. Anything else (a hook path, a filter,
+# The only repository settings a credentialed git command runs with. Anything else (a hook path, a filter,
 # fsmonitor, a credential helper, a push URL, an include, a URL rewrite, a proxy) refuses the operation.
 ALLOWED_CONFIG_KEYS = frozenset({
     "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase",
@@ -92,7 +92,7 @@ GUARD_ADVICE_RE = re.compile(r"^push_guard: \d+ finding\(s\); push refused\..*$"
 GITHUB_TOKEN_RE = re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}")
 
 # Scans exactly what the guard's --push route will read (its own hook_lines/pushed_ranges/changes), in a child
-# process with the worker's git environment, and counts added lines that carry an allow mark (F3).
+# process with the worker's git environment, and counts added lines that carry an allow mark.
 ALLOW_SCAN = r"""
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -249,6 +249,9 @@ class GitRunner:
     def env(self, credentialed: bool = True) -> dict[str, str]:
         env = _plain_env()
         env["GIT_ALLOW_PROTOCOL"] = ALLOWED_PROTOCOLS
+        # M1: a replacement object (refs/replace/*) is never read, by the scan, the guard or the push itself: git reads
+        # and sends the commit as it is. The guard runs as a child of these environments, so its git calls get it too.
+        env["GIT_NO_REPLACE_OBJECTS"] = "1"
         env["GIT_HTTP_LOW_SPEED_LIMIT"] = "1000"
         env["GIT_HTTP_LOW_SPEED_TIME"] = str(GIT_STALL_SECONDS)
         if os.path.exists(CA_BUNDLE):

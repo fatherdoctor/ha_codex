@@ -13,19 +13,23 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       const page = await browser.newPage({viewport:{width,height:844},timezoneId:'Asia/Tokyo'});
       await page.clock.setFixedTime(new Date(NOW));
       const errors=[]; page.on('pageerror', e=>errors.push(e.message));
-      let schedules=[], runs=[], created, edits=0, refusal='', approvedRevision;
+      let schedules=[], runs=[], created, edits=0, refusal='', approvedRevision, reads=0, newer=0;
+      const stamp=()=>`revision-${++newer}`;
       await page.route('**/schedules**', async route => {
         const req=route.request(), path=new URL(req.url()).pathname.replace('/preview/','');
         if (path.startsWith('assets/')) return route.continue();
         const data=req.postDataJSON();
-        if (req.method()==='GET') return route.fulfill({json:{ok:true,timezone:'America/Chicago',schedules,runs}});
+        if (req.method()==='GET') { reads++; return route.fulfill({json:{ok:true,timezone:'America/Chicago',schedules,runs}}); }
         if (refusal) return route.fulfill({status:400,json:{ok:false,error:refusal}});
+        // The worker checks the revision a change carries against the saved row, and refuses an older one.
+        const stale=()=>data.revision!==undefined&&data.revision!==schedules[0].revision&&route.fulfill(
+          {status:409,json:{ok:false,error:'This schedule changed since you opened it. Open the changed schedule again before changing it.'}});
         if (path==='schedules') { created=data; schedules=[{...data,id:'sample',approved:true,enabled:true,revision:'revision-one',next_due:TOMORROW_7}]; if(data.spec.kind==='once') schedules[0].spec={kind:'once',at:seconds(data.spec.at+'-06:00')}; }
-        else if(req.method()==='PATCH') { edits++; schedules=[{...schedules[0],...data,approved:true,enabled:true}]; }
-        else if(path.endsWith('/pause')) schedules[0].enabled=false;
-        else if(path.endsWith('/resume')) schedules[0].enabled=true;
+        else if(req.method()==='PATCH') { if(stale()) return; edits++; schedules=[{...schedules[0],...data,revision:stamp(),approved:true,enabled:true}]; }
+        else if(path.endsWith('/pause')) { if(stale()) return; schedules[0].enabled=false; schedules[0].revision=stamp(); }
+        else if(path.endsWith('/resume')) { if(stale()) return; schedules[0].enabled=true; schedules[0].revision=stamp(); }
         else if(path.endsWith('/approve')) { approvedRevision=data.revision; schedules[0].approved=true; schedules[0].enabled=true; }
-        else if(path.endsWith('/delete')) schedules=[];
+        else if(path.endsWith('/delete')) { if(stale()) return; schedules=[]; }
         return route.fulfill({json:{ok:true}});
       });
       /** On a phone the chat list slides over the chat; open it unless it is open already. */
@@ -155,10 +159,8 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
 
       // More options: the name, the model, the permissions and a new chat for each run go with the save.
       await openFromTitle();
-      assert.equal(await page.locator('#schedule-answers').textContent(),'Answers come to this chat');
       await openMore();
       await page.locator('#schedule-chat').selectOption('');
-      assert.equal(await page.locator('#schedule-answers').textContent(),'Each run opens a new chat');
       await page.locator('#schedule-model').selectOption({index:1});
       const model=await page.locator('#schedule-model').inputValue();
       await page.locator('#schedule-mode').selectOption('read-only');
@@ -192,6 +194,30 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       await editor.waitFor({state:'hidden'});
       assert.deepEqual(schedules,[]);
 
+      // A pinned chat whose run has left the run list (it keeps five for each schedule) still finds the schedule that
+      // opened it. A schedule made from the chat comes first, and a deleted schedule gives a new one.
+      const logged=runs, oldRunUrl=`**/tasks/${chatId}`;
+      const oldRun=await page.evaluate(async id=>(await api(`tasks/${id}`)).task,chatId);
+      await page.route(oldRunUrl, route=>route.request().method()==='GET'
+        ? route.fulfill({json:{ok:true,task:{...oldRun,pinned:true,task_source:'schedule',schedule_id:'sample'}}}) : route.fallback());
+      runs=[1,2,3,4,5].map(day=>({created:TODAY_7-day*86400,status:'completed',task_id:`newer-run-${day}`,schedule_id:'sample',error:''}));
+      const origin={...base,chat_id:'',spec:{kind:'cron',expression:'0 7 * * *'}};
+      for (const [label,listed,id] of [
+        ['its schedule is listed',[origin],'sample'],
+        ['another schedule was made from the chat',[origin,{...origin,id:'own',chat_id:chatId}],'own'],
+        ['its schedule was deleted',[],''],
+        ['its schedule was deleted and another is listed',[{...origin,id:'unrelated'}],''],
+      ]) {
+        schedules=listed; edits=0; created=undefined;
+        await openFromTitle();
+        assert.equal(await page.locator('#schedule-id').inputValue(),id,label);
+        assert.equal(await page.locator('#schedule-title').textContent(),id?'Edit schedule':'Schedule this chat',label);
+        await done();
+        assert.deepEqual([edits,created?.chat_id],id?[1,undefined]:[0,chatId],label);
+      }
+      await page.unroute(oldRunUrl);
+      runs=logged;
+
       // The line under "When?" promises a next run only for a schedule that is on, also right after the button.
       const line=()=>page.locator('#schedule-next').textContent();
       const runsNext=/^Next run/, afterSave=/after you save/i;
@@ -221,8 +247,28 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       }
       await closeEditor();
 
-      // A schedule that moved on from the open chat does not promise its answers there, also after a pause.
+      // The summary names the destination. With a chat selected, it and More options both say when a run opens a new one.
       await page.route('**/tasks/sample-moved', route=>route.fulfill({json:{ok:true,task:{task_id:'sample-moved',title:'Sample newer chat',turns:[]}}}));
+      const fallback=/cannot continue.*new chat/i;
+      for (const [label,saved,selected,answers,fallsBack] of [
+        ['the current chat',chatId,chatId,'Answers come to this chat',true],
+        ['another chat','sample-moved','sample-moved','Answers come to another chat',true],
+        ['a new chat per run',chatId,'','Each run opens a new chat',false],
+      ]) {
+        schedules=[{...base,spec:{kind:'cron',expression:'0 7 * * *'},chat_id:saved}];
+        await openFromTitle();
+        if (selected!==saved) { await openMore(); await page.locator('#schedule-chat').selectOption(selected); }
+        assert.equal(await page.locator('#schedule-answers').innerText(),answers,label);
+        const summary=await page.locator('#schedule-answers-note').innerText();
+        assert.equal(fallback.test(summary),fallsBack,`${label}: ${summary}`);
+        assert.doesNotMatch(summary,/never/i,label);
+        await openMore();
+        const details=await page.locator('#schedule-chat-note').innerText();
+        assert.equal(fallback.test(details),fallsBack,`${label}, More options: ${details}`);
+        await closeEditor();
+      }
+
+      // A schedule that moved on from the open chat does not promise its answers there, also after a pause.
       schedules=[{...base,spec:{kind:'cron',expression:'0 7 * * *'},chat_id:'sample-moved'}];
       await openFromTitle();
       assert.equal(await page.locator('#schedule-answers').textContent(),'Answers come to another chat');
@@ -281,6 +327,43 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
         await page.waitForFunction(id=>state.id===id&&!document.querySelector('#settings').open,chatId);
       }
 
+      // The editor keeps the revision it opened with, also after a background refresh: a rename from before a
+      // newer change is refused, the draft stays, and a fresh request works. The list sends the revision it shows.
+      schedules=[{...base,spec:daily}];
+      await openFromTitle();
+      await openMore();
+      await page.locator('#schedule-name').fill('An older rename');
+      // Another window pauses the schedule; a background read brings the newer row, and the editor keeps its own.
+      schedules[0].enabled=false; schedules[0].revision='newer-pause';
+      const seen=reads;
+      await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+      for (let wait=0; wait<100 && reads===seen; wait++) await page.waitForTimeout(20);
+      assert.ok(reads>seen,'the background read reached the newer row');
+      await save.click();
+      await page.locator('#schedule-error').getByText(/changed since you opened it/i).waitFor();
+      assert.equal(await page.locator('#schedule-name').inputValue(),'An older rename');
+      assert.equal(schedules[0].enabled,false,'the newer pause stays');
+      await closeEditor();
+      // A fresh request, opened on the changed schedule, works.
+      await openFromTitle();
+      await openMore();
+      await page.locator('#schedule-name').fill('An older rename');
+      await save.click();
+      await editor.waitFor({state:'hidden'});
+      assert.equal(schedules[0].name,'An older rename');
+      assert.equal(schedules[0].enabled,true);
+      // The list: a delete from before the newer change is refused, the row stays, and a fresh delete works.
+      schedules=[{...base,spec:daily}];
+      await openSettings();
+      schedules[0].revision='newer-prompt';
+      await row('Sample schedule').getByRole('button',{name:'Delete',exact:true}).click();
+      await page.locator('#schedule-result').getByText(/changed since you opened it/i).waitFor();
+      assert.equal(await row('Sample schedule').count(),1,'the row stays');
+      await openSettings();  // Closing and opening reads the newer row again, so the buttons carry its revision.
+      await row('Sample schedule').getByRole('button',{name:'Delete',exact:true}).click();
+      await row('Sample schedule').waitFor({state:'detached'});
+      assert.deepEqual(schedules,[]);
+
       // A masked prompt cannot be edited from Settings or from the chat: only read, paused or deleted.
       runs=[]; schedules=[{...base,spec:daily,prompt:'Use [redacted]',prompt_redacted:true}];
       await openSettings();
@@ -334,7 +417,7 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       await page.locator('#close-settings').click();
       assert.deepEqual(errors,[]);
       await page.close();
-      console.log(`PASS ${width}px: the menu in the title row, the schedule editor (four choices, other timings, an unchanged save), next runs in the home's zone, the list, a masked prompt and a proposal.`);
+      console.log(`PASS ${width}px: the menu in the title row, the schedule editor (four choices, other timings, an unchanged save), next runs in the home's zone, the list, a masked prompt, a proposal, and an old change refused with the draft kept.`);
     }
   } finally {await browser.close();}
 })().catch(error=>{console.error(error.stack);process.exitCode=1;});

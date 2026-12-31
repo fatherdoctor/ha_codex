@@ -21,7 +21,8 @@ async function askForSpreadsheet(page) {
 /**
  * The linked workbook shows as one card with its name and size and downloads its bytes; links to a file outside
  * the folder, a hidden file, a missing file and a path that climbs out keep their label only; the worker refuses
- * those paths and any other chat's folder when asked directly.
+ * those paths and any other chat's folder when asked directly. A file list that left an eligible file out of its
+ * cap gets the line that says so and suggests the way out; a complete list gets none.
  */
 async function testFileLink(browser, output, errors) {
   let chatId = "";
@@ -71,6 +72,20 @@ async function testFileLink(browser, output, errors) {
     assert.equal(headers[0], "application/octet-stream");
     assert.match(headers[1], /^attachment;/);
     assert.equal(headers[2], "nosniff");
+    // The worker's list stops at its cap in order: a complete list shows no line, and one that left an eligible
+    // file out says so and suggests asking Codex for a copy that sorts first in the files folder. The refresh
+    // poll would read the chat again and turn the flag back, so it stops for this block; the check closes the
+    // page right after the screenshot.
+    assert.equal(await page.locator("#messages .files-incomplete").count(), 0);
+    await page.evaluate(() => {
+      polls.refresh.stop();
+      state.task.chat_files.complete = false;
+      renderTask(true);
+    });
+    const incomplete = page.locator("#messages .files-incomplete");
+    await incomplete.waitFor();
+    assert.match(await incomplete.textContent(), /sorts first in the files folder/);
+    assert.equal(await cards.count(), 1); // The listed file stays a download card beside the line.
     await page.screenshot({ path: path.join(output, `file-link-${name}.png`), animations: "disabled" });
     await context.close();
   }

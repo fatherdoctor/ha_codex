@@ -88,7 +88,13 @@ def _load_config_flow_module() -> types.ModuleType:
     api_stub.CodexCliApiError = CodexCliApiError
     api_stub.CodexCliAuthError = CodexCliAuthError
 
+    class WorkerDiscoveryError(CodexCliApiError):
+        def __init__(self, error_key: str, message: str = "") -> None:
+            super().__init__(message)
+            self.error_key = error_key
+
     discovery_stub = types.ModuleType("codex_config_flow_test_package.discovery")
+    discovery_stub.WorkerDiscoveryError = WorkerDiscoveryError
     discovery_stub.async_discover_worker = AsyncMock()
 
     ha = types.ModuleType("homeassistant")

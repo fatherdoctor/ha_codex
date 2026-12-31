@@ -69,9 +69,8 @@ for (const button of document.querySelectorAll("[data-mode]")) {
     try {
       let mode = button.dataset.mode;
       if (id) {
-        const data = await api(`tasks/${encodeURIComponent(id)}/settings`, {
-          chat_settings: selectedSettings(), permission_mode: mode,
-        });
+        // Only the mode: the worker keeps each choice it gets for new chats, and this chat's model was not picked now.
+        const data = await api(`tasks/${encodeURIComponent(id)}/settings`, { permission_mode: mode });
         mode = data.permission_mode;
         if (id === state.id && state.task) state.task.permission_mode = mode;
         state.permissionModes.set(id, mode);
