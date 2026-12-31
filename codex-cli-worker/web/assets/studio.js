@@ -371,6 +371,27 @@ document.addEventListener("thread-action", async event => {
     try {
       const chat = chatById(id) || (id === state.id ? state.task : null);
       await api(`tasks/${encodeURIComponent(id)}/archive`, {archived: !chat?.archived});
+    } catch (error) {
+      // The chat stays where it is, and the worker's own words stay in the notice. A save failure, and not
+      // the busy wait, also asks for a refresh and a look at the list, because the choice may not have saved.
+      // The notice shows where the list is: in it while the list is in view, and under the chat when the list
+      // is out of reach. The side bar is inert exactly when the list is out of reach, the same test the pin makes.
+      const waiting = error.status === 409;
+      const failure = new Error(
+        String(error.message || error) +
+          (waiting ? "" : " Refresh the page and check the list before retrying."),
+      );
+      failure.status = error.status;
+      failure.answered = error.answered;
+      const showFailure = $("sidebar").inert ? showError : sidebarError;
+      showFailure(failure);
+      return;
+    }
+    // The move worked: clear an earlier notice, and let the list show the chat in its new place.
+    showError(null);
+    sidebarError(null);
+    // The list read is its own: a failure to refresh is a connection matter, not a move that must be done again.
+    try {
       if (id === state.id) await selectChat(null);
       await loadList();
     } catch (error) { showError(error); }
