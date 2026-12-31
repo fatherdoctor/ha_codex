@@ -219,6 +219,7 @@ async function refreshSelected() {
 }
 /** Say when the open chat's waiting message will start. The list shows its place in the queue. */
 function queueNote() {
+  if (state.task?.permission_required) return "Waits until you have answered the permission request.";
   return heldByQuestion(state.task)
     ? "Waits until you have answered the question."
     : "Starts when a chat finishes.";
@@ -343,9 +344,24 @@ function chatOrder(a, b) {
   );
 }
 /**
+ * Say what a queued message waits for: the user, when its chat needs a permission or an answer, else its place in line.
+ * Only a message sent while the chat worked is held by a question; any other message of that chat is the answer, which
+ * goes first.
+ */
+function queueWords(chat, queued) {
+  if (chat.permission_required) return "Permission needed";
+  if (queued.sent_during_turn_id && chat.status === "waiting_for_input") {
+    const answered = state.queue.some(
+      (entry) => entry.task_id === queued.task_id && entry.queue_id !== queued.queue_id,
+    );
+    return answered ? "Sent after your answer" : labels.waiting_for_input;
+  }
+  return queued.position === 1 ? "Next in queue" : `In queue · ${queued.position} of ${state.queue.length}`;
+}
+/**
  * Build one sidebar row with its title, summary, status, and actions button.
- * A row for a message waiting in the queue shows that message and its place
- * in line instead of the chat's last answer.
+ * A row for a message waiting in the queue shows that message and what it
+ * waits for instead of the chat's last answer.
  */
 function renderRow(chat, queued = null) {
   const title = chat.title || "Untitled chat";
@@ -353,7 +369,7 @@ function renderRow(chat, queued = null) {
   row.classList.toggle("current", chat.task_id === state.id);
   row.classList.toggle("menu-open", chat.task_id === menu.id);
   row.classList.toggle("queued", Boolean(queued));
-  const unread = chatUnread(chat) && !queued;
+  const unread = chatUnread(chat);
   row.classList.toggle("unread", unread);
   const main = textNode("button", "", "row-main");
   main.type = "button";
@@ -390,9 +406,7 @@ function renderRow(chat, queued = null) {
     textNode(
       "span",
       queued
-        ? queued.position === 1
-          ? "Next in queue"
-          : `In queue · ${queued.position} of ${state.queue.length}`
+        ? queueWords(chat, queued)
         : chat.permission_required ? "Permission needed" : labels[chat.status] || chat.status,
       queued || chat.status === "waiting_for_input" || chat.permission_required ? "waiting" : "",
     ),
@@ -405,7 +419,10 @@ function renderRow(chat, queued = null) {
   );
   main.append(meta);
   // One line for each chat: the last answer is the tooltip instead of a second line.
-  main.title = `${title} - ${main.querySelector(".row-preview").textContent}`;
+  // For a queued message the tooltip also says what it waits for, because the row shows only a dot for that.
+  main.title = [title, queued && queueWords(chat, queued), main.querySelector(".row-preview").textContent]
+    .filter((part) => part !== null)
+    .join(" - ");
   // On a phone the side bar stays open, so the owner can look at several chats; its scrim or the close button shuts it.
   main.onclick = () => selectChat(chat.task_id, false, true);
   row.append(main);
