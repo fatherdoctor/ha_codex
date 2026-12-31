@@ -136,7 +136,7 @@ Retired models still map cleanly when saved in settings, chats, or schedules: `g
 - `low`, `medium`, `high`, `xhigh`, `max`, `ultra`: Specific reasoning levels. Choosing `medium` applies it across all models, including your account default. Higher levels are usually slower and use more quota.
 - `custom`: Uses the lowercase level typed in **Custom reasoning effort (when Reasoning effort is Custom)** (`model_reasoning_effort`). Non-plain values fall back to `medium`.
 
-Any level a model doesn't support falls back to `medium`. A level picked inside a chat overrides this setting, and **Model pin** doesn't restrict reasoning effort.
+Any level a model doesn't support falls back to `medium`, or to the model's first level if it has no `medium`. A level picked inside a chat overrides this setting, and **Model pin** doesn't restrict reasoning effort.
 
 `model_reasoning_effort` is free text and ships as `medium`. While **Reasoning effort** is **Account default**, any value other than `medium` saved in `model_reasoning_effort` still applies to supported models; set it back to `medium` to follow your account. Most bundled models support `ultra`. Check the chat page picker for per-model levels ([Per-conversation model and reasoning](#per-conversation-model-and-reasoning)) or see the [Codex models guide](https://learn.chatgpt.com/docs/models).
 
