@@ -1,4 +1,5 @@
-// Check that an on-screen keyboard does not cover the message box or the GitHub token field, and what Enter does.
+// Check that an on-screen keyboard does not cover the message box, the list of commands or the GitHub token field,
+// and what Enter does.
 // Run against web_fixture.py; browser_smoke.cjs calls it. A browser cannot open a real
 // keyboard, so each case gives a viewport a smaller visible height, the way an iPad does
 // while its keyboard is open, and sends the events that come with it.
@@ -37,6 +38,20 @@ function appHeight(frame) {
   return frame.locator(".app").evaluate((el) => el.getBoundingClientRect().height);
 }
 
+/** The host page of a frame: the same origin as the chat page, as Home Assistant's ingress does. */
+const HOST_PAGE =
+  '<!doctype html><body style="margin:0"><iframe src="/preview/" style="border:0;width:100vw;height:100vh;display:block"></iframe></body>';
+
+/** Open the chat page in a frame of a host page, as the Home Assistant app does; give back that frame. */
+async function openInFrame(context, page) {
+  await context.route(`${ORIGIN}/keyboard-host.html`, (route) =>
+    route.fulfill({ contentType: "text/html", body: HOST_PAGE }),
+  );
+  await page.goto(`${ORIGIN}/keyboard-host.html`);
+  await page.frameLocator("iframe").locator(".chat-row").first().waitFor({ state: "attached" });
+  return page.frames().find((candidate) => candidate !== page.mainFrame());
+}
+
 /** The page opened alone, as in a browser: the message box moves above the keyboard and back. */
 async function checkPage(browser, output, errors) {
   const context = await browser.newContext({ viewport: IPAD, hasTouch: true });
@@ -65,20 +80,10 @@ async function checkPage(browser, output, errors) {
 async function checkFrame(browser, output, errors) {
   const context = await browser.newContext({ viewport: IPAD, hasTouch: true });
   await context.addInitScript(fakeViewport, true);
-  // The host page has the same origin as the chat page, as Home Assistant's ingress does.
-  await context.route(`${ORIGIN}/keyboard-host.html`, (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: '<!doctype html><body style="margin:0"><iframe src="/preview/" style="border:0;width:100vw;height:100vh;display:block"></iframe></body>',
-    }),
-  );
   const page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(`${ORIGIN}/keyboard-host.html`);
-  const chat = page.frameLocator("iframe");
-  await chat.locator(".chat-row").first().waitFor({ state: "attached" });
-  const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-  frame.on("pageerror", (error) => errors.push(error.message));
+  const chat = await openInFrame(context, page);
+  chat.on("pageerror", (error) => errors.push(error.message));
   const visible = IPAD.height - KEYBOARD;
 
   await chat.locator("#message").focus();
@@ -100,7 +105,7 @@ async function checkFrame(browser, output, errors) {
   // A larger keyboard than the dialog's height leaves room for, with Settings scrolled to its top:
   // the field is then below the part in view, so only the scroll on focus can show it.
   const tokenVisible = IPAD.height - TOKEN_KEYBOARD;
-  const offset = await frame.evaluate(() => {
+  const offset = await chat.evaluate(() => {
     const settings = document.getElementById("settings");
     const field = document.getElementById("github-token-value");
     field.focus({ preventScroll: true });
@@ -178,6 +183,131 @@ async function checkTallBox(browser, output, errors) {
   await page.waitForFunction(() => !state.busy && !document.getElementById("message").value);
   assert((await boxPlace(page)).height < 60, "the box is not small after Send");
   await context.close();
+}
+
+// Where the list of commands stays: [name, viewport, the text size saved on this device, in a frame, keyboard
+// covered, a photo attached]. 250 px of keyboard on the 320 px phone leaves less room than three rows: the list then
+// keeps three and scrolls.
+const SLASH_SCREENS = [
+  ["phone", { width: 390, height: 844 }, "", false, KEYBOARD, false],
+  ["phone in the frame", { width: 390, height: 844 }, "", true, KEYBOARD, false],
+  ["phone with a photo attached", { width: 390, height: 844 }, "", false, KEYBOARD, true],
+  ["320 px at the largest text", { width: 320, height: 568 }, "largest", false, 250, false],
+  ["320 px at the largest text, in the frame", { width: 320, height: 568 }, "largest", true, 250, false],
+];
+// A photo for the pending row above the message box. The bytes need not be a picture the browser can decode: the page
+// keeps the row, and its image is 40 px by the page's CSS whatever the bytes hold, and this check measures the row.
+const PHOTO = { name: "photo.gif", mimeType: "image/gif", buffer: Buffer.from("a photo for the pending row") };
+// A saved chat of the fixture that is idle, so the list holds every command of the page.
+const SLASH_CHAT = "preview-01";
+// The share of the page the list takes with no keyboard, and the most of it (chat-dialogs.css).
+const SLASH_SHARE = 0.45;
+const SLASH_MAX = 320;
+
+/** Where the list of commands is, and how its rows are, in the coordinates of the page it is in. */
+function slashPlace(view) {
+  return view.evaluate(() => {
+    const list = document.getElementById("slash-popover");
+    const box = list.getBoundingClientRect();
+    const first = list.firstElementChild;
+    return {
+      top: box.top,
+      bottom: box.bottom,
+      height: box.height,
+      rows: list.children.length,
+      row: first ? first.getBoundingClientRect().height : 0,
+      scrolls: list.scrollHeight > list.clientHeight,
+      boxTop: document.getElementById("message").getBoundingClientRect().top,
+    };
+  });
+}
+
+/** Scroll the list to its first or its last row, and say whether the whole row is in the list's own box. */
+function slashRowInSight(view, last) {
+  return view.evaluate((last) => {
+    const list = document.getElementById("slash-popover");
+    const row = last ? list.lastElementChild : list.firstElementChild;
+    list.scrollTop = last ? list.scrollHeight : 0;
+    const box = list.getBoundingClientRect();
+    const place = row.getBoundingClientRect();
+    return place.top >= box.top - 0.5 && place.bottom <= box.bottom + 0.5;
+  }, last);
+}
+
+/** The height 100dvh gives on this page, in CSS pixels: the height the list takes its share of. */
+function pageHeight(view) {
+  return view.evaluate(() => {
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:absolute;visibility:hidden;height:100dvh";
+    document.body.append(probe);
+    const height = probe.getBoundingClientRect().height;
+    probe.remove();
+    return height;
+  });
+}
+
+/**
+ * The list of commands above the message box, with a keyboard open, also with a photo attached: it stays on the page,
+ * above the message box, and it scrolls inside itself down to its first and its last row. With the keyboard closed it
+ * is as high as before.
+ */
+async function checkSlashFits(browser, errors) {
+  for (const [name, viewport, size, inFrame, covered, photo] of SLASH_SCREENS) {
+    const label = `${name}, ${covered} px of keyboard`;
+    const context = await browser.newContext({ viewport, hasTouch: true, isMobile: viewport.width < 800 });
+    await context.addInitScript(fakeViewport, inFrame);
+    // A device keeps the text size it chose; a touch screen starts at Larger, so only the 320 px row saves one.
+    if (size) await context.addInitScript((saved) => localStorage.setItem("codex-text-size", saved), size);
+    // The hint of a missing AGENTS.md is a block of its own above the message box; with the instructions in place the
+    // message box is all the room the list has to leave.
+    await context.route("**/agents", (route) =>
+      route.fulfill({ json: { ok: true, exists: true, content: "", notice: "" } }),
+    );
+    const page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(error.message));
+    let view = page;
+    if (inFrame) {
+      view = await openInFrame(context, page);
+      view.on("pageerror", (error) => errors.push(error.message));
+    } else {
+      await page.goto(`${ORIGIN}/preview/`);
+      await page.locator(".chat-row").first().waitFor({ state: "attached" });
+    }
+    await view.waitForFunction(
+      () => !document.getElementById("picker-button").disabled && state.chats.length,
+    );
+    await view.evaluate((id) => selectChat(id), SLASH_CHAT);
+    await view.waitForFunction(() => chatIdle() && !state.busy && !state.loading);
+
+    // The page hides the message box until the sign-in status of the visit comes back.
+    await view.locator("#message").waitFor();
+    await view.locator("#message").focus();
+    if (photo) {
+      await view.locator("#file-input").setInputFiles(PHOTO);
+      // The row of a photo still being read has the same height, so wait for the one that holds the picture.
+      await view.locator("#pending-files .pending-file img").waitFor();
+    }
+    await page.evaluate((covered) => window.openKeyboard(covered), covered);
+    await view.locator("#message").fill("/");
+    const open = await slashPlace(view);
+    assert(open.top >= 0, `${label}: the list starts above the page, at ${open.top}`);
+    assert(open.bottom <= open.boxTop, `${label}: the list ends below the message box, at ${open.bottom}`);
+    assert(open.rows >= 5, `${label}: the list holds ${open.rows} commands`);
+    assert(open.height >= 3 * open.row, `${label}: the list is ${open.height} px, less than three rows`);
+    assert(open.scrolls, `${label}: the list of ${open.rows} rows does not scroll inside itself`);
+    assert.equal(await slashRowInSight(view, false), true, `${label}: the first command is out of sight`);
+    assert.equal(await slashRowInSight(view, true), true, `${label}: the last command is out of sight`);
+
+    await page.evaluate(() => window.openKeyboard(0));
+    const closed = await slashPlace(view);
+    // With no keyboard the list is as high as before: 320 px, or 45 % of the page when that is less.
+    const today = Math.min(SLASH_MAX, SLASH_SHARE * (await pageHeight(view)));
+    assert(
+      Math.abs(closed.height - today) < 1.5,
+      `${label}: with no keyboard the list is ${closed.height} px, not the ${today} px of today`,
+    );
+    await context.close();
+  }
 }
 
 // The pointer decides what Enter does, so each kind has a narrow and a wide window.
@@ -289,6 +419,7 @@ async function checkEnter(browser, errors) {
 module.exports = async function testKeyboard(browser, output, errors) {
   await checkPage(browser, output, errors);
   await checkTallBox(browser, output, errors);
+  await checkSlashFits(browser, errors);
   await checkEnter(browser, errors);
   await checkFrame(browser, output, errors);
 };

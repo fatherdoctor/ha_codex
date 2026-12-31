@@ -325,6 +325,15 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   padding: 6px;
   z-index: 15;
 }
+/* While a keyboard is open the list takes the room that is left above the message box, the way the dialog rules at
+ * the top of this file take the room that is left above the keyboard: keyboard.js sets --visible-height and
+ * data-keyboard while a keyboard covers the bottom of the page, and takes both away again. The room is 250 px: the
+ * message box with the area around it at the largest text (about 140 px), a line of notice above it (about 35 px), a
+ * photo the owner attached (60 px), and the gap the list leaves. Where that leaves less than three rows, the list
+ * keeps three of them and scrolls inside itself. With no keyboard the rule above stands and the list is as it was. */
+:root[data-keyboard="open"] .slash-popover {
+  max-height: min(320px, 45dvh, max(146px, var(--visible-height) - 250px));
+}
 .slash-option {
   display: flex;
   flex-wrap: wrap;
