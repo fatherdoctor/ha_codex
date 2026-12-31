@@ -1,8 +1,10 @@
 """The instructions, exchange details, and fixed texts the worker gives Codex and stores for each turn.
 
-This module never imports server: RunWords receives small reader functions that read the worker's names at the moment
-of the call, so a test that replaces a name on server reaches this code too. The built-in instructions and the working
-folder come from the worker's StartFiles instance, and exchange_info_cache stays in the worker's state.
+This module never imports server. RunWords calls its own methods directly, and the plain functions of task_records and
+uploads for the chat's files folder, the private writable root and an attachment's folder. The task folders, the task
+root and the saved exchange-info revision go through the worker's TaskStore. The built-in instructions and the working
+folder come from the worker's StartFiles instance, and exchange_info_cache stays in the worker's state. The other
+inputs are small reader functions that read the worker's names at the moment of the call.
 """
 from __future__ import annotations
 
@@ -12,7 +14,10 @@ from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
 import scheduling
+import task_records
+import uploads
 from start_files import StartFiles, open_plain_file
+from task_store import TaskStore
 from worker_state import WorkerPaths, WorkerState
 
 SCHEDULING_PARAGRAPH = 'Use the codex_scheduling tools to propose a recurring or one-off run and to list the saved schedules. A one-off run (kind once) is on when you save it and runs in this chat at its time. A recurring proposal stays disabled until an administrator approves it on the Codex page; never claim it is scheduled until its approved and enabled state is read back. Give the owner every time in the Home Assistant time zone, as next_run shows, never in UTC. These tools cannot answer native approval requests.'
@@ -57,38 +62,24 @@ class RunWords:
         *,
         paths: WorkerPaths,
         state: WorkerState,
+        store: TaskStore,
         start_files: StartFiles,
-        attachment_base: Callable[[str, dict[str, Any]], Path],
         old_config_root: Callable[[], Path],
         page_instructions_template: Callable[[], str],
-        chat_files_dir: Callable[[str], Path],
-        private_writable_root: Callable[[Path], bool],
         ha_docs: Callable[[], Any],
         github_service: Callable[[], Any],
         ha_data: Callable[[], Any],
-        update_task: Callable[..., Any],
-        attached_image_note_fn: Callable[[str], str],
-        backup_instructions_fn: Callable[[Path | None], str],
-        build_page_instructions_fn: Callable[[], str],
-        exchange_info_fn: Callable[..., dict[str, str]],
     ) -> None:
-        """Keep the readers; each reads the name in server.py at the moment of the call."""
+        """Keep the worker's objects and the readers; each reader reads the name in server.py at the moment of the call."""
         self._paths = paths
         self._state = state
+        self._store = store
         self._start_files = start_files
-        self._attachment_base = attachment_base
         self._old_config_root = old_config_root
         self._page_instructions_template = page_instructions_template
-        self._chat_files_dir = chat_files_dir
-        self._private_writable_root = private_writable_root
         self._ha_docs = ha_docs
         self._github_service = github_service
         self._ha_data = ha_data
-        self._update_task = update_task
-        self._attached_image_note_fn = attached_image_note_fn
-        self._backup_instructions_fn = backup_instructions_fn
-        self._build_page_instructions_fn = build_page_instructions_fn
-        self._exchange_info_fn = exchange_info_fn
 
     def _document_attachment_note(self, task_id: str, turn: dict[str, Any]) -> str:
         """Name only documents contained in this task's attachment folder."""
@@ -96,7 +87,7 @@ class RunWords:
         for item in turn.get('prompt_attachments') or []:
             if item.get('kind') != 'file':
                 continue
-            base = self._attachment_base(task_id, item).resolve()
+            base = uploads.attachment_base(self._paths, self._store.task_dir, task_id, item).resolve()
             path = (base / str(item.get('path') or '')).resolve()
             if path.is_relative_to(base) and path.is_file():
                 documents.append(json.dumps(str(path)))
@@ -189,8 +180,8 @@ class RunWords:
 
     def chat_files_note(self, task_id: str) -> str:
         """Name the folder for files the person can download from this chat, when the worker made it."""
-        folder = self._chat_files_dir(task_id)
-        if not self._private_writable_root(folder):
+        folder = task_records.chat_files_dir(self._store.task_dir(task_id))
+        if not task_records.private_writable_root(folder, self._store.root):
             return ""
         return (f"Save a file made for the person to download in {folder}/ and link it with its full path, for "
                 f"example [report.xlsx]({folder}/report.xlsx). Only a link into that folder becomes a download.")
@@ -221,16 +212,16 @@ class RunWords:
         info = {
             "task_id": task_id,
             "permissions": permissions,
-            "backups": self._backup_instructions_fn(backup_dir).strip()
+            "backups": self.backup_instructions(backup_dir).strip()
             or "This message has no backup folder. Make no backup copies.",
             "owner_instructions": self.owner_instructions_note(),
-            "attachments": self._attached_image_note_fn(task_id).strip(),
+            "attachments": self.attached_image_note(task_id).strip(),
             "files": self.chat_files_note(task_id),
             "documentation": self._ha_docs().note().strip(),
             "github": self._github_service().prompt_note().strip(),
         }
         if include_rules:
-            info["rules"] = self._build_page_instructions_fn()
+            info["rules"] = self.build_page_instructions()
         return {key: value for key, value in info.items() if value}
 
     def session_details_revision(self, base: dict[str, Any]) -> str:
@@ -263,7 +254,8 @@ class RunWords:
             self.owner_instructions_revision(),
             created_at,
             permissions,
-            bool(self._private_writable_root(self._chat_files_dir(task_id))),
+            bool(task_records.private_writable_root(
+                task_records.chat_files_dir(self._store.task_dir(task_id)), self._store.root)),
             docs_sig,
             (self._github_service().current_state(), bool(self._github_service().can_work())),
         )
@@ -283,14 +275,14 @@ class RunWords:
         if entry is not None and entry["sig"] == sig and not include_rules:
             info = dict(entry["base"])
             info["backups"] = (
-                self._backup_instructions_fn(backup_dir).strip()
+                self.backup_instructions(backup_dir).strip()
                 or "This message has no backup folder. Make no backup copies."
             )
-            attachments = self._attached_image_note_fn(task_id).strip()
+            attachments = self.attached_image_note(task_id).strip()
             if attachments:
                 info["attachments"] = attachments
             return SessionDetails(info, entry["revision"])
-        fresh = self._exchange_info_fn(task_id, backup_dir, include_rules=include_rules, permissions=permissions)
+        fresh = self.exchange_info(task_id, backup_dir, include_rules=include_rules, permissions=permissions)
         base = {key: value for key, value in fresh.items() if key not in {"rules", "backups", "attachments"}}
         revision = self.session_details_revision(base)
         with self._state.lock:
@@ -306,7 +298,7 @@ class RunWords:
         older record, so the next message tells Codex again that the details changed.
         """
         if self._ha_data().exchange_info_read(task_id) is not None:
-            self._update_task(task_id, told_exchange_info=revision)
+            self._store.update(task_id, {"told_exchange_info": revision}, touch=True)
 
     def clear_exchange_info_cache(self, task_id: str | None = None) -> None:
         """Drop the cached exchange_info of a deleted chat, or the entire cache when called with no id."""

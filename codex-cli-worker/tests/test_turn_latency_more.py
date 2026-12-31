@@ -142,7 +142,7 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
             approval_params=approval_params,
         )
 
-        with patch.object(server, "exchange_info", wraps=server.exchange_info) as info_spy:
+        with patch.object(server.run_words_engine, "exchange_info", wraps=server.exchange_info) as info_spy:
             with patch.object(server.subprocess, "Popen", return_value=turn1_stub):
                 server.run_task(task_id, "Turn on the office overhead light")
             self._finish_exchange(task_id)

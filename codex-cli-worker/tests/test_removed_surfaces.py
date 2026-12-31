@@ -212,8 +212,8 @@ class HouseRulesTests(unittest.TestCase):
         # AGENTS.md between two messages, so the rules must not depend on the file.
         with tempfile.TemporaryDirectory() as folder, \
              patch.object(server.paths, "agents_path", Path(folder) / "AGENTS.md"), \
-             patch.object(server, "attached_image_note", return_value=""), \
-             patch.object(server, "backup_instructions", return_value=""), \
+             patch.object(server.run_words_engine, "attached_image_note", return_value=""), \
+             patch.object(server.run_words_engine, "backup_instructions", return_value=""), \
              patch.object(server.ha_docs, "note", return_value=""), \
              patch.object(server, "read_options", return_value={}):
             absent = server.exchange_info("synthetic", None, include_rules=True)["rules"]
