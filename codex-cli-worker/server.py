@@ -91,6 +91,7 @@ from exchange_wait import reap_approval_process, stall_summary, terminate_and_re
 from turn_answer import apply_status_calls, end_without_question, parse_final
 from app_paths import OLD_CONFIG_ROOT
 from start_files import OLD_CONTROL_FOLDER_NAME, SCHEDULING_TOOLS, TASK_FOLDER_NAME, TASK_MOVE_STAGING_NAME, StartFiles, open_plain_file  # noqa: F401
+import notices
 from notices import (GITHUB_WAITS, MOBILE_APP_NOTIFY_PREFIX, NEEDS_YES_MAX,  # noqa: F401
                      PERMISSION_REASON_MAX, WAIT_NOTIFY_PREFIX, Notices)
 from codex_checks import CodexChecks
@@ -396,8 +397,6 @@ model_settings_engine = ModelSettings(
     model_efforts=lambda model, wait=False: model_efforts(model, wait=wait),
     model_fast=lambda model: model_fast(model),
     known_efforts=lambda: known_efforts(),
-    unattended_mode=lambda task: unattended_mode(task),
-    unattended_run=lambda task: unattended_run(task),
 )
 model_reasoning_effort = model_settings_engine.model_reasoning_effort
 configured_effort = model_settings_engine.configured_effort
@@ -487,9 +486,7 @@ task_records_engine = TaskRecords(
     utc_now=lambda: utc_now(),
     redact=lambda text: redact(text),
     redact_fn=lambda: redact,
-    task_waits_on_owner=lambda task: task_waits_on_owner(task),
     dismiss_wait_notice_async=lambda task_id: dismiss_wait_notice_async(task_id),
-    current_turn=lambda task: current_turn(task),
     task_mode_settings=lambda task_id, options=None: task_mode_settings(task_id, options),
     current_chat_settings=lambda settings: current_chat_settings(settings),
     task_turns=lambda task: task_turns(task),
@@ -653,11 +650,9 @@ def stdin_reader() -> None:
             handle_stdin_message(payload)
 
 
-# The task sources of unattended work. 'lead' marks a task the lead agent channel started in version 0.3 or
-# earlier; that channel is gone, but such a task may still be in the saved chats and keeps the same limits.
-BACKGROUND_SOURCES = frozenset({'schedule', 'lead'})
 # The notifications (notices.py). Each reader reads the name in server.py at the moment of the call, so a test
-# that replaces a name on server reaches the moved code too.
+# that replaces a name on server reaches the moved code too. The names bound to notices.<name> below are plain
+# functions: the moved modules call them on notices, so a test replaces them there.
 notices_engine = Notices(
     state=state,
     read_options=lambda: read_options(),
@@ -665,25 +660,22 @@ notices_engine = Notices(
     dismiss_persistent_notification=lambda notification_id: dismiss_persistent_notification(notification_id),
     redact=lambda text: redact(text),
     schedule_service=lambda: schedule_service,
-    background_sources=lambda: BACKGROUND_SOURCES,
     notify_fn=lambda *args, **kwargs: notify(*args, **kwargs),
-    background_task_fn=lambda task_id: background_task(task_id),
-    schedule_name_fn=lambda task_id, turn_id: schedule_name(task_id, turn_id),
     notify_question_fn=lambda task_id, turn_id, question, choices: notify_question(task_id, turn_id, question, choices),
     notify_permission_fn=lambda: notify_permission,
 )
 notify = notices_engine.notify
-current_turn = notices_engine.current_turn
+current_turn = notices.current_turn
 exchange_source = notices_engine.exchange_source
-unattended_mode = notices_engine.unattended_mode
+unattended_mode = notices.unattended_mode
 background_task = notices_engine.background_task
-unattended_run = notices_engine.unattended_run
+unattended_run = notices.unattended_run
 needs_yes_steps = notices_engine.needs_yes_steps
 schedule_name = notices_engine.schedule_name
 notify_stopped_early = notices_engine.notify_stopped_early
 notify_task_outcome = notices_engine.notify_task_outcome
 wait_notification_id = notices_engine.wait_notification_id
-task_waits_on_owner = notices_engine.task_waits_on_owner
+task_waits_on_owner = notices.task_waits_on_owner
 dismiss_wait_notice = notices_engine.dismiss_wait_notice
 dismiss_wait_notice_async = notices_engine.dismiss_wait_notice_async
 notify_question = notices_engine.notify_question

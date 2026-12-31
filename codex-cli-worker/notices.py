@@ -1,8 +1,11 @@
 """The Home Assistant notifications the worker sends when a chat waits on its owner, or when a scheduled run stops early.
 
-This module holds the notification helpers and the unattended-run predicates they read. It never imports server:
-Notices receives small reader functions that read the worker's names at the moment of the call, so a test that replaces
-a name on server reaches this code too. The notification lock and the chats stay in server.py.
+This module holds the notification helpers and the unattended-run predicates they read. It never imports server.
+The predicates that read only a task are plain functions here; other modules call them as notices.<name>, so a test
+replaces one on this module. Notices receives small reader functions for the names it shares with the rest of the
+worker and reads them at the moment of the call, so a test that replaces such a name on server reaches this code too.
+background_task and schedule_name are called through self: a test replaces them on the instance. The notification
+lock and the chats stay in server.py.
 """
 from __future__ import annotations
 
@@ -26,6 +29,59 @@ WAIT_NOTIFY_PREFIX = "codex_cli_wait_"
 PERMISSION_REASON_MAX = 200
 
 
+def has_source(item: dict[str, Any]) -> bool:
+    """Return whether unattended work started this chat or exchange. A person's message has no task_source; a schedule
+    writes its name there, and so did the older channels whose tasks may still be in the saved chats."""
+    return bool(item.get('task_source'))
+
+
+def current_turn(task: dict[str, Any]) -> dict[str, Any]:
+    """Return the chat's current exchange, or an empty dict when its exchange list does not hold it."""
+    return next((item for item in task.get('turns') or [] if item.get('turn_id') == task.get('current_turn_id')), {})
+
+
+def unattended_mode(task: dict[str, Any]) -> str | None:
+    """Return the schedule's saved mode (a key of protected_policy.MODES) for the chat's current exchange, or None.
+
+    A chat that a schedule started is unattended for good. A scheduled run in a
+    chat the owner made marks only its own exchange, so the owner's next message
+    runs in the chat's own mode again. The mode an exchange really runs in comes
+    from exchange_mode: a person's later message runs in the chat's saved mode,
+    also in a chat that a schedule started.
+    """
+    turn = current_turn(task)
+    if has_source(turn):
+        return turn.get('background_mode') or task.get('background_mode') or 'default'
+    if has_source(task):
+        return task.get('background_mode') or 'default'
+    return None
+
+
+def unattended_run(task: dict[str, Any]) -> bool:
+    """Return whether nobody attends the chat's current exchange, so a step that needs a yes is refused at once.
+
+    unattended_mode also holds for a person's later message in a chat that a schedule opened. But a person sent that
+    message and can answer, so it runs in the chat's own mode (exchange_mode) and its requests wait for the answer. In
+    such a chat only the first exchange, or one that carries the source itself, is the schedule's.
+    """
+    if unattended_mode(task) is None:
+        return False
+    turn = current_turn(task)
+    return not turn or has_source(turn) or turn is task['turns'][0]
+
+
+def task_waits_on_owner(task: dict[str, Any] | None) -> bool:
+    """Return whether a chat waits on the owner: a question to answer, or a permission request still pending."""
+    if not task:
+        return False
+    status = task.get("status")
+    if status == "waiting_for_input":
+        return True
+    if status in {"completed", "failed", "cancelled"}:
+        return False
+    return any(isinstance(item, dict) and item.get("status") == "pending" for item in task.get("approvals") or [])
+
+
 class Notices:
     """Notifications for waiting chats and unattended runs."""
 
@@ -38,10 +94,7 @@ class Notices:
         dismiss_persistent_notification: Callable[[str], Any],
         redact: Callable[[str], str],
         schedule_service: Callable[[], Any],
-        background_sources: Callable[[], frozenset[str]],
         notify_fn: Callable[..., None],
-        background_task_fn: Callable[[str], bool],
-        schedule_name_fn: Callable[[str, str], str],
         notify_question_fn: Callable[[str, str, str, list[str]], None],
         notify_permission_fn: Callable[[], Callable[[str, dict[str, Any], threading.Event], None]],
     ) -> None:
@@ -52,10 +105,7 @@ class Notices:
         self._dismiss_persistent_notification = dismiss_persistent_notification
         self._redact = redact
         self._schedule_service = schedule_service
-        self._background_sources = background_sources
         self._notify = notify_fn
-        self._background_task = background_task_fn
-        self._schedule_name = schedule_name_fn
         self._notify_question = notify_question_fn
         self._notify_permission = notify_permission_fn
 
@@ -89,45 +139,13 @@ class Notices:
                 {"title": title, "message": message, "notification_id": notification_id},
             )
 
-    def current_turn(self, task: dict[str, Any]) -> dict[str, Any]:
-        """Return the chat's current exchange, or an empty dict when its exchange list does not hold it."""
-        return next((item for item in task.get('turns') or [] if item.get('turn_id') == task.get('current_turn_id')), {})
-
     def exchange_source(self, task: dict[str, Any]) -> str | None:
         """Return the task_source of the chat's current exchange: the exchange's own, else the chat's."""
-        return self.current_turn(task).get('task_source') or task.get('task_source')
-
-    def unattended_mode(self, task: dict[str, Any]) -> str | None:
-        """Return the schedule's saved mode (a key of protected_policy.MODES) for the chat's current exchange, or None.
-
-        A chat that a schedule started is unattended for good. A scheduled run in a
-        chat the owner made marks only its own exchange, so the owner's next message
-        runs in the chat's own mode again. The mode an exchange really runs in comes
-        from exchange_mode: a person's later message runs in the chat's saved mode,
-        also in a chat that a schedule started.
-        """
-        turn = self.current_turn(task)
-        if turn.get('task_source') in self._background_sources():
-            return turn.get('background_mode') or task.get('background_mode') or 'default'
-        if task.get('task_source') in self._background_sources():
-            return task.get('background_mode') or 'default'
-        return None
+        return current_turn(task).get('task_source') or task.get('task_source')
 
     def background_task(self, task_id: str) -> bool:
         with self._state.lock:
-            return self.unattended_mode(self._state.tasks.get(task_id, {})) is not None
-
-    def unattended_run(self, task: dict[str, Any]) -> bool:
-        """Return whether nobody attends the chat's current exchange, so a step that needs a yes is refused at once.
-
-        unattended_mode also holds for a person's later message in a chat that a schedule opened. But a person sent that
-        message and can answer, so it runs in the chat's own mode (exchange_mode) and its requests wait for the answer. In
-        such a chat only the first exchange, or one that carries the source itself, is the schedule's.
-        """
-        if self.unattended_mode(task) is None:
-            return False
-        turn = self.current_turn(task)
-        return not turn or turn.get('task_source') in self._background_sources() or turn is task['turns'][0]
+            return unattended_mode(self._state.tasks.get(task_id, {})) is not None
 
     def needs_yes_steps(self, records: list[dict[str, Any]]) -> list[dict[str, str]]:
         """Return the first refused steps of a scheduled run, in the plain words of their (redacted) confirmation."""
@@ -152,9 +170,9 @@ class Notices:
         """
         with self._state.lock:
             task = self._state.tasks.get(task_id, {})
-            turn = self.current_turn(task)
+            turn = current_turn(task)
             turn_id, refused = str(turn.get("turn_id") or ""), bool(turn.get("needs_yes"))
-            asked = bool(question) and self.unattended_run(task)
+            asked = bool(question) and unattended_run(task)
             tools = {item.get("tool") for item in task.get("approvals") or []
                      if item.get("status") == "needs_yes" and item.get("turn_id") == turn_id}
         if refused:
@@ -167,7 +185,7 @@ class Notices:
         else:
             return
         notice_id = self.wait_notification_id(task_id)
-        self._notify(title, f"{self._schedule_name(task_id, turn_id)} {text} Task: {task_id}",
+        self._notify(title, f"{self.schedule_name(task_id, turn_id)} {text} Task: {task_id}",
                      notification_id=notice_id, push_tag=notice_id)
 
     def notify_task_outcome(self, task_id, status, summary, turn_id='', question='', choices=None):
@@ -178,7 +196,7 @@ class Notices:
         when a step was refused because it needs a yes or when it ended with a question.
         """
         asked = (question or 'Codex needs your input.') if status == 'needs_input' else ''
-        if self._background_task(task_id):
+        if self.background_task(task_id):
             self.notify_stopped_early(task_id, asked)
             return
         if asked:
@@ -187,17 +205,6 @@ class Notices:
     def wait_notification_id(self, task_id: str) -> str:
         """Return the id of the one notice a waiting chat has."""
         return f"{WAIT_NOTIFY_PREFIX}{task_id}"
-
-    def task_waits_on_owner(self, task: dict[str, Any] | None) -> bool:
-        """Return whether a chat waits on the owner: a question to answer, or a permission request still pending."""
-        if not task:
-            return False
-        status = task.get("status")
-        if status == "waiting_for_input":
-            return True
-        if status in {"completed", "failed", "cancelled"}:
-            return False
-        return any(isinstance(item, dict) and item.get("status") == "pending" for item in task.get("approvals") or [])
 
     def dismiss_wait_notice(self, task_id: str) -> None:
         """Dismiss the notice of a chat that no longer waits, and clear its push on the companion app.
@@ -211,7 +218,7 @@ class Notices:
         notice_id = self.wait_notification_id(task_id)
         with self._state.notification_lock:
             # Read without the worker lock, as still_waiting in notify_question does.
-            if self.task_waits_on_owner(self._state.tasks.get(task_id)):
+            if task_waits_on_owner(self._state.tasks.get(task_id)):
                 return
             self._dismiss_persistent_notification(notice_id)
             service = str(self._read_options().get("notify_service") or "")
@@ -237,7 +244,7 @@ class Notices:
         def still_waiting() -> bool:
             """Whether the question still waits; read without the worker lock, which the caller may hold."""
             task = self._state.tasks.get(task_id)
-            return self.task_waits_on_owner(task) and str((task or {}).get("current_turn_id") or "") == turn_id
+            return task_waits_on_owner(task) and str((task or {}).get("current_turn_id") or "") == turn_id
 
         with self._state.notification_lock:
             if not still_waiting():

@@ -2,8 +2,8 @@
 
 This module never imports server: ModelSettings receives small reader functions that read the worker's names at the
 moment of the call, so a test that replaces a name on server reaches this code too. A call from one method to another
-goes through self: a test replaces such a method on the instance. Built-in model tables, REASONING_EFFORTS, and state
-stay in server.py.
+goes through self: a test replaces such a method on the instance. The unattended-run rules are plain functions of
+notices.py: a test replaces them there. Built-in model tables, REASONING_EFFORTS, and state stay in server.py.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import json
 from typing import Any, Callable
 
 import full_access
+import notices
 import policy as protected_policy
 import task_store
 from worker_constants import (
@@ -40,8 +41,6 @@ class ModelSettings:
         model_efforts: Callable[..., Any],
         model_fast: Callable[[str], bool | None],
         known_efforts: Callable[[], Any],
-        unattended_mode: Callable[[dict[str, Any]], str | None],
-        unattended_run: Callable[[dict[str, Any]], bool],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._paths = paths
@@ -52,8 +51,6 @@ class ModelSettings:
         self._model_efforts = model_efforts
         self._model_fast = model_fast
         self._known_efforts = known_efforts
-        self._unattended_mode = unattended_mode
-        self._unattended_run = unattended_run
 
     def model_reasoning_effort(self, options: dict[str, Any]) -> str:
         """Return the add-on's reasoning effort, falling back to the default.
@@ -367,7 +364,7 @@ class ModelSettings:
         Auto-review or Full access, which only the owner can save.
         """
         chat_mode = task.get('permission_mode') or protected_policy.DEFAULT_MODE
-        mode = (self._unattended_mode(task) if self._unattended_run(task) else None) or chat_mode
+        mode = (notices.unattended_mode(task) if notices.unattended_run(task) else None) or chat_mode
         if mode == protected_policy.FULL_ACCESS_MODE and not full_access.is_on():
             mode = protected_policy.DEFAULT_MODE
         if chat_mode == 'read-only' and mode == protected_policy.DEFAULT_MODE:

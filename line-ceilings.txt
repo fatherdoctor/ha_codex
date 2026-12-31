@@ -1,4 +1,4 @@
 # Every source file stays below 1,000 counted lines (not blank, no comment, no docstring).
 # Files listed here are at or above 1,000 counted lines today and may only shrink.
 # No name joins this list without the owner.
-codex-cli-worker/server.py 1492
+codex-cli-worker/server.py 1480

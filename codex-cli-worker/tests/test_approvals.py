@@ -437,7 +437,8 @@ class ApprovalTests(unittest.TestCase):
                 records = [{**record, "turn_id": "run"} for record in self.records]
                 task = {"task_source": "schedule", "current_turn_id": "run", "approvals": records, "turns": [{"turn_id": "run", "needs_yes": server.needs_yes_steps(records)}]}
                 with patch.dict(server.state.tasks, {"t": task}, clear=True), patch.object(server, "notify") as notify, \
-                        patch.object(server, "schedule_name", return_value="Evening check"):
+                        patch.object(server, "schedule_name", return_value="Evening check"), \
+                        patch.object(server.notices_engine, "schedule_name", return_value="Evening check"):
                     server.notify_task_outcome("t", "completed", "")
                 notify.assert_called_once()
                 self.assertIn(notice, notify.call_args.args[1])
