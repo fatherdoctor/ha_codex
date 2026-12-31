@@ -440,8 +440,60 @@ class MainTests(SyncTestCase):
         integration_sync.main([])  # the app installs its own copy
         integration_sync.main([])  # and finds it current
         dismissed = [p["notification_id"] for path, p in self.posts if path.endswith("persistent_notification/dismiss")]
-        self.assertEqual(dismissed, [integration_sync.NOTICE_KEPT])
+        # The install also clears a failure notice that may be open; each notice is dismissed once.
+        self.assertCountEqual(dismissed, [integration_sync.NOTICE_KEPT, integration_sync.NOTICE_FAILED])
         self.assertNotIn("kept_notice_version", json.loads(self.state.read_text()))
+
+    def test_a_failure_notice_is_removed_once_the_install_works(self):
+        """After each start, only the notices that still apply are open in Home Assistant."""
+        failed, restart = integration_sync.NOTICE_FAILED, integration_sync.NOTICE_RESTART
+        no_copy = (integration_sync.shutil, "copytree")
+        no_read = (integration_sync, "tree_digest")
+        full_disk = (Path, "write_text")  # stops the copy and also the notice record
+        # Each start: what fails in it (None for nothing), whether Home Assistant takes a dismissal, and the
+        # notices open after it. The version before is the app's copy in place at first, or None for no folder.
+        cases = (
+            ("install", None, [(no_copy, True, {failed}), (None, True, {restart})]),
+            ("update", "0.1.0", [(no_copy, True, {failed}), (None, True, {restart})]),
+            ("current copy", "0.2.0", [(no_read, True, {failed}), (None, True, set())]),
+            ("record not saved", "0.1.0", [(full_disk, True, {failed}), (None, True, {restart})]),
+            ("failed dismissal", "0.1.0", [
+                (no_copy, True, {failed}), (None, False, {failed, restart}), (None, False, {failed, restart}),
+                (None, True, {restart}),
+            ]),
+            ("failed dismissal, record not saved", "0.1.0", [
+                (full_disk, True, {failed}), (None, False, {failed, restart}), (None, True, {restart}),
+            ]),
+            ("repeated failure", "0.1.0", [
+                (no_copy, True, {failed}), (no_copy, True, {failed}), (None, True, {restart}),
+                (no_read, True, {failed, restart}), (None, True, {restart}),
+            ]),
+        )
+        for case, before, starts in cases:
+            shutil.rmtree(self.target, ignore_errors=True)
+            self.state.unlink(missing_ok=True)
+            if before:
+                self.make_bundle(before, f"code {before}")
+                self.sync(before)
+            self.make_bundle("0.2.0", "code 0.2.0")
+            shown: set[str] = set()
+            for number, (fault, dismissal_accepted, expected) in enumerate(starts, 1):
+                def post(path, payload, token, accepted=dismissal_accepted, shown=shown):
+                    if path.endswith("persistent_notification/create"):
+                        shown.add(payload["notification_id"])
+                        return True
+                    if accepted:
+                        shown.discard(payload["notification_id"])
+                    return accepted
+
+                with self.subTest(case=case, start=number), \
+                        patch.object(integration_sync, "supervisor_post", side_effect=post):
+                    if fault:
+                        with patch.object(*fault, side_effect=OSError(28, "No space left on device")):
+                            self.assertEqual(integration_sync.main([]), 0)
+                    else:
+                        self.assertEqual(integration_sync.main([]), 0)
+                    self.assertEqual(shown, expected)
 
     def test_a_kept_notice_that_cannot_be_dismissed_is_tried_again(self):
         """If Core refuses the dismissal, the record stays and the next start tries again."""
