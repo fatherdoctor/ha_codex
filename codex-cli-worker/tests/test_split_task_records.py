@@ -130,12 +130,12 @@ class ReplacedNameTests(unittest.TestCase):
             with ExitStack() as stack:
                 stack.enter_context(patch.object(server, "task_root", return_value=tasks_dir))
                 stack.enter_context(patch.object(server.paths, "config_root", config_dir))
-                stack.enter_context(patch.object(server, "get_run_dir", return_value=run_dir))
+                stack.enter_context(patch.object(server.task_records_engine, "get_run_dir", return_value=run_dir))
                 stack.enter_context(patch.object(server.state, "tasks", custom_tasks))
                 stack.enter_context(patch.object(server.state, "lock", spy_lock))
                 stack.enter_context(own_runners(server))
                 stack.enter_context(patch.object(server.state, "running_processes", {}))
-                stack.enter_context(patch.object(server, "simultaneous_chats", return_value=3))
+                stack.enter_context(patch.object(server.model_settings_engine, "simultaneous_chats", return_value=3))
                 stack.enter_context(patch.object(server, "redact", lambda text: text.replace(value, "[masked]")))
 
                 self.assertEqual(server.get_task_dir("chat-1"), tasks_dir / "chat-1")
@@ -251,7 +251,7 @@ class LegacyRecordAndSnapshotTests(unittest.TestCase):
 
             stack.enter_context(patch.object(server.paths, "config_root", config_dir))
             stack.enter_context(patch.object(server, "task_root", return_value=tasks_dir))
-            stack.enter_context(patch.object(server, "get_run_dir", return_value=run_dir))
+            stack.enter_context(patch.object(server.task_records_engine, "get_run_dir", return_value=run_dir))
 
             snapshot = server.create_snapshot("chat-1")
             self.assertEqual(list(snapshot.keys()), ["path", "file_count", "created_at"])

@@ -318,6 +318,7 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
             return {"task-1"} if calls <= 2 else set()
 
         with (
+            patch.object(server.task_records_engine, "_active_task_ids_locked", side_effect=changing_active_ids),
             patch.object(server, "_active_task_ids_locked", side_effect=changing_active_ids),
             patch.object(server, "codex_login_status", return_value={"status_ok": False}),
             patch.object(server, "usage_status_payload", return_value={"status": "unavailable"}),
