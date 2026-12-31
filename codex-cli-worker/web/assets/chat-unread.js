@@ -282,6 +282,7 @@ function controls() {
   $("send").classList.toggle("queueing", queueing);
   placeStop();
   $("new-chat").disabled = state.busy || state.settingsBusy || chatBatch.busy;
+  if (titleMenus.includes(menu.trigger)) dismissStalePinMenu();
   // A chat that is still waiting for its first message has nothing to pin or rename yet, as in the list.
   for (const button of titleMenus)
     button.hidden = !chatOf(state.id) || task?.status === "in_queue";
@@ -330,6 +331,12 @@ function chatById(id) {
 /** The chat of a menu: from the sidebar, or the open chat itself when the loaded list does not hold it. */
 function chatOf(id) {
   return chatById(id) || (id && id === state.id ? state.task : null);
+}
+/** A title menu can open before its row loads. Check the offered choice against either source. */
+function dismissStalePinMenu() {
+  if (!menu.id) return;
+  const chat = chatOf(menu.id);
+  if (!chat || Boolean(chat.pinned) === menu.pinChoice) closeChatMenu();
 }
 /** The buttons with three dots that open the open chat's menu, in the title row and in a phone's title row. */
 const titleMenus = [$("title-menu"), $("phone-title-menu")];
@@ -427,6 +434,7 @@ function renderRow(chat, queued = null) {
   main.onclick = () => selectChat(chat.task_id, false, true);
   row.append(main);
   if (selectingChats()) return pickRow(row, main, title);
+  if (titleMenus.includes(menu.trigger)) dismissStalePinMenu();
   // A chat that is still waiting for its first message has nothing to pin or rename yet.
   if (!chatById(chat.task_id)) return row;
   const actions = textNode("button", "⋯", "row-menu");
@@ -448,6 +456,7 @@ function renderRow(chat, queued = null) {
  * focus and an open chat actions menu on the rows that replace the old ones.
  */
 function renderList() {
+  dismissStalePinMenu();
   syncPicks();
   const signature = JSON.stringify([
     state.chats,
