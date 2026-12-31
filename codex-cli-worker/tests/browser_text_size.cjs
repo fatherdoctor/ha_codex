@@ -265,11 +265,13 @@ async function testTextSize(browser, output, errors) {
         animations: "disabled",
       });
     await page.locator("#settings").getByLabel("Normal").check();
-    for (const [part, selector] of SETTINGS_PARTS)
-      assert(
-        Math.abs(largest[part] - (await fontSize(page, selector)) * 1.3) < 0.6,
-        `${name}: the ${part} does not scale`,
-      );
+    for (const [part, selector] of SETTINGS_PARTS) {
+      // On a touch screen a field is never under 16 px, so that a phone does not zoom into it.
+      const isField = await page.locator(selector).first().evaluate((el) => el.matches("input, select, textarea"));
+      const normal = Math.max(touch && isField ? 16 : 0, largest[part] / 1.3);
+      const shown = await fontSize(page, selector);
+      assert(Math.abs(shown - normal) < 0.5, `${name}: the ${part} is ${shown} px at Normal, not ${normal} px`);
+    }
     assert.equal(
       await page.evaluate(() => localStorage.getItem("codex-text-size")),
       "normal",
