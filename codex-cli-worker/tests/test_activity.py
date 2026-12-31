@@ -160,7 +160,7 @@ class ActivityStepTests(unittest.TestCase):
         server.state.tasks["t"]["status"] = "failed"
         server.state.tasks["t"]["summary"] = "Codex timed out after 5 seconds."
         with tempfile.TemporaryDirectory() as folder, patch.object(server.task_store, "atomic_json_write"):
-            with patch.object(server, "task_root", return_value=Path(folder)):
+            with patch.object(server.store, "task_dir", return_value=Path(folder) / "t"):
                 server.finish_activity("t")
         self.assertNotIn("t", server.state.task_activity)
 

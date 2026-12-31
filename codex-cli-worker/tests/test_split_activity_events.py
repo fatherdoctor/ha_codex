@@ -1,6 +1,6 @@
 """The split of the activity event log: activity_events.py never imports server,
-every name a test replaces on server reaches the moved code at the moment of the call,
-and event order, row fields, and value masking stay intact.
+every name a test replaces, on server, on task_records or on the activity instance, reaches the moved code
+at the moment of the call, and event order, row fields, and value masking stay intact.
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
+import task_records  # noqa: E402
 import worker_constants  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
@@ -70,7 +71,7 @@ class ReplacedNameTests(unittest.TestCase):
             stack.enter_context(patch.object(server.paths, "config_root", config_dir))
             stack.enter_context(patch.object(worker_constants, "ACTIVITY_MAX_STEPS", 2))
             stack.enter_context(patch.object(server, "redact", lambda text: text.replace(value, "[custom-mask]")))
-            stack.enter_context(patch.object(server, "write_task_log"))
+            stack.enter_context(patch.object(task_records, "write_task_log"))
             stack.enter_context(patch.object(server, "record_diagnostic"))
 
             server.start_activity("chat-1", turn_id)
@@ -108,13 +109,13 @@ class ReplacedNameTests(unittest.TestCase):
             self.assertEqual(len(stored["steps"]), 3)
 
     def test_replaced_turn_command_and_phase_helpers_reach_record_activity_event(self):
-        """record_activity_event calls the replaced server.turn_command and server.start_phase."""
+        """record_activity_event calls the replaced task_records.turn_command and the instance's start_phase."""
         with ExitStack() as stack:
             stack.enter_context(patch.object(server.state, "task_activity", {}))
             stack.enter_context(patch.object(server, "record_diagnostic"))
-            stack.enter_context(patch.object(server, "turn_command", return_value="review"))
+            stack.enter_context(patch.object(task_records, "turn_command", return_value="review"))
             phases: list[tuple[str, str, str]] = []
-            stack.enter_context(patch.object(server, "start_phase",
+            stack.enter_context(patch.object(server.activity_events_engine, "start_phase",
                                              side_effect=lambda tid, phase, text: phases.append((tid, phase, text))))
 
             server.start_activity("chat-1", "turn-1")
@@ -138,7 +139,7 @@ class EventOrderFieldsAndMaskingTests(unittest.TestCase):
                                                                      "current_turn_id": turn_id}}, clear=True))
             stack.enter_context(patch.object(server, "task_root", return_value=tasks_dir))
             stack.enter_context(patch.object(server, "api_token", return_value=value))
-            stack.enter_context(patch.object(server, "write_task_log"))
+            stack.enter_context(patch.object(task_records, "write_task_log"))
             stack.enter_context(patch.object(server, "record_diagnostic"))
 
             server.start_activity("chat-1", turn_id)
