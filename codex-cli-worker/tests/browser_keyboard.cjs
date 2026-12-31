@@ -305,6 +305,17 @@ async function checkSlashFits(browser, errors) {
     assert.equal(await slashRowInSight(view, false), true, `${label}: the first command is out of sight`);
     assert.equal(await slashRowInSight(view, true), true, `${label}: the last command is out of sight`);
 
+    if (viewport.width === 390 && !photo) {
+      await view.locator("#slash-new").tap();
+      assert.equal(await view.locator("#slash-popover").isHidden(), true, `${label}: the command list stayed open`);
+      assert.equal(await view.locator("#message").inputValue(), "", `${label}: the command did not clear the field`);
+      assert.equal(
+        await view.evaluate(() => document.activeElement === document.getElementById("message")),
+        true,
+        `${label}: the tap took focus from the message box`,
+      );
+      await view.locator("#message").fill("/");
+    }
     await page.evaluate(() => window.openKeyboard(0));
     const closed = await slashPlace(view);
     // With no keyboard the list is as high as before: 320 px, or 45 % of the page when that is less.
