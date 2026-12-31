@@ -414,7 +414,13 @@ class AppServerSession(SessionCards):
                       **{key: carried[key] for key in STEER_TAKES if key in carried}}
             try:
                 request_id = self._request(STEER_REQUEST, params)
-            except (OSError, ValueError) as exc:  # A lost write is a refusal; the reader finds the end of the line.
+            except OSError:
+                request_id = f"{self.request_prefix}-{self._next_id}"
+                self._steers[request_id] = {
+                    "event": threading.Event(), "reply": None, "timed_out": True, "on_late": on_late,
+                }
+                return {"error": {"code": -32000, "message": STEER_NO_ANSWER}}
+            except ValueError as exc:
                 return {"error": {"code": -32000, "message": self.redact(str(exc))}}
             self._steers[request_id] = steer = {
                 "event": threading.Event(), "reply": None, "timed_out": False, "on_late": on_late,

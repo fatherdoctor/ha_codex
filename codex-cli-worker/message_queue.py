@@ -882,18 +882,19 @@ class MessageQueue:
             if record is None or record.get("state") not in (STEER_RESERVED, STEER_UNCONFIRMED):
                 return
             record["state"] = state
+            try:
+                task_dir = self._get_task_dir(task_id)
+                task_dir.mkdir(parents=True, exist_ok=True)
+                task_store.atomic_json_write(task_dir / "task.json", task)
+            except OSError as exc:
+                print(f"Could not save the conversation after a late steer reply for {task_id}: {exc}", flush=True)
+                record["state"] = STEER_UNCONFIRMED
+                state = STEER_UNCONFIRMED
             if queue_id:
                 entry = next((item for item in self._state.message_queue if item["queue_id"] == queue_id), None)
                 marker = entry.get("steer") if isinstance(entry, dict) else None
                 if entry is not None and isinstance(marker, dict) and marker.get("submission_id") == submission_id:
                     put_back = self._apply_steer_queue_outcome_locked(task_id, submission_id, state, entry, task)
-            if task is not None:
-                try:
-                    task_dir = self._get_task_dir(task_id)
-                    task_dir.mkdir(parents=True, exist_ok=True)
-                    task_store.atomic_json_write(task_dir / "task.json", task)
-                except OSError as exc:
-                    print(f"Could not save the conversation after a late steer reply for {task_id}: {exc}", flush=True)
             if self._state.task_activity.get(task_id, {}).get("turn_id") == turn_id:
                 self._record_steer_activity(task_id, submission_id, state, text)
         if put_back:
@@ -911,20 +912,23 @@ class MessageQueue:
                            if item.get("submission_id") == submission_id), None)
             if record is not None and record.get("state") != STEER_RESERVED:
                 return self._steer_outcome_response(task_id, turn_id, record)
-            if record is not None:
-                record["state"] = state
             put_back = False
-            if queue_id:
-                entry = next((item for item in self._state.message_queue if item["queue_id"] == queue_id), None)
-                if entry is not None:
-                    put_back = self._apply_steer_queue_outcome_locked(task_id, submission_id, state, entry, task)
             if record is not None and task is not None:
+                record["state"] = state
                 try:
                     task_dir = self._get_task_dir(task_id)
                     task_dir.mkdir(parents=True, exist_ok=True)
                     task_store.atomic_json_write(task_dir / "task.json", task)
                 except OSError as exc:
                     print(f"Could not save the conversation after a steer delivery for {task_id}: {exc}", flush=True)
+                    record["state"] = STEER_UNCONFIRMED
+                    state = STEER_UNCONFIRMED
+            else:
+                state = STEER_UNCONFIRMED
+            if queue_id:
+                entry = next((item for item in self._state.message_queue if item["queue_id"] == queue_id), None)
+                if entry is not None:
+                    put_back = self._apply_steer_queue_outcome_locked(task_id, submission_id, state, entry, task)
             if self._state.task_activity.get(task_id, {}).get("turn_id") == turn_id:
                 self._record_steer_activity(task_id, submission_id, state, text)
         if put_back:

@@ -835,6 +835,64 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         self.assertEqual(server.state.message_queue[0]["steer"]["state"], "unconfirmed")
         bg.assert_not_called()
 
+    def test_write_error_after_delivery_keeps_entry_until_reply(self):
+        self.next_live = lambda: LiveCodex(hold=True, steer_delay=0.3)
+        runner = threading.Thread(target=self.message, daemon=True)
+        runner.start()
+        self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        live = self.spawned[0]
+        [(codex_turn, thread_id)] = live.open_turns.items()
+        task = server.state.tasks["task"]
+        queued = server.app.test_client().post(
+            "/tasks/task/continue", headers={"Authorization": f"Bearer {server.api_token()}"},
+            json={"message": "Check the gate", "queue": True})
+        original = live.write
+
+        def write_then_fail(line):
+            result = original(line)
+            if json.loads(line).get("method") == "turn/steer":
+                raise OSError("write failed")
+            return result
+
+        with patch.object(live, "write", side_effect=write_then_fail):
+            response = self.steer_post("task", task["current_turn_id"], "sub-write",
+                                       queue_id=queued.json["queue_id"], revision=0)
+        self.assertEqual(response.json["state"], "unconfirmed")
+        self.assertEqual(server.state.message_queue[0]["steer"]["state"], "unconfirmed")
+        self.wait_for(lambda: not server.state.message_queue)
+        self.assertEqual(task_store.steer_records(task["turns"][0])[0]["state"], "delivered to the running turn")
+        live.answer(thread_id, codex_turn)
+        runner.join(10)
+
+    def test_failed_turn_save_keeps_the_queued_text(self):
+        self.next_live = lambda: LiveCodex(hold=True)
+        runner = threading.Thread(target=self.message, daemon=True)
+        runner.start()
+        self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        live = self.spawned[0]
+        [(codex_turn, thread_id)] = live.open_turns.items()
+        task = server.state.tasks["task"]
+        queued = server.app.test_client().post(
+            "/tasks/task/continue", headers={"Authorization": f"Bearer {server.api_token()}"},
+            json={"message": "Check the gate", "queue": True})
+        original = task_store.atomic_json_write
+
+        def fail_delivery(path, data):
+            records = task_store.steer_records(data.get("turns", [{}])[0]) if isinstance(data, dict) else []
+            if records and records[0].get("state") == "delivered to the running turn":
+                raise OSError("save failed")
+            return original(path, data)
+
+        with patch.object(task_store, "atomic_json_write", side_effect=fail_delivery):
+            response = self.steer_post("task", task["current_turn_id"], "sub-save",
+                                       queue_id=queued.json["queue_id"], revision=0)
+        self.assertEqual(response.json["state"], "unconfirmed")
+        saved = json.loads(server.paths.message_queue_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved[0]["steer"]["state"], "unconfirmed")
+        self.assertEqual(saved[0]["message"], "Check the gate")
+        live.answer(thread_id, codex_turn)
+        runner.join(10)
+
     def test_a_late_acceptance_after_timeout_is_reconciled(self):
         """A steer wait times out as unconfirmed; when Codex's acceptance arrives later on the running turn, it is
         retained, the source turn and activity update to delivered, and the unconfirmed queue entry is consumed."""
