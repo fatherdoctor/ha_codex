@@ -465,7 +465,7 @@ main > .chat-header h1 {
 .chats-card #list-empty {
   padding: 4px 14px 10px;
 }
-/* A flat row: icon, title on one line, age at the right, the menu on hover or focus. */
+/* A flat row: icon, title on one line, age at the right, the menu on hover or focus. A queued row has more lines (below). */
 .chats-card .chat-row {
   margin: 0;
   border-radius: 0;
@@ -534,6 +534,43 @@ main > .chat-header h1 {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+}
+/*
+ * A queued row has two more lines under its title: the message, and in words what it waits for. The date stays in a
+ * column of its own at the right, so the menu button takes its place as in the other rows and covers no text.
+ */
+.chats-card .queued .row-main {
+  align-content: center;
+  row-gap: 2px;
+  padding-block: 6px;
+}
+.chats-card .queued .row-meta {
+  display: contents;
+}
+.chats-card .queued .row-title,
+.chats-card .queued .row-preview,
+.chats-card .queued .row-meta > .waiting {
+  grid-column: 1;
+}
+.chats-card .queued .row-preview,
+.chats-card .queued .row-meta > .waiting {
+  display: block;
+  /* 26px = the title's 18px icon and its 8px gap. */
+  margin: 0 0 0 26px;
+}
+.chats-card .queued .row-meta > .waiting {
+  position: static;
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: none;
+  font-size: inherit;
+  line-height: 1.4;
+  white-space: normal;
+  clip-path: none;
+}
+.chats-card .queued .row-meta > span:last-child {
+  grid-area: 1 / 2 / span 3;
 }
 .chats-card .row-menu {
   top: 50%;

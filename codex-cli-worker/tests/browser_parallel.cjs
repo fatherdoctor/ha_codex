@@ -1,11 +1,31 @@
 // Two chats that work at the same time, on a phone and on a computer: each has its own dot, working line and Stop, and
-// the box of an idle chat adds to the queue only when the worker says that it is full.
+// the box of an idle chat adds to the queue only when the worker says that it is full. A queued row says what it waits for.
 // Run with tests/web_fixture.py serving the page; the chats are answers mocked here. Every name is synthetic.
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 
 const CHATS = ['chat-a', 'chat-b', 'chat-c'];
 const TIME = '2026-12-01T12:00:00Z';
+
+// What the rows of the queue say. `asks` is what chat-a wants from the user; a follow-up was sent while its chat worked,
+// an answer was sent to the question that waits.
+const FOLLOW_UP = {task_id: 'chat-a', message: 'Then dim the hall', sent_during_turn_id: '0'.repeat(32)};
+const ANSWER = {task_id: 'chat-a', message: 'The porch lamp', answers_turn_id: '0'.repeat(32)};
+const QUEUE_ROWS = [
+  {name: 'a question holds a follow-up', working: ['chat-b'], asks: 'question', held: true,
+    queue: [FOLLOW_UP], says: ['Needs your reply']},
+  {name: 'a permission holds a follow-up', working: ['chat-a', 'chat-b'], asks: 'permission', held: true,
+    queue: [FOLLOW_UP], says: ['Permission needed']},
+  {name: 'an answer is queued', working: ['chat-b'], asks: 'question',
+    queue: [ANSWER], says: ['Next in queue']},
+  {name: 'an answer is queued after a follow-up', working: ['chat-b'], asks: 'question',
+    queue: [FOLLOW_UP, ANSWER], says: ['Sent after your answer', 'In queue · 2 of 2']},
+  {name: 'a follow-up waits for its working chat', working: ['chat-a', 'chat-b'],
+    queue: [FOLLOW_UP], says: ['Next in queue']},
+  {name: 'an ordinary queue', working: ['chat-b'],
+    queue: [{task_id: 'chat-a', message: 'Close the blinds'}, {task_id: 'chat-c', message: 'Water the garden'}],
+    says: ['Next in queue', 'In queue · 2 of 2']},
+];
 
 /** A worker with three chats. `working` holds the ids that work; `places` is how many can. An old one names one chat. */
 class MockWorker {
@@ -14,15 +34,24 @@ class MockWorker {
   }
 
   reset(working, {places = 2, old = false} = {}) {
-    Object.assign(this, {working, places, old, queue: [], sent: [], stopped: []});
+    Object.assign(this, {working, places, old, queue: [], sent: [], stopped: [], asks: null, unread: []});
+  }
+
+  /** Put one message in the queue, behind the others. */
+  enqueue(fields) {
+    this.queue = [...this.queue, {queue_id: `entry-${this.queue.length}`, title: `Synthetic ${fields.task_id}`,
+      position: this.queue.length + 1, created_at: TIME, updated_at: TIME, prompt_attachments: [], ...fields}];
   }
 
   task(id) {
-    const status = this.working.includes(id) ? 'running' : 'completed';
+    const asks = id === 'chat-a' ? this.asks : null;
+    const status = asks === 'question' ? 'waiting_for_input' : this.working.includes(id) ? 'running' : 'completed';
+    const question = asks === 'question' ? 'Which lamp do you mean?' : '';
     const turn = {turn_id: String(CHATS.indexOf(id)).repeat(32), message: `Message of ${id}`, status, created_at: TIME,
-      summary: status === 'running' ? '' : `Answer of ${id}`};
+      summary: status === 'running' ? '' : `Answer of ${id}`, question};
     return {task_id: id, title: `Synthetic ${id}`, status, created_at: TIME, updated_at: TIME, summary: turn.summary,
-      question: '', pinned: false, archived: false, can_continue: true, permission_required: false,
+      question, pinned: false, archived: false, can_continue: true, permission_required: asks === 'permission',
+      unread: this.unread.includes(id),
       history_incomplete: false, turns: [turn], current_turn_id: turn.turn_id,
       queued_message: this.queue.find(entry => entry.task_id === id) || null};
   }
@@ -40,8 +69,8 @@ class MockWorker {
       this.working = [...this.working, id];
       return {ok: true, task_id: id, status: 'queued'};
     }
-    this.queue = [...this.queue, {queue_id: `entry-${this.queue.length}`, task_id: id, title: `Synthetic ${id}`,
-      message: body.message, position: this.queue.length + 1, created_at: TIME, updated_at: TIME, prompt_attachments: []}];
+    const during = this.working.includes(id) ? {sent_during_turn_id: this.task(id).current_turn_id} : {};
+    this.enqueue({task_id: id, message: body.message, ...during});
     return {ok: true, task_id: id, status: 'in_queue'};
   }
 
@@ -149,6 +178,43 @@ class MockWorker {
       worker.reset([], {places: 1, old: true});
       await open('chat-c');
       assert.deepEqual(await look(), idle, `${width} older worker, nothing works`);
+
+      // Each row of the queue says what its message waits for, and keeps the message and the mark of an unseen answer.
+      for (const {name, working, asks = null, held = false, queue, says} of QUEUE_ROWS) {
+        worker.reset(working);
+        Object.assign(worker, {asks, unread: ['chat-a']});
+        for (const entry of queue) worker.enqueue(entry);
+        await open('chat-b');
+        await page.evaluate(() => loadList());
+        const rows = await page.$$eval('.chat-row.queued', found => {
+          // Text that a user can read: not hidden, clipped away or shrunk to a dot.
+          const readable = element => {
+            const {width: wide, height: high} = element.getBoundingClientRect();
+            const {clipPath, fontSize} = getComputedStyle(element);
+            return wide >= 40 && high >= 10 && clipPath === 'none' && parseFloat(fontSize) >= 10;
+          };
+          return found.map(row => {
+            const words = row.querySelector('.row-meta > span');
+            const preview = row.querySelector('.row-preview');
+            return {
+              says: words.textContent,
+              message: preview.textContent,
+              marked: Boolean(row.querySelector('.unread-dot')),
+              wordsReadable: readable(words) && words.scrollWidth <= words.clientWidth,
+              messageReadable: readable(preview),
+            };
+          });
+        });
+        assert.deepEqual(rows, queue.map((entry, index) => ({
+          says: says[index], message: entry.message, marked: entry.task_id === 'chat-a',
+          wordsReadable: true, messageReadable: true,
+        })), `${width} ${name}`);
+        if (!held) continue;
+        // In the chat itself, the line under the message does not promise a start when another chat finishes.
+        await open('chat-a');
+        assert.notEqual(await page.locator('#queued-note').textContent(), 'Starts when a chat finishes.',
+          `${width} ${name}: waiting line`);
+      }
 
       assert.deepEqual(errors, [], `${width} page errors`);
       await page.close();

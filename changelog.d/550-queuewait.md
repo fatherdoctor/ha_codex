@@ -1,0 +1,1 @@
+**A queued message says when it waits for your answer or your permission.** Before, its row in the chat list showed no words, and its tooltip said **Next in queue** although nothing could start until you replied. The row now shows the message and what it waits for, and keeps the mark of an answer you have not seen.
