@@ -169,7 +169,7 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
             server.state.active_task_runners.discard(busy_id)
             runner.reset_mock()
 
-            with patch.object(server, "_write_uploaded_document", side_effect=OSError("disk full")):
+            with patch.object(server.uploads_engine, "_write_uploaded_document", side_effect=OSError("disk full")):
                 failed = self.client.post(
                     "/tasks",
                     json={"prompt": "With upload", "attachments": attachments},
