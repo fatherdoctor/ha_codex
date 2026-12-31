@@ -228,19 +228,19 @@ def sync(bundled: Path, target: Path, backup: Path, app_version: str, work: Path
     owner = ownership(target)
     if owner not in ("none", "app"):
         return SyncResult("foreign", version, installed_version, detail=owner)
-    digest = tree_digest(bundled)
-    if owner == "app" and read_marker(target).get("digest") == digest:
-        return SyncResult("current", version, installed_version)
-
     action = "updated" if owner == "app" else "installed"
     try:
+        digest = tree_digest(bundled)
+        if owner == "app" and read_marker(target).get("digest") == digest:
+            return SyncResult("current", version, installed_version)
+
         work.mkdir(parents=True, exist_ok=recovering)
         target.parent.mkdir(parents=True, exist_ok=True)
         write_bundle(bundled, staging, {"app_version": app_version, "version": version, "digest": digest})
         if action == "updated":
             back_up(target, backup)
         swap_in(staging, target, old)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         if recovering or isinstance(exc, RestoreFailed):
             shutil.rmtree(staging, ignore_errors=True)
             return SyncResult("restore_failed", version, installed_version, detail=str(exc))

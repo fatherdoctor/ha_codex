@@ -399,6 +399,17 @@ class MainTests(SyncTestCase):
                     self.assertEqual((folder / "__init__.py").read_text(), "old code")
                     self.assertEqual(json.loads((folder / MARKER).read_text())["version"], "0.1.0")
 
+                if not self.target.exists():
+                    self.posts.clear()
+                    with patch.object(integration_sync, "tree_digest", side_effect=OSError(5, "Input/output error")):
+                        self.assertEqual(integration_sync.main([]), 0)
+                    self.assertEqual(self.notices(), [integration_sync.NOTICE_FAILED])
+                    retry_message = self.posts[-1][1]["message"].lower()
+                    self.assertIn("missing", retry_message)
+                    self.assertIn("before restarting home assistant", retry_message)
+                    self.assertFalse(self.target.exists())
+                    self.assertEqual((old_copy / "__init__.py").read_text(), "old code")
+
                 self.posts.clear()
                 self.assertEqual(integration_sync.main([]), 0)
                 self.assertEqual(self.notices(), [integration_sync.NOTICE_RESTART])
