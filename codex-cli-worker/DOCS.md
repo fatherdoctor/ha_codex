@@ -1,10 +1,10 @@
 # Codex for Home Assistant
 
 Ask Codex in a Home Assistant chat to explain your setup or change its configuration. Full details live in
-[the app reference](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md).
+[the app reference](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md).
 
-This guide belongs to version 0.7.0. The app's **Info** tab shows the version you have. If yours is older, open
-[the guide of your version](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/codex-cli-worker/DOCS.md) and put
+This guide belongs to version 0.8.0-beta.1. The app's **Info** tab shows the version you have. If yours is older, open
+[the guide of your version](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/codex-cli-worker/DOCS.md) and put
 your version in place of the number after `/v`.
 
 ## Install and sign in
@@ -113,9 +113,9 @@ device are named **Codex**).
 
 Installing from the Marketplace or HACS requires a GitHub release that includes `codex_cli.zip`; the app's bundled
 copy doesn't need GitHub. More:
-[the integration README](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/custom_components/codex_cli/README.md),
-[Integration install](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#integration-install),
-and [Codex sign-in](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#codex-sign-in).
+[the integration README](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/custom_components/codex_cli/README.md),
+[Integration install](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#integration-install),
+and [Codex sign-in](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#codex-sign-in).
 
 ### Release verification
 
@@ -190,7 +190,7 @@ If your sign-in needs attention (expired, revoked, no writable repo, or unreacha
 (or persistent notification if no notify service is set), raises a Home Assistant repair, and shows a chat banner until
 fixed. Follow the card's next step (**Sign in**, a new token, or fixing repo access on GitHub; wait for the hourly retry
 if GitHub was unreachable). Only choose **Accept this access** if you meant to change repositories. More:
-[GitHub sign-in](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#github-sign-in).
+[GitHub sign-in](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#github-sign-in).
 
 ### GitHub connected sensor
 
@@ -263,7 +263,7 @@ Commands and file edits also show **Allow for this chat**, which lets Codex repe
 on), the app restarts, or you start a new chat. Switching modes doesn't clear it. If a message runs in its own single-use
 process, the button says **Allow for this message** instead. Of tool requests, only the GitHub ones below offer
 **Allow for this chat**.
-More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#sandbox).
+More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#sandbox).
 
 Question cards with fields or links are also admin-only; forms asking for a date, email, web address, or multiple
 choices from a list are declined automatically.
@@ -279,7 +279,7 @@ GitHub actions follow the mode too:
 Codex can also install, update, start, stop, restart, and uninstall apps (add-ons) for you with the `ha` command in the
 shell. In **Ask for approval**, each of those commands shows a card before it runs because the sandbox has no network.
 Uninstalling an app also deletes its data and settings. More:
-[Managing apps](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#managing-apps-add-ons).
+[Managing apps](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#managing-apps-add-ons).
 
 ## How Codex works with Home Assistant
 
@@ -299,7 +299,7 @@ The chat sandbox has no network, so commands using that key can't reach Home Ass
 with all the Home Assistant and Supervisor access this app has.
 
 Codex edits automations directly in their YAML file and manages apps with `ha`. More:
-[Home Assistant MCP](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#home-assistant-mcp).
+[Home Assistant MCP](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#home-assistant-mcp).
 
 ## Build an automation or add a device
 
@@ -395,7 +395,7 @@ appears above **Settings**.
 - Closing the page leaves the session running until the app restarts or updates. To reopen an earlier terminal chat, exit
   Codex and run `codex resume` (if Home Assistant MCP is on, it gets the same HA tools).
 - Two open windows share the same session. Turn the option off and restart when you're done. More:
-  [Terminal](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#terminal).
+  [Terminal](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#terminal).
 
 ## Your files
 
@@ -416,7 +416,7 @@ appears above **Settings**.
 - Keep your own Home Assistant backups. File copies made before edits can be missing, and `secrets.yaml` and `.storage`
   are never copied. Codex can read and edit both like anything else in `/homeassistant` (its built-in rules tell it to
   keep secrets out of chats, other files, and commits). More:
-  [Backups](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#backups).
+  [Backups](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#backups).
 
 ## Skills
 
@@ -459,19 +459,19 @@ schedule's model at the app's reasoning level.
 - Codex can propose schedules: repeating proposals stay off until an admin approves them under **Settings** >
   **Scheduled runs**, while one-time wakeups run once in the same chat automatically unless paused or deleted there.
 - If a chat is **Read only**, a schedule set to **Ask for approval** still runs read-only. More:
-  [Scheduled runs](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#scheduled-runs).
+  [Scheduled runs](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#scheduled-runs).
 
 ## Local Home Assistant documentation
 
 The app keeps an offline copy of the Home Assistant docs (about 25 MB) and searches it before checking the web. It updates
 when Home Assistant Core updates or every 7 days, and tells Codex which Core version you run. Turn off
 **Local Home Assistant documentation** on the **Configuration** tab to disable it. More:
-[Local Home Assistant documentation](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md).
+[Local Home Assistant documentation](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md).
 
 ## Math in answers
 
 LaTeX equations (`\( \)`, `\[ \]`, or `$$ $$`) render as typeset math; anything the page can't render shows as code.
-More: [Math](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#math).
+More: [Math](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#math).
 
 ## Backups and old chats
 
@@ -481,7 +481,7 @@ More: [Math](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-refer
 - **Delete chats after (days without a message)** removes idle chats after that many days (default `14`; pinned chats
   and chats with approved, active schedules stay, and chats show a warning near the cutoff).
 - **Full backup before every message** archives all of `/homeassistant` before each message (off by default because it's
-  slow). More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#backups).
+  slow). More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#backups).
 
 ## Model and usage
 
@@ -493,7 +493,7 @@ your account, and **minimal** runs as **medium** on bundled models.
 The app includes Codex 0.180.0. New Codex features come with an app update and don't switch on by themselves.
 
 The sidebar shows your remaining 5-hour and 7-day ChatGPT usage with reset times (some plans show weekly only). More:
-[Model](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#model).
+[Model](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#model).
 
 ## What the sandbox still keeps back
 
@@ -508,7 +508,7 @@ every file read-only; **Allow once** lets one action through, and the [terminal]
   inside those roots is read-only (so `/homeassistant/.git` asks first, while `/share/<repository>/.git` is writable).
   `/media/.agents` is writable on its own.
 
-More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#sandbox).
+More: [Sandbox](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#sandbox).
 
 ## Get help
 
@@ -517,5 +517,5 @@ Home Assistant** > three-dot menu of the **Codex** entry > **Download diagnostic
 codes, account details, personal info), and
 [open an issue](https://github.com/fatherdoctor/ha_codex/issues/new/choose). If [Install and sign in](#install-and-sign-in)
 failed, say which step stopped and what the log or screen showed. More:
-[Reporting a bug](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md#reporting-a-bug) and
-[the app reference](https://github.com/fatherdoctor/ha_codex/blob/v0.7.0/docs/app-reference.md).
+[Reporting a bug](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#reporting-a-bug) and
+[the app reference](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md).

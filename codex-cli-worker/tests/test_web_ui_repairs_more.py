@@ -61,6 +61,25 @@ console.log(JSON.stringify(ctx.__out));
 """)
         self.assertEqual(result["effort"], "medium")
 
+    def test_effective_effort_of_a_model_without_medium(self):
+        result = run_js(r"""
+const ctx = createDom();
+loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js", "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js", "chat-connections_parts.js", "chat-compose.js"]);
+vm.runInContext(`
+  state.catalog = { defaults: { reasoning_effort: "medium" }, models: [
+    { id: "m1", label: "M1", efforts: ["high", "max"] },
+    { id: "m2", label: "M2", efforts: ["low", "medium"] },
+  ] };
+  globalThis.__out = {
+    without: effectiveEffort({ model: "m1", reasoning_effort: "low", fast: null }),
+    offered: effectiveEffort({ model: "m1", reasoning_effort: "max", fast: null }),
+    medium: effectiveEffort({ model: "m2", reasoning_effort: "max", fast: null }),
+  };
+`, ctx);
+console.log(JSON.stringify(ctx.__out));
+""")
+        self.assertEqual(result, {"without": "high", "offered": "max", "medium": "medium"})
+
     def test_unread_read_answers_preserves_entries_saved_before_since_init(self):
         result = run_js(r"""
 const ctx1 = createDom(["messages"]);
