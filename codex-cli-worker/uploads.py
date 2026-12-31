@@ -417,6 +417,10 @@ class Uploads:
 
         The age is the file's own modified time. Folders left empty are removed too, on the
         run after they were last changed by an hour or more.
+
+        A message waiting in the queue is no exception to the age: the queue reads every file its message recorded
+        before the message starts, and one whose file is gone here does not start. It keeps the message and names the
+        files, so the person can attach them again (message_queue.missing_upload_names).
         """
         now_time = time.time() if now is None else now
         cutoff = now_time - worker_constants.ATTACHMENT_KEEP_DAYS * 86400

@@ -29,6 +29,12 @@ QUEUE_UNREADABLE = (
     "Check the storage of this device, then restart the app before you queue more messages."
 )
 
+# The daily removal takes an uploaded file by its age, so a message that waited that long can have lost one or all of
+# them. The text names the files that are gone; the chat of the message keeps the message and shows this.
+QUEUED_FILES_GONE = (
+    "These files of the message are no longer on this device: {names}. Attach them again and send the message."
+)
+
 
 class QueueUnreadable(OSError):
     """The stored queue exists but was not loaded, so it must stay as it is; the text tells the person what to do."""
@@ -396,6 +402,24 @@ class MessageQueue:
         except OSError as exc:
             print(f"Could not save the message queue: {exc}", flush=True)
 
+    def missing_upload_names(self, entry: dict[str, Any]) -> list[str]:
+        """Return the names of the files a waiting message recorded that are no longer on this device.
+
+        Every file one message attached lives in its own upload folder, which the daily removal empties by the age of
+        the file. A record that names no file, and one whose file is still there, is not missing.
+        """
+        folder = self._upload_dir(entry["task_id"], entry["turn_id"])
+        missing: list[str] = []
+        for attachment in entry.get("prompt_attachments") or []:
+            if not isinstance(attachment, dict):
+                continue
+            relative = str(attachment.get("path") or "")
+            if not relative:
+                continue
+            if not (folder / Path(relative).name).is_file():
+                missing.append(str(attachment.get("name") or Path(relative).name))
+        return missing
+
     def start_queued_message(self, entry: dict[str, Any]) -> Exception | None:
         """Send a queued message the way a direct request would have, with the lock held.
 
@@ -403,6 +427,9 @@ class MessageQueue:
         It is dropped from there only after its chat or exchange is saved, so a
         worker that stops in between finds the message still waiting instead of
         losing it. Returns the error when the message could not start.
+
+        A message whose files the daily removal took does not start without them: its chat keeps the message, and the
+        failure names the files so the person can attach them again.
         """
         task_id = entry["task_id"]
         message = entry["message"]
@@ -436,6 +463,11 @@ class MessageQueue:
             else:
                 self._open_turn(task_id, task, turn, settings)
             self._sync_message_queue()
+            missing = self.missing_upload_names(entry)
+            if missing:
+                # The daily removal took the files while the message waited, so it must not run without them. The
+                # exchange above is saved, so the chat keeps the message, and the failed start names the files.
+                raise RuntimeError(QUEUED_FILES_GONE.format(names=", ".join(missing)))
             if task is None:
                 self._start_background_task(task_id, message)
             elif not session_id or not self._session_available(session_id):
