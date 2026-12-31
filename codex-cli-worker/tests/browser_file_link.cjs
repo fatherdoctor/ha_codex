@@ -14,8 +14,8 @@ const SCREENS = [
   ["phone", { width: 390, height: 844 }, true],
 ];
 
-// The two reports share one name. Each card shows the year folder of its path, keeps the words the link
-// wrote for itself as its title, and downloads its own bytes under the file's own name.
+// The two reports share one name. Each card shows the words the link wrote for itself and the year folder
+// of its path, and downloads its own bytes under the file's own name.
 const REPORTS = [
   { year: "2024", label: "The 2024 report", bytes: "PK\x03\x04 invented report for 2024" },
   { year: "2025", label: "The 2025 report", bytes: "PK\x03\x04 invented report for 2025" },
@@ -245,13 +245,13 @@ async function testFileLink(browser, output, errors) {
     assert.match(await incomplete.textContent(), /sorts first in the files folder/);
     assert.equal(await cards.count(), 2); // The listed files stay download cards beside the line.
     await page.screenshot({ path: path.join(output, `file-link-${name}.png`), animations: "disabled" });
-    // A chat whose folder holds one file of a name: the card keeps the bare name, with no path, and the
-    // workbook's own bytes download under its own name. The send reads the new chat itself, so the stopped
+    // A chat whose folder holds one file of a name: the card shows the link's words and the bare name, with
+    // no path, and the workbook's own bytes download under its own name. The send reads the new chat itself, so the stopped
     // refresh poll above does not hold its answer back.
     await askFor(page, "Make a spreadsheet of park visits.");
     const single = page.locator("#messages .answer").last().locator(".document-attachment");
     assert.equal(await single.count(), 1);
-    assert.equal(await single.textContent(), "park visits.xlsx · 1 KB ↓");
+    assert.equal(await single.textContent(), "Download the workbook · park visits.xlsx · 1 KB ↓");
     const [workbook] = await Promise.all([page.waitForEvent("download"), single.click()]);
     assert.equal(workbook.suggestedFilename(), "park visits.xlsx");
     assert.equal(fs.readFileSync(await workbook.path(), "latin1"), "PK\x03\x04 invented workbook");
