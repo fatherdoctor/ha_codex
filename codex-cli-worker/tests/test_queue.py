@@ -4,7 +4,9 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import os
 import tempfile
+import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
@@ -490,6 +492,96 @@ class QueueTests(unittest.TestCase):
         self.assertNotIn(chat, server.state.active_task_runners)
         self.runner.assert_called_with(following["task_id"], "Runs anyway")
         self.assertEqual(server.state.message_queue, [])
+
+    def test_a_queued_message_whose_files_are_gone_does_not_start(self):
+        """A message that waited past the removal age loses its files; it then names them instead of starting."""
+        photo = ("shot.png", PNG, False)
+        notes = ("notes.txt", base64.b64encode(b"Some notes").decode(), True)
+        pdf = ("notes.pdf", base64.b64encode(b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF").decode(), True)
+        aged = time.time() - (worker_constants.ATTACHMENT_KEEP_DAYS + 1) * 86400
+        cases = (
+            # label, the files, the ones the daily removal takes, the names the message must give back
+            ("a photo alone", (photo,), (0,), ["shot.png"]),
+            ("a PDF with text", (pdf,), (0,), ["notes.pdf"]),
+            ("a mixed set with one file missing", (photo, notes), (1,), ["notes.txt"]),
+            ("an intact set", (photo, pdf), (), []),
+        )
+        for label, files, gone, missing in cases:
+            with self.subTest(label):
+                server.state.tasks.clear()
+                server.state.active_task_runners.clear()
+                server.state.message_queue.clear()
+                running = self.create("Busy chat")
+                body = [{"name": name, "data": data, **({"kind": "file"} if document else {})}
+                        for name, data, document in files]
+                queued = self.queue_chat("Look at these files", attachments=body)
+                entry = next(item for item in server.state.message_queue if item["queue_id"] == queued["queue_id"])
+                records = entry["prompt_attachments"]
+                self.assertEqual([record["name"] for record in records], [name for name, _data, _doc in files])
+                for index in gone:
+                    stored = server.paths.attachments_root / queued["task_id"] / records[index]["path"]
+                    self.assertTrue(stored.is_file())
+                    os.utime(stored, (aged, aged))
+                # The daily removal takes the aged files; a message waiting does not hold them back.
+                self.assertEqual(server.cleanup_attachments(), len(gone))
+                # The queue reads every file its message recorded and names the ones that are gone. The stored file
+                # carries a generated name of its own, so the record's name is the one the message can show.
+                self.assertEqual(server.message_queue_engine.missing_upload_names(entry), missing)
+                following = self.queue_chat("Runs anyway")
+                self.runner.reset_mock()
+                self.finish(running)
+                if missing:
+                    # Only the message behind it reaches Codex; the chat keeps the message and names the files.
+                    # Without the check the waiting message itself starts here, and no text below is ever written.
+                    self.runner.assert_called_once_with(following["task_id"], "Runs anyway")
+                    chat = server.state.tasks[queued["task_id"]]
+                    self.assertEqual(chat["status"], "failed")
+                    self.assertEqual([turn["message"] for turn in chat["turns"]], ["Look at these files"])
+                    self.assertTrue(chat["details"].endswith("Attach them again and send the message."))
+                    for name in missing:
+                        self.assertIn(name, chat["details"])
+                    for name, _data, _doc in files:
+                        if name not in missing:
+                            self.assertNotIn(name, chat["details"])
+                    continue
+                # Every file is still there, so the turn runs with them and the next chat follows.
+                self.runner.assert_called_with(queued["task_id"], "Look at these files")
+                turn = server.state.tasks[queued["task_id"]]["turns"][-1]
+                self.assertEqual(turn["prompt_attachments"], records)
+                self.finish(queued["task_id"])
+                self.runner.assert_called_with(following["task_id"], "Runs anyway")
+
+    def test_a_waiting_file_in_the_task_folder_is_found_there(self):
+        """A follow-up queued before 0.4.0 has its file in the task folder; it starts with it and fails without it."""
+        for present in (True, False):
+            with self.subTest(present=present):
+                server.state.tasks.clear()
+                server.state.active_task_runners.clear()
+                server.state.message_queue.clear()
+                chat = self.create("First request")
+                self.finish(chat)
+                running = self.create("Busy chat")
+                body = {"message": "Look", "queue": True, "attachments": [{"name": "shot.png", "data": PNG}]}
+                self.assertEqual(self.post(f"/tasks/{chat}/continue", body).status_code, 202)
+                entry, = server.state.message_queue
+                record, = entry["prompt_attachments"]
+                stored = server.paths.attachments_root / chat / record["path"]
+                task_dir = server.get_task_dir(chat)
+                old_place = task_dir / "turns" / entry["turn_id"] / "attachments" / stored.name
+                old_place.parent.mkdir(parents=True, exist_ok=True)
+                stored.rename(old_place)
+                del record["store"]
+                record["path"] = old_place.relative_to(task_dir).as_posix()
+                if not present:
+                    old_place.unlink()
+                self.runner.reset_mock()
+                self.finish(running)
+                if present:
+                    self.runner.assert_called_once_with(chat, "First request", session_id=self.session_id, reply="Look")
+                    continue
+                self.runner.assert_not_called()
+                self.assertEqual(server.state.tasks[chat]["status"], "failed")
+                self.assertIn("shot.png", server.state.tasks[chat]["details"])
 
     def test_a_failed_upload_leaves_the_chat_as_it_was(self):
         """When an attached file cannot be saved, the chat keeps its result or question and the queue moves on."""
