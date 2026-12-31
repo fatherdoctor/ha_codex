@@ -21,6 +21,7 @@ from typing import Any, BinaryIO, Callable
 
 import retention
 import task_store
+from exchange_types import LaunchRefused
 from worker_constants import (
     BACKUP_DIR, CHAT_FILES_DIR, CHAT_FILES_LIST_MAX, COMMAND_STEPS, CONTINUABLE_STATUSES,
     DEFAULT_CHAT_SETTINGS, EMPTY_CONFIG_CHECK, EXCLUDED_PARTS, EXCLUDED_SUFFIXES, REVIEW_READ_ONLY,
@@ -115,7 +116,6 @@ class TaskRecords:
         paths: WorkerPaths,
         state: WorkerState,
         store: Callable[[], Any],
-        launch_refused: Callable[[], type[Exception]],
         utc_now: Callable[[], str],
         redact: Callable[[str], str],
         redact_fn: Callable[[], Callable[[str], str]],
@@ -153,7 +153,6 @@ class TaskRecords:
         self._paths = paths
         self._state = state
         self._store = store
-        self._launch_refused = launch_refused
         self._utc_now = utc_now
         self._redact = redact
         self._redact_fn = redact_fn
@@ -286,7 +285,7 @@ class TaskRecords:
     def check_command(self, task_id: str, options: dict[str, Any]) -> None:
         """Refuse a review that would run read-only now; a queued one may have been accepted under other settings."""
         if self._turn_command(task_id) == "review" and self._task_mode_settings(task_id, options)["sandbox"] == "read-only":
-            raise self._launch_refused()(ValueError(REVIEW_READ_ONLY), REVIEW_READ_ONLY, "Review")
+            raise LaunchRefused(ValueError(REVIEW_READ_ONLY), REVIEW_READ_ONLY, "Review")
 
     def get_run_dir(self, task_id: str) -> Path:
         """Keep each exchange's prompts, output and snapshot in its own directory."""

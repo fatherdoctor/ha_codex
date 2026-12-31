@@ -121,6 +121,7 @@ COPY run.sh /
 COPY server.py account_access.py auto_review.py safety_block.py codex_host.py codex_host_parts.py helper_activity.py starter_agents.md builtin_instructions.md /
 COPY interaction_diagnostics.py diagnostics_scrub.py /
 COPY exchange_wait.py /
+COPY exchange_types.py /
 COPY turn_answer.py /
 # The masks of every text the worker writes (masking.py), the checks at its door (request_access.py), the
 # attachment storage (uploads.py), the account's model list with its usage read (model_usage.py) and the
