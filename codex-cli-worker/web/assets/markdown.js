@@ -127,13 +127,25 @@ function markdownCheckbox(token) {
   box.disabled = true;
   return box;
 }
+/** The words a link or an image writes for itself: the text of a link's label, an image's alt text. */
+function markdownLinkLabel(token) {
+  if (token.type === "image") return (token.text || "").trim();
+  let label = "";
+  for (const part of token.tokens || []) {
+    if (["text", "escape", "codespan", "inlineMath"].includes(part.type)) label += part.text ?? "";
+    else if (part.tokens) label += markdownLinkLabel(part);
+  }
+  return label.trim();
+}
 /**
  * Return the download card for a link or image that points at a file the chat
- * offers, or null. `fileLink` comes from the page and knows the chat's files.
+ * offers, or null. `fileLink` comes from the page and knows the chat's files; it
+ * also receives the words the link writes for itself, so the card can keep them
+ * beside the name or path it shows.
  */
 function markdownFileCard(token, parent, fileLink) {
   if (!fileLink || !["link", "image"].includes(token.type)) return null;
-  return parent.closest("a") ? null : fileLink(token.href);
+  return parent.closest("a") ? null : fileLink(token.href, markdownLinkLabel(token));
 }
 /** Add the text-level parts of a block: emphasis, code, links, line breaks. */
 function markdownInline(tokens, parent, inCell = false, fileLink = null) {

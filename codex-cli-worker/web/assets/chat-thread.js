@@ -38,32 +38,46 @@ function sizeLabel(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "";
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
-/** Build the card that downloads one file: its name, size and a download arrow. */
-function fileCard(name, size, href) {
-  const card = textNode("a", `${name} · ${sizeLabel(size)} ↓`, "document-attachment");
+/**
+ * Build the card that downloads one file: the label shown on the card, its size and a download arrow. `label` is
+ * what the card reads; a path tells two files with one name apart. `title` keeps the words the link wrote for itself
+ * with the card. The saved name is always the file's own, whatever the card shows.
+ */
+function fileCard(name, size, href, label = name, title = "") {
+  const card = textNode("a", `${label} · ${sizeLabel(size)} ↓`, "document-attachment");
   card.href = href;
   card.download = name || "document";
+  if (title && title !== label) card.title = title;
   offerAppSave(card, card.download);
   return card;
 }
 /**
  * Return what turns a link in an answer into a download of a file Codex saved in this chat's files folder, or null when
- * the chat has none. Only files the worker listed are offered, and the worker checks the path again when asked.
+ * the chat has none. Only files the worker listed are offered, and the worker checks the path again when asked. The
+ * words the link wrote for itself come along, so the card keeps them beside the name or path it shows.
  */
 function chatFileLinks(task) {
   const listing = task?.chat_files;
   if (!listing?.folder || !listing.files?.length) return null;
   const sizes = new Map(listing.files.map((file) => [file.path, file.size]));
+  // How many listed files share each name; a name more than one file has is ambiguous.
+  const names = new Map();
+  for (const file of listing.files) {
+    const name = file.path.split("/").at(-1);
+    names.set(name, (names.get(name) || 0) + 1);
+  }
   const prefix = `${listing.folder.replace(/\/+$/, "")}/`;
-  return (href) => {
+  return (href, label = "") => {
     let path = String(href || "").replace(/^file:\/\//, "");
     // Per part, so that %23 and %3F in a file name become # and ? (decodeURI keeps them encoded).
     try { path = path.split("/").map(decodeURIComponent).join("/"); } catch { return null; }
     const relative = path.startsWith(prefix) ? path.slice(prefix.length) : "";
     if (!sizes.has(relative)) return null;
     const parts = relative.split("/");
+    const name = parts.at(-1);
     const url = `tasks/${encodeURIComponent(task.task_id)}/files/${parts.map(encodeURIComponent).join("/")}`;
-    return fileCard(parts.at(-1), sizes.get(relative), url);
+    // An ambiguous name shows its path in the files folder, so two cards never read alike.
+    return fileCard(name, sizes.get(relative), url, names.get(name) > 1 ? relative : name, label);
   };
 }
 /**

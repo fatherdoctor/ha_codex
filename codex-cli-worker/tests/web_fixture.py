@@ -219,6 +219,20 @@ def main():
                     f"Not offered: [secrets](/homeassistant/secrets.yaml), [hidden]({folder}/.notes.txt), "
                     f"[missing]({folder}/missing.xlsx) and [outside]({folder}/../task.json).")
 
+        def reports_answer(task_id):
+            """Save two invented reports that share one name in different year folders, beside a hidden file; answer
+            with a link to each, so the page has two file cards with one name to tell apart."""
+            folder = server.chat_files_dir(task_id)
+            for year, body in (("2024", b"PK\x03\x04 invented report for 2024"),
+                               ("2025", b"PK\x03\x04 invented report for 2025")):
+                (folder / year).mkdir(parents=True, exist_ok=True)
+                (folder / year / "park visits.xlsx").write_bytes(body)
+            (folder / ".notes.txt").write_text("hidden")
+            return (f"**Done.** [The 2024 report]({folder}/2024/park%20visits.xlsx) and "
+                    f"[The 2025 report]({folder}/2025/park%20visits.xlsx).\n\n"
+                    f"Not offered: [secrets](/homeassistant/secrets.yaml), [hidden]({folder}/.notes.txt), "
+                    f"[missing]({folder}/missing.xlsx) and [outside]({folder}/../task.json).")
+
         def finish(task_id, prompt, session_id=session_id, reply=None):
             """Simulate a run with recorded steps instead of launching Codex.
 
@@ -228,8 +242,10 @@ def main():
             messages behind it. A message that starts with "Ask me" is answered
             with a question and two choices. A message that starts with "Make a
             spreadsheet" saves an invented workbook in the chat's files folder and
-            links it, beside links the page must not offer. Every other chat
-            completes at once.
+            links it, beside links the page must not offer. A message that starts
+            with "Make two reports" saves two invented reports that share one name
+            in different year folders and links both, beside the same links the page
+            must not offer. Every other chat completes at once.
             """
             summary = "Preview response: " + (reply or prompt)
             live = task_id == "preview-00"
@@ -391,8 +407,10 @@ def main():
                         choices=["Go ahead", "Don't change anything"])
                 else:
                     spreadsheet = (reply or prompt).startswith("Make a spreadsheet")
+                    reports = (reply or prompt).startswith("Make two reports")
                     server.update_task(task_id, status="completed", session_id=session_id,
-                                       summary=spreadsheet_answer(task_id) if spreadsheet else summary,
+                                       summary=reports_answer(task_id) if reports
+                                       else spreadsheet_answer(task_id) if spreadsheet else summary,
                                        details="", question="", completed_at=server.utc_now())
                 server.finish_activity(task_id)
                 server.state.active_task_runners.discard(task_id)
