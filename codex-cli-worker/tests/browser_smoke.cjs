@@ -170,37 +170,30 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
   await context.close();
 }
 
-// The pin menu check's chat; earlier checks leave newer chats on the shared fixture, so it sits past the first
-// page and the check loads the older pages. Another chat stays pinned, so an unpinned row shows under "Recent".
 const PIN_MENU_CHAT = "preview-10";
 const PIN_MENU_CASES = [
   { name: "pinned in the second tab", start: false },
   { name: "unpinned in the second tab", start: true },
 ];
-/** The pin menu stays right after a refresh: it goes when the pin of its chat changes and stays on anything else; the change is not undone; reopening offers the action of the moment and sends it. */
 async function checkPinStays(browser, errors) {
   const id = PIN_MENU_CHAT;
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
-  // A second tab that is not the app: a page of the same origin to send the requests from.
   const second = await context.newPage();
   await second.route("http://127.0.0.1:9137/preview/pin-second-tab", (route) =>
     route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Second tab</title>" }));
   await second.goto("http://127.0.0.1:9137/preview/pin-second-tab");
-  /** Send one request from the second tab, as another device would; the worker answers 200. */
   const fromSecondTab = async (path, body) => {
     const status = await second.evaluate(async ({ path, body }) =>
       (await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).status,
       { path, body });
     assert.equal(status, 200, `the second tab's ${path} was refused`);
   };
-  // The bodies of the page's own pin requests, in order; the second tab's are not here.
   const pinBodies = [];
   page.on("request", (request) => {
     if (request.method() === "POST" && /\/tasks\/[^/]+\/pin$/.test(new URL(request.url).pathname)) pinBodies.push(request.postData());
   });
-  /** The text of the group heading the chat's row shows under, in the page's list. */
   const groupOfRow = () =>
     page.evaluate((id) => {
       let group = "";
@@ -210,28 +203,23 @@ async function checkPinStays(browser, errors) {
       }
       return `no row for ${id}`;
     }, id);
-  /** Open the menu of the chat from its row's button, as a desktop does. */
   const openMenu = async () => {
     await page.locator(`.chat-row:has([data-task-id="${id}"])`).hover();
     await page.locator(`[data-menu-for="${id}"]`).click();
     await page.locator("#chat-menu").waitFor({ state: "visible" });
   };
   for (const { name, start } of PIN_MENU_CASES) {
-    // The chat starts in the given pin state, and the loaded page shows it.
     await fromSecondTab(`tasks/${id}/pin`, { pinned: start });
     await page.goto("http://127.0.0.1:9137/preview/");
     await page.locator(".chat-row").first().waitFor();
     await page.evaluate(async () => { while (state.next !== null) await loadList(true); });
     await openMenu();
     assert.equal(await page.locator('#chat-menu [data-action="pin"]').textContent(), start ? "Unpin chat" : "Pin chat", name);
-    // An update of anything else keeps the menu: a rename in the second tab reaches the page. loadList()
-    // is called directly; a click on the refresh button would close the open menu first.
     const title = `Renamed in the second tab, ${start ? "first" : "second"} case`;
     await fromSecondTab(`tasks/${id}/title`, { title });
     await page.evaluate(() => loadList());
     await page.waitForFunction(([id, title]) => document.querySelector(`[data-task-id="${CSS.escape(id)}"] .row-title`)?.textContent.trim() === title, [id, title]);
     assert.equal(await page.locator("#chat-menu").isVisible(), true, `${name}: an update of the title closed the menu`);
-    // The second tab changes the pin while the menu is open; the next list read brings the change.
     const flipped = !start;
     await fromSecondTab(`tasks/${id}/pin`, { pinned: flipped });
     await page.evaluate(() => loadList());
@@ -239,10 +227,8 @@ async function checkPinStays(browser, errors) {
     const workerPin = await page.evaluate(async (id) => (await (await fetch(`tasks/${id}`)).json()).task.pinned, id);
     assert.equal(workerPin, flipped, `${name}: the change from the second tab was undone`);
     assert.equal(await groupOfRow(), flipped ? "Pinned" : "Recent", name);
-    // Reopening offers the action of the moment, the opposite of the one before the change.
     await openMenu();
     assert.equal(await page.locator('#chat-menu [data-action="pin"]').textContent(), flipped ? "Unpin chat" : "Pin chat", name);
-    // Using it sends the choice the menu offered and puts the row back in the group of the start.
     pinBodies.length = 0;
     await page.locator('#chat-menu [data-action="pin"]').click();
     const groupAtStart = start ? "Pinned" : "Recent";
@@ -250,7 +236,6 @@ async function checkPinStays(browser, errors) {
     for (let wait = 0; wait < 100 && (seen = await groupOfRow()) !== groupAtStart; wait++) await page.waitForTimeout(100);
     assert.equal(seen, groupAtStart, name);
     assert.deepEqual(pinBodies.map((body) => JSON.parse(body)), [{ pinned: start }], `${name}: the click did not send the choice the menu offered`);
-    // Load all pages again and check the saved pin puts the row in the expected group.
     await page.reload();
     await page.locator(".chat-row").first().waitFor();
     await page.evaluate(async () => { while (state.next !== null) await loadList(true); });
@@ -259,6 +244,21 @@ async function checkPinStays(browser, errors) {
   // Leave the fixture as it was: the chat unpinned and under its seeded title.
   await fromSecondTab(`tasks/${id}/pin`, { pinned: false });
   await fromSecondTab(`tasks/${id}/title`, { title: "Earlier chat 10" });
+  // A restored chat can have a title menu before its row reaches the first page.
+  await page.reload();
+  await page.locator(".chat-row").first().waitFor();
+  const older = await page.evaluate(async () => {
+    const response = await fetch("tasks?summary=true&order=pinned_first&archived=false&limit=1&offset=20");
+    const [chat] = (await response.json()).tasks;
+    await selectChat(chat.task_id);
+    return chat.task_id;
+  });
+  await page.locator("#title-menu").click();
+  await page.getByRole("menuitem", { name: "Pin chat", exact: true }).waitFor();
+  await fromSecondTab(`tasks/${older}/pin`, { pinned: true });
+  await page.evaluate(() => loadList());
+  assert.equal(await page.locator("#chat-menu").isVisible(), false, "stale title menu");
+  await fromSecondTab(`tasks/${older}/pin`, { pinned: false });
   await context.close();
 }
 (async () => {
