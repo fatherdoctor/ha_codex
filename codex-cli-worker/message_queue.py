@@ -405,10 +405,11 @@ class MessageQueue:
     def missing_upload_names(self, entry: dict[str, Any]) -> list[str]:
         """Return the names of the files a waiting message recorded that are no longer on this device.
 
-        Every file one message attached lives in its own upload folder, which the daily removal empties by the age of
-        the file. A record that names no file, and one whose file is still there, is not missing.
+        A record's path starts from the chat's upload folder, which the daily removal empties by the age of the file.
+        A message that waits since before 0.4.0 has its files in the task folder, and its records name no store
+        (uploads.attachment_base). A record that names no file, and one whose file is still there, is not missing.
         """
-        folder = self._upload_dir(entry["task_id"], entry["turn_id"])
+        uploads_dir = self._paths.attachments_root / entry["task_id"]
         missing: list[str] = []
         for attachment in entry.get("prompt_attachments") or []:
             if not isinstance(attachment, dict):
@@ -416,7 +417,9 @@ class MessageQueue:
             relative = str(attachment.get("path") or "")
             if not relative:
                 continue
-            if not (folder / Path(relative).name).is_file():
+            base = (uploads_dir if attachment.get("store") == "data" else self._get_task_dir(entry["task_id"])).resolve()
+            path = (base / relative).resolve()
+            if not path.is_relative_to(base) or not path.is_file():
                 missing.append(str(attachment.get("name") or Path(relative).name))
         return missing
 

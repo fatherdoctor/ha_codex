@@ -551,6 +551,38 @@ class QueueTests(unittest.TestCase):
                 self.finish(queued["task_id"])
                 self.runner.assert_called_with(following["task_id"], "Runs anyway")
 
+    def test_a_waiting_file_in_the_task_folder_is_found_there(self):
+        """A follow-up queued before 0.4.0 has its file in the task folder; it starts with it and fails without it."""
+        for present in (True, False):
+            with self.subTest(present=present):
+                server.state.tasks.clear()
+                server.state.active_task_runners.clear()
+                server.state.message_queue.clear()
+                chat = self.create("First request")
+                self.finish(chat)
+                running = self.create("Busy chat")
+                body = {"message": "Look", "queue": True, "attachments": [{"name": "shot.png", "data": PNG}]}
+                self.assertEqual(self.post(f"/tasks/{chat}/continue", body).status_code, 202)
+                entry, = server.state.message_queue
+                record, = entry["prompt_attachments"]
+                stored = server.paths.attachments_root / chat / record["path"]
+                task_dir = server.get_task_dir(chat)
+                old_place = task_dir / "turns" / entry["turn_id"] / "attachments" / stored.name
+                old_place.parent.mkdir(parents=True, exist_ok=True)
+                stored.rename(old_place)
+                del record["store"]
+                record["path"] = old_place.relative_to(task_dir).as_posix()
+                if not present:
+                    old_place.unlink()
+                self.runner.reset_mock()
+                self.finish(running)
+                if present:
+                    self.runner.assert_called_once_with(chat, "First request", session_id=self.session_id, reply="Look")
+                    continue
+                self.runner.assert_not_called()
+                self.assertEqual(server.state.tasks[chat]["status"], "failed")
+                self.assertIn("shot.png", server.state.tasks[chat]["details"])
+
     def test_a_failed_upload_leaves_the_chat_as_it_was(self):
         """When an attached file cannot be saved, the chat keeps its result or question and the queue moves on."""
         attachments = [{"name": "shot.png", "data": PNG},
