@@ -543,27 +543,37 @@ class TaskRecords:
         return bool(name) and not name.startswith(".")
 
     def chat_files(self, task_id: str) -> dict[str, Any] | None:
-        """List the files in the chat's files folder for the chat page: {"folder", "files": [{"path", "size"}]}.
+        """List the files in the chat's files folder for the chat page: {"folder", "files": [{"path", "size"}], "complete"}.
 
         Codex can write in this folder, so links are neither listed nor followed. None when there is no folder.
+        The list stops at CHAT_FILES_LIST_MAX files in its order; `complete` says whether an eligible file was left
+        out of it. The page shows the line about it when `complete` is False, since a link to a later file then
+        stays plain text. Hidden names and links never count as eligible, at any size of the list.
         """
         folder = self._chat_files_dir(task_id)
         if folder.is_symlink() or not folder.is_dir():
             return None
         found: list[dict[str, Any]] = []
+        complete = True
         for current, folders, names in os.walk(folder):
             folders[:] = sorted(name for name in folders if self._visible_part_fn(name))
             for name in sorted(filter(self._visible_part_fn, names)):
                 path = Path(current) / name
-                if len(found) >= CHAT_FILES_LIST_MAX:
-                    return {"folder": str(folder), "files": found}
                 try:
                     info = path.lstat()
                 except OSError:
                     continue
-                if stat.S_ISREG(info.st_mode):
-                    found.append({"path": path.relative_to(folder).as_posix(), "size": info.st_size})
-        return {"folder": str(folder), "files": found}
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                if len(found) >= CHAT_FILES_LIST_MAX:
+                    # An eligible file sorts after the cap, so its link would stay plain text: the list is not complete.
+                    complete = False
+                    break
+                found.append({"path": path.relative_to(folder).as_posix(), "size": info.st_size})
+            if not complete:
+                # Speed only: the list cannot grow past its cap, so the walk need not go on.
+                break
+        return {"folder": str(folder), "files": found, "complete": complete}
 
     def open_chat_file(self, task_id: str, relative: str) -> tuple[BinaryIO, str] | None:
         """Open one file of the chat's files folder for download: (binary file, its name), or None.
