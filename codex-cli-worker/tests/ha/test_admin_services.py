@@ -1,13 +1,17 @@
-"""Every Codex action refuses a signed-in user who is not an administrator (CG-3)."""
+"""Every Codex action refuses a user who is not an administrator (CG-3), and tells its caller why it failed."""
 import importlib.util
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qsl
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Context, SupportsResponse
-from homeassistant.exceptions import Unauthorized
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 ROOT = Path(__file__).resolve().parents[3] / "custom_components" / "codex_cli"
 spec = importlib.util.spec_from_file_location(
@@ -28,6 +32,22 @@ CALLS = [
     ("cancel_task", {"task_id": "chat"}),
     ("reply_task", {"task_id": "chat", "reply": "Yes"}),
     ("continue_task", {"task_id": "chat", "message": "And the porch?"}),
+]
+
+REFUSAL = "Another task is still running."
+REPLY = {"task_id": "chat", "reply": "Yes"}
+FILTERS = {"limit": 10, "offset": 20, "status": "failed", "order": "updated_desc", "summary": True}
+# Each row: the action, its data, what the worker does, and what follows from it. That is the error text the caller
+# gets or, when the worker answers, the request it got: method, URL, query and JSON body.
+OUTCOMES = [
+    *((service, data, "refuses", REFUSAL) for service, data in CALLS),
+    ("start_task", {"prompt": "Which lights are on?"}, "no entry", "not loaded"),
+    ("reply_task", {**REPLY, "turn_id": "turn-1"}, "answers",
+     ("POST", "http://worker/tasks/chat/reply", {}, {"reply": "Yes", "turn_id": "turn-1"})),
+    ("reply_task", REPLY, "answers", ("POST", "http://worker/tasks/chat/reply", {}, {"reply": "Yes"})),
+    ("list_tasks", FILTERS, "answers",
+     ("GET", "http://worker/tasks",
+      {"limit": "10", "offset": "20", "status": "failed", "order": "updated_desc", "summary": "true"}, None)),
 ]
 
 
@@ -64,6 +84,33 @@ async def test_admin_and_automations_are_served(hass, hass_admin_user, runtime):
     for service, data in CALLS:
         for context in (Context(user_id=hass_admin_user.id), Context()):
             assert await _call(hass, service, data, context) == {"ok": True}
+
+
+@pytest.mark.parametrize("service,data,worker,expected", OUTCOMES)
+async def test_caller_gets_the_error_and_worker_gets_the_data(hass, service, data, worker, expected):
+    """Through the real client: a failure reaches the caller with its text, and the action's data reaches the worker."""
+    session = MagicMock()
+    response = MagicMock(status=409 if worker == "refuses" else 200)
+    response.json = AsyncMock(
+        return_value={"ok": False, "error": REFUSAL} if worker == "refuses" else {"ok": True})
+    session.request.return_value.__aenter__.return_value = response
+    session.request.return_value.__aexit__.return_value = False
+    if worker != "no entry":
+        entry = MockConfigEntry(domain="codex_cli", state=ConfigEntryState.LOADED)
+        entry.add_to_hass(hass)
+        client = integration.CodexCliApiClient(session, "http://worker", "")
+        entry.runtime_data = integration.CodexCliRuntimeData(client, AsyncMock(), "")
+    integration._async_register_services(hass)
+
+    if worker != "answers":
+        with pytest.raises(HomeAssistantError, match=re.escape(expected)):
+            await _call(hass, service, data, Context())
+        return
+    assert await _call(hass, service, data, Context()) == {"ok": True}
+    session.request.assert_called_once()
+    method, address = session.request.call_args.args
+    url, _, query = address.partition("?")
+    assert (method, url, dict(parse_qsl(query)), session.request.call_args.kwargs["json"]) == expected
 
 
 async def test_every_action_is_in_the_table_and_in_this_check(hass):
