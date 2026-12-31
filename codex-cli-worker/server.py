@@ -1204,6 +1204,7 @@ message_queue_engine = MessageQueue(
     sync_message_queue_fn=lambda: sync_message_queue(),
     start_queued_message_fn=lambda entry: start_queued_message(entry),
     start_next_queued_fn=lambda *args, **kwargs: start_next_queued(*args, **kwargs),
+    append_activity_step_fn=lambda task_id, step: append_activity_step(task_id, step),
 )
 delete_expired_chats = message_queue_engine.delete_expired_chats
 chat_retention_loop = message_queue_engine.chat_retention_loop
@@ -1220,6 +1221,8 @@ enqueue_message = message_queue_engine.enqueue_message
 sync_message_queue = message_queue_engine.sync_message_queue
 start_queued_message = message_queue_engine.start_queued_message
 start_next_queued = message_queue_engine.start_next_queued
+steer_submission = message_queue_engine.steer_submission
+queued_message_missing = message_queue_engine.queued_message_missing_locked
 
 
 # The mailbox is gone. The integration's unread-mail sensor still reads this key from /status, so it stays as
@@ -1443,6 +1446,8 @@ chat_routes_engine = ChatRoutes(
     utc_now=lambda: utc_now(),
     save_message_queue=lambda: save_message_queue(),
     discard_queued_files=lambda entry: discard_queued_files(entry),
+    steer_submission=lambda task_id: steer_submission(task_id),
+    queued_message_missing=lambda: queued_message_missing(),
 )
 list_tasks = chat_routes_engine.list_tasks
 chat_options = chat_routes_engine.chat_options
@@ -1466,6 +1471,7 @@ stop_helper = chat_routes_engine.stop_helper
 decide_approval = chat_routes_engine.decide_approval
 reply_task = chat_routes_engine.reply_task
 continue_task = chat_routes_engine.continue_task
+steer_task = chat_routes_engine.steer_task
 list_queue = chat_routes_engine.list_queue
 edit_queued_message = chat_routes_engine.edit_queued_message
 delete_queued_message = chat_routes_engine.delete_queued_message

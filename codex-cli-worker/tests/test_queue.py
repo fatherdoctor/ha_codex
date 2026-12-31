@@ -20,8 +20,11 @@ import worker_constants
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32).decode()
 
 
-class QueueTests(unittest.TestCase):
-    """The message queue: waiting, starting in order, editing, removing, and surviving a restart."""
+class QueueCase:
+    """The setup the queue cases share: a worker of its own and the ways to start, finish and queue messages.
+
+    It holds no test of its own, so no test runs from it, and none runs twice.
+    """
 
     def setUp(self):
         """Give each test an empty worker with temporary storage and no real runs or events."""
@@ -90,6 +93,10 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(response.status_code, 202)
         self.assertEqual(response.json["status"], "in_queue")
         return response.json
+
+
+class QueueTests(QueueCase, unittest.TestCase):
+    """The message queue: waiting, starting in order, editing, removing, and surviving a restart."""
 
     def test_new_chats_wait_in_order_and_start_when_the_running_chat_finishes(self):
         """New chats sent behind a running one are listed in order and start one by one."""
@@ -646,6 +653,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(full.status_code, 409)
         self.assertIn("queue is full", full.json["error"])
         self.assertEqual(len(server.state.message_queue), 1)
+
 
 
 if __name__ == "__main__":

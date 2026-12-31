@@ -22,6 +22,7 @@ from unittest.mock import patch
 from app_server_fixture import StubAppServer
 from test_server import server  # It loads server.py, which puts the worker folder on sys.path.
 import helper_activity
+import task_store
 
 LIMITS = {"reply_timeout": 3.0, "ready_timeout": 3.0}
 
@@ -36,12 +37,16 @@ class LiveCodex:
     turn/interrupt and answers it without ending the turn, so the test ends it itself and says how. spawn_on_turn
     names one helper of the thread that starts a turn, and starts the turn that helper runs, as Codex does when a
     message spawns one. refuse_interrupt refuses the write of turn/interrupt, as a connection that is gone would.
+    steer_delay answers each turn/steer that many seconds late; steer_error ends the wait with that RPC error; each
+    answer names the turn the text joined, as Codex does. steers records the turn/steer requests the process got,
+    in order.
     """
 
     def __init__(self, *, tool_status: str = "ready", hold: bool = False, crash_on_turn: bool = False,
                  deaf: bool = False, tool_statuses: tuple[str, ...] = (), error_lines: tuple[str, ...] = (),
                  interrupt_delay: float = 0.0, refuse_unload: bool = False, spawn_on_turn: bool = False,
-                 refuse_interrupt: bool = False, interrupt_ends: bool = True) -> None:
+                 refuse_interrupt: bool = False, interrupt_ends: bool = True, steer_delay: float = 0.0,
+                 steer_error: dict | None = None) -> None:
         self.tool_status = tool_status
         self.tool_statuses = list(tool_statuses)
         self.hold = hold
@@ -53,6 +58,9 @@ class LiveCodex:
         self.refuse_unload = refuse_unload
         self.error_lines = error_lines
         self.spawn_on_turn = spawn_on_turn
+        self.steer_delay = steer_delay
+        self.steer_error = steer_error
+        self.steers: list[dict] = []  # The turn/steer requests the process got, in order.
         self.children: list[tuple[str, str]] = []  # The thread of each helper it named, and the turn it runs.
         self.sent: list[dict] = []
         self.lines: queue.Queue[str] = queue.Queue()
@@ -108,6 +116,16 @@ class LiveCodex:
         elif method == "thread/unsubscribe":
             self.emit(id=request_id, result={})
             self.emit(method="thread/closed", params={"threadId": params["threadId"]})
+        elif method == "turn/steer":
+            self.steers.append(message)
+            # Codex answers a steer by naming the turn the text joined; an empty result would read as no answer.
+            accepted = {"result": {"turn": {"id": params.get("expectedTurnId")}}}
+            answer = partial(self.emit, id=request_id,
+                             **({"error": self.steer_error} if self.steer_error else accepted))
+            if self.steer_delay:
+                threading.Timer(self.steer_delay, answer).start()
+            else:
+                answer()
         else:
             self.emit(id=request_id, result={})
         return len(line)
@@ -642,6 +660,201 @@ class LiveExchangeTests(LiveExchangeCase, unittest.TestCase):
                 patch.object(server, "live_models", return_value=INVENTED_LIVE_MODELS):
             self.assertEqual(self.message(model="default")["status"], "completed")
         self.assertNotIn("model", self.spawned[0].methods("turn/start")[0]["params"])
+
+
+class SteerStub(StubAppServer):
+    """A stub that answers turn/steer, as the live fake does, with the answer the case gives."""
+
+    def __init__(self, *args, steer_delay: float = 0.0, steer_error: dict | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.steer_delay = steer_delay
+        self.steer_error = steer_error
+
+    def write(self, line: str) -> int:
+        message = json.loads(line)
+        if message.get("method") == "turn/steer":
+            # The parent's write records every other request; this branch answers its own, so it records this one.
+            self.requests.append(message)
+            def answer():
+                # Codex answers a steer by naming the turn the text joined; an empty result would read as no answer.
+                expected = (message.get("params") or {}).get("expectedTurnId")
+                self.emit(id=message["id"],
+                          **({"error": self.steer_error} if self.steer_error else {"result": {"turn": {"id": expected}}}))
+            if self.steer_delay:
+                threading.Timer(self.steer_delay, answer).start()
+            else:
+                answer()
+            return len(line)
+        return super().write(line)
+
+
+class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
+    """Steering the running turn through the worker's own route, on the live process and on a process of its own."""
+
+    def steer_post(self, task_id: str, turn_id: str, submission_id: str, **body):
+        """Send one steer submission through the worker's own route."""
+        return server.app.test_client().post(
+            f"/tasks/{task_id}/steer", headers={"Authorization": f"Bearer {server.api_token()}"},
+            json={"turn_id": turn_id, "submission_id": submission_id, **body})
+
+    def test_a_steer_on_the_live_process_is_recorded_on_the_running_turn(self):
+        """The added text goes to the turn that runs now; its delivery record stays on the source turn, in memory
+        and in task.json, the outcome reaches the activity history, and the turn goes on and finishes."""
+        self.next_live = lambda: LiveCodex(hold=True)
+        runner = threading.Thread(target=self.message, daemon=True)
+        runner.start()
+        self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        live = self.spawned[0]
+        [(codex_turn, thread_id)] = live.open_turns.items()
+        task = server.state.tasks["task"]
+        response = self.steer_post("task", task["current_turn_id"], "sub-1", text="Also check the porch light")
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertEqual(response.json["state"], "delivered to the running turn")
+        steer_call, = live.methods("turn/steer")
+        self.assertEqual(steer_call["params"]["input"], [{"type": "text", "text": "Also check the porch light"}])
+        self.assertEqual(steer_call["params"]["expectedTurnId"], codex_turn)
+        record, = task_store.steer_records(server.state.tasks["task"]["turns"][0])
+        self.assertEqual((record["submission_id"], record["state"]), ("sub-1", "delivered to the running turn"))
+        saved = json.loads((server.get_task_dir("task") / "task.json").read_text(encoding="utf-8"))
+        self.assertEqual(task_store.steer_records(saved["turns"][0])[0]["text"], "Also check the porch light")
+        # The outcome reaches the ordinary activity history of the running exchange.
+        steps = server.state.task_activity["task"]["steps"]
+        self.assertIn("Delivered the added text to the running turn: Also check the porch light",
+                      [step["text"] for step in steps])
+        # The turn goes on: the test ends it, and the exchange finishes as it would have.
+        live.answer(thread_id, codex_turn)
+        runner.join(10)
+        self.assertEqual(server.state.tasks["task"]["status"], "completed")
+
+    def test_a_steer_on_a_process_of_its_own_is_recorded(self):
+        """With the live process off, the exchange runs on a process of its own; the added text reaches its turn
+        there, and the delivery record stays on the source turn."""
+        self.options["warm_start"] = False
+        stubs: list[SteerStub] = []
+
+        def start_alone(*args, **kwargs):
+            stub = SteerStub("019fc242-910a-7c92-a17d-54c014e19fc4", hold=True)
+            stubs.append(stub)
+            return stub
+
+        with patch.object(server.subprocess, "Popen", side_effect=start_alone):
+            runner = threading.Thread(target=self.message, daemon=True)
+            runner.start()
+            self.wait_for(lambda: stubs and stubs[0].started.is_set())
+            stub = stubs[0]
+            task = server.state.tasks["task"]
+            response = self.steer_post("task", task["current_turn_id"], "sub-1", text="Also check the porch light")
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+            self.assertEqual(response.json["state"], "delivered to the running turn")
+            steer_call, = [message for message in stub.requests if message.get("method") == "turn/steer"]
+            self.assertEqual(steer_call["params"]["input"], [{"type": "text", "text": "Also check the porch light"}])
+            record, = task_store.steer_records(server.state.tasks["task"]["turns"][0])
+            self.assertEqual(record["state"], "delivered to the running turn")
+            # End the turn and let the exchange finish.
+            context = {"threadId": stub.session_id, "turnId": SteerStub.turn_id}
+            stub.emit(method="item/completed", params={**context, "item": {
+                "id": "final", "type": "agentMessage", "phase": "final_answer",
+                "text": json.dumps({"status": "completed", "summary": "Done"})}})
+            stub.emit(method="turn/completed", params={
+                "threadId": stub.session_id, "turn": {"id": SteerStub.turn_id, "status": "completed"}})
+            runner.join(10)
+            self.assertEqual(server.state.tasks["task"]["status"], "completed")
+
+    def test_two_chats_at_once_steer_their_own_turns(self):
+        """Two chats running at once on one live process: each added text goes to its own turn, and each delivery
+        record stays on its own source turn."""
+        self.next_live = lambda: LiveCodex(hold=True)
+        first = threading.Thread(target=self.message, daemon=True)
+        first.start()
+        self.wait_for(lambda: self.spawned and len(self.spawned[0].open_turns) == 1)
+        second = threading.Thread(target=lambda: self.message(task_id="other"), daemon=True)
+        second.start()
+        self.wait_for(lambda: len(self.spawned[0].open_turns) == 2)
+        live = self.spawned[0]
+        task_a, task_b = server.state.tasks["task"], server.state.tasks["other"]
+        response_a = self.steer_post("task", task_a["current_turn_id"], "sub-1", text="For the first chat")
+        response_b = self.steer_post("other", task_b["current_turn_id"], "sub-1", text="For the second chat")
+        self.assertEqual((response_a.status_code, response_b.status_code), (200, 200))
+        self.assertEqual((response_a.json["state"], response_b.json["state"]),
+                         ("delivered to the running turn", "delivered to the running turn"))
+        self.assertEqual([call["params"]["input"][0]["text"] for call in live.methods("turn/steer")],
+                         ["For the first chat", "For the second chat"])
+        self.assertEqual(task_store.steer_records(task_a["turns"][0])[0]["text"], "For the first chat")
+        self.assertEqual(task_store.steer_records(task_b["turns"][0])[0]["text"], "For the second chat")
+        for turn_id, thread_id in list(live.open_turns.items()):
+            live.answer(thread_id, turn_id)
+        first.join(10)
+        second.join(10)
+        self.assertEqual(server.state.tasks["task"]["status"], "completed")
+        self.assertEqual(server.state.tasks["other"]["status"], "completed")
+
+    def test_the_turn_finishing_while_the_text_waits_refuses_the_delivery(self):
+        """The turn ends while the added text waits for Codex: the chat is gone, so the delivery is refused and the
+        record on the source turn says so."""
+        self.next_live = lambda: LiveCodex(hold=True, steer_delay=1.0)
+        runner = threading.Thread(target=self.message, daemon=True)
+        runner.start()
+        self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        live = self.spawned[0]
+        [(codex_turn, thread_id)] = live.open_turns.items()
+        task = server.state.tasks["task"]
+        answers: list[dict] = []
+        sender = threading.Thread(
+            target=lambda: answers.append(self.steer_post(
+                "task", task["current_turn_id"], "sub-1", text="One more thing").json), daemon=True)
+        sender.start()
+        self.wait_for(lambda: live.steers)  # The request reached Codex; its answer is a second away.
+        live.answer(thread_id, codex_turn)  # The turn finishes while the text waits.
+        sender.join(10)
+        runner.join(10)
+        self.assertEqual(answers[0]["state"], "refused")
+        record, = task_store.steer_records(server.state.tasks["task"]["turns"][0])
+        self.assertEqual(record["state"], "refused")
+        self.assertEqual(server.state.tasks["task"]["status"], "completed")
+
+    def test_a_late_acceptance_is_recorded_as_delivered(self):
+        """Codex answers the added text after a pause, while the turn still runs: the delivery is accepted."""
+        self.next_live = lambda: LiveCodex(hold=True, steer_delay=0.5)
+        runner = threading.Thread(target=self.message, daemon=True)
+        runner.start()
+        self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        live = self.spawned[0]
+        [(codex_turn, thread_id)] = live.open_turns.items()
+        task = server.state.tasks["task"]
+        response = self.steer_post("task", task["current_turn_id"], "sub-1", text="One more thing")
+        self.assertEqual(response.json["state"], "delivered to the running turn")
+        record, = task_store.steer_records(server.state.tasks["task"]["turns"][0])
+        self.assertEqual(record["state"], "delivered to the running turn")
+        live.answer(thread_id, codex_turn)
+        runner.join(10)
+        self.assertEqual(server.state.tasks["task"]["status"], "completed")
+
+    def test_the_shared_transcript_shows_the_added_text_and_redacts_it(self):
+        """The shared transcript shows the accepted texts beneath the original message, in submission order, and
+        the share redaction takes the secret out of them."""
+        self.next_live = lambda: LiveCodex(hold=True)
+        runner = threading.Thread(target=self.message, daemon=True)
+        runner.start()
+        self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        live = self.spawned[0]
+        [(codex_turn, thread_id)] = live.open_turns.items()
+        task = server.state.tasks["task"]
+        # The worker's own token stands in for the secret; the share redaction hides every occurrence of it.
+        secret = server.api_token()
+        first = self.steer_post("task", task["current_turn_id"], "sub-1", text=f"Call me at {secret}")
+        second = self.steer_post("task", task["current_turn_id"], "sub-2", text="And check the gate")
+        self.assertEqual((first.json["state"], second.json["state"]),
+                         ("delivered to the running turn", "delivered to the running turn"))
+        live.answer(thread_id, codex_turn)
+        runner.join(10)
+        shared = server.app.test_client().get(
+            "/tasks/task/share", headers={"Authorization": f"Bearer {server.api_token()}"}).get_data(as_text=True)
+        self.assertNotIn(secret, shared)
+        self.assertIn("[redacted]", shared)
+        # The accepted text shows beneath the original message, in submission order.
+        self.assertLess(shared.find("Message 1"), shared.find("Call me at [redacted]"))
+        self.assertLess(shared.find("Call me at [redacted]"), shared.find("And check the gate"))
+
 
 
 if __name__ == "__main__":

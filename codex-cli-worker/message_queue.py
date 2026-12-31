@@ -1,4 +1,4 @@
-"""Message queue persistence, scheduling/dispatch, and chat-retention deletion loop.
+"""Message queue persistence, scheduling/dispatch, the steer delivery of a running turn, and chat retention.
 
 This module never imports server or the other split message modules: MessageQueue receives small reader functions
 that read the worker's names at the moment of the call, so a test that replaces a name on server reaches this code
@@ -8,18 +8,20 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
 import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from flask import Response, jsonify
+from approvals import STEER_TIMEOUT
+from flask import Response, jsonify, request
 
 import retention
 import task_store
 import worker_constants
 from worker_constants import (
     ATTACHMENT_ID_RE, CHAT_RETENTION_INTERVAL_SECONDS, COMMAND_STEPS, DEFAULT_CHAT_SETTINGS,
-    IN_QUEUE_STATUS, RETENTION_TIMES_NAME, SESSION_UNAVAILABLE, TASK_ID_RE,
+    IN_QUEUE_STATUS, QUEUED_MESSAGE_GONE, RETENTION_TIMES_NAME, SESSION_UNAVAILABLE, TASK_ID_RE,
 )
 from worker_state import WorkerPaths, WorkerState
 
@@ -35,6 +37,31 @@ QUEUED_FILES_GONE = (
     "These files of the message are no longer on this device: {names}. Attach them again and send the message."
 )
 
+# The delivery states of a steer submission. The record of the delivery stays on the source turn (task_store.STEER_FIELD)
+# and, while a queued message is being delivered, its marker on the entry: a reservation is out of dispatch, out of
+# edit and out of removal. "reserved" is the wait itself; acceptance is labelled as delivery to the running turn.
+STEER_RESERVED = "reserved"
+STEER_DELIVERED = "delivered to the running turn"
+STEER_REFUSED = "refused"
+STEER_UNCONFIRMED = "unconfirmed"
+# The step the ordinary activity history shows for each settled delivery; a wait writes nothing.
+STEER_OUTCOME_STEPS = {
+    STEER_DELIVERED: "Delivered the added text to the running turn",
+    STEER_REFUSED: "Could not deliver the added text to the running turn",
+    STEER_UNCONFIRMED: "The running turn did not confirm the added text",
+}
+# The refusals of POST /tasks/<task_id>/steer, and the answer of a steer wait that got no answer within its time
+# limit, which mirrors the text approvals.ApprovalSession gives. That one error leaves the delivery unconfirmed: the
+# turn still runs, so the added text may have been accepted and must not auto-send again until a person resolves it.
+# A chat that stopped before the answer is a definite refusal instead: its turn is gone for good, so the entry goes
+# back to the queue and can be sent as a message of its own.
+STEER_TURN_REQUIRED = "This chat is not running a turn now, so there is no turn to add the text to."
+STEER_STALE_REVISION = "The waiting message changed since you read it; read it again before adding it."
+STEER_ALREADY_DELIVERING = "This message is already being delivered to its running turn."
+STEER_UNCONFIRMED_EDIT = "The message is not confirmed as delivered; remove it to send it again."
+STEER_OTHER_CHAT = "The message belongs to another chat."
+STEER_NO_ANSWER = "No answer to the added text arrived."
+
 
 class QueueUnreadable(OSError):
     """The stored queue exists but was not loaded, so it must stay as it is; the text tells the person what to do."""
@@ -44,7 +71,7 @@ class QueueUnreadable(OSError):
 
 
 class MessageQueue:
-    """Queued message handling and expired chat deletion loop."""
+    """Queued message handling, the steer delivery of a running turn, and the expired chat deletion loop."""
 
     def __init__(
         self,
@@ -88,6 +115,7 @@ class MessageQueue:
         sync_message_queue_fn: Callable[[], None],
         start_queued_message_fn: Callable[[dict[str, Any]], Exception | None],
         start_next_queued_fn: Callable[..., None],
+        append_activity_step_fn: Callable[[str, dict[str, Any]], None],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._paths = paths
@@ -129,8 +157,12 @@ class MessageQueue:
         self._sync_message_queue = sync_message_queue_fn
         self._start_queued_message = start_queued_message_fn
         self._start_next_queued = start_next_queued_fn
+        self._append_activity_step = append_activity_step_fn
         # The stored queue that a load began on and did not finish. While it is set, nothing may replace that file.
         self._unread_file: Path | None = None
+        # The steer waits under way, by (task id, submission id): the event a repeated submission waits on, and the
+        # only record that a reservation is being settled right now. Held on the engine, not the state: one worker.
+        self._steer_waits: dict[tuple[str, str], threading.Event] = {}
 
     def _require_loaded_queue(self) -> None:
         """Raise QueueUnreadable while the stored queue still holds messages that this worker could not read."""
@@ -213,7 +245,9 @@ class MessageQueue:
         """Restore the queue after a restart, skipping messages that already started or lost their chat.
 
         A missing file is an empty queue. Any other failed read, or a file that holds no list, leaves the file as it is
-        and refuses every save (save_message_queue) until a load succeeds.
+        and refuses every save (save_message_queue) until a load succeeds. A steer reservation the wait never settled
+        is reconciled here: the entry and its delivery record read unconfirmed, out of auto-send, until a person
+        resolves them.
         """
         queue_file = self._paths.message_queue_file
         with self._state.lock:
@@ -256,6 +290,17 @@ class MessageQueue:
                     self._discard_queued_files(entry)
                     continue
                 queue.append(entry)
+            # A reservation whose wait died with the worker is reconciled at load: the entry stays in the queue but
+            # out of auto-send, and the delivery record on its turn reads unconfirmed, until a person resolves it.
+            for entry in queue:
+                marker = entry.get("steer")
+                if isinstance(marker, dict) and marker.get("state") == STEER_RESERVED:
+                    marker["state"] = STEER_UNCONFIRMED
+            for task in tasks_map.values():
+                for turn in task.get("turns") or []:
+                    for record in task_store.steer_records(turn):
+                        if record.get("state") == STEER_RESERVED:
+                            record["state"] = STEER_UNCONFIRMED
             self._unread_file = None
 
     def held_by_question(self, entry: dict[str, Any]) -> bool:
@@ -270,15 +315,17 @@ class MessageQueue:
     def next_ready_locked(self) -> int | None:
         """Return the place in the queue of the oldest message whose chat is free, or None; call with the lock held.
 
-        A message for a chat that works, or one held by a question, does not hold up the messages behind it. Both
-        reasons hold for the chat, so the messages of one chat keep their order.
+        A message for a chat that works, one held by a question, and one reserved for a steer delivery do not hold up
+        the messages behind them. The first two reasons hold for the chat, so the messages of one chat keep their
+        order. A reservation stays out of dispatch until its delivery is settled or a person resolves it.
         """
         active = self._active_task_ids_locked()
         if self._state.shared_handoff:
             # A handoff to or from the shared host is under way: no page message starts until it is over.
             return None
         return next((index for index, entry in enumerate(self._state.message_queue)
-                     if entry["task_id"] not in active and not self._held_by_question(entry)
+                     if entry["task_id"] not in active and not entry.get("steer")
+                     and not self._held_by_question(entry)
                      and not self._shared_blocked_locked(entry["task_id"])), None)
 
     def message_ready_locked(self) -> bool:
@@ -289,13 +336,14 @@ class MessageQueue:
         """Remove a stopped chat's waiting message with its files; return its text and the names of those files.
 
         Both are empty when none waits. A message can hold only files, so the names tell that it was there. Call with
-        the lock held, in the same step that stops the chat, so the message cannot start in between.
+        the lock held, in the same step that stops the chat, so the message cannot start in between. A message
+        reserved for a steer delivery stays: its outcome settles the entry, it does not wait for this chat to start.
         """
         queue = self._state.message_queue
-        returned = [entry for entry in queue if entry["task_id"] == task_id]
+        returned = [entry for entry in queue if entry["task_id"] == task_id and not entry.get("steer")]
         if not returned:
             return "", []
-        queue[:] = [entry for entry in queue if entry["task_id"] != task_id]
+        queue[:] = [entry for entry in queue if entry["task_id"] != task_id or entry.get("steer")]
         self._sync_message_queue()
         for entry in returned:
             self._discard_queued_files(entry)
@@ -366,7 +414,7 @@ class MessageQueue:
         entry = {
             "queue_id": uuid.uuid4().hex, "task_id": task_id, "new_chat": new_chat,
             "title": title, "message": message, "chat_settings": settings, "permission_mode": permission_mode,
-            "turn_id": uuid.uuid4().hex, "prompt_attachments": [],
+            "turn_id": uuid.uuid4().hex, "prompt_attachments": [], "revision": 0,
             "created_at": now, "updated_at": now,
         }
         if answers_turn_id:
@@ -502,3 +550,283 @@ class MessageQueue:
                 failure = self._start_queued_message(entry)
             if failure is not None:
                 self._record_background_start_failure(entry["task_id"], failure)
+
+    def queued_message_missing_locked(self) -> Response:
+        """Answer for a message that is not in the queue: it is gone, or the stored queue could not be read."""
+        try:
+            self.queue_payload_locked()
+        except OSError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 503
+        return jsonify({"ok": False, "error": QUEUED_MESSAGE_GONE}), 404
+
+    def steer_submission(self, task_id: str) -> Response:
+        """Add one text to the turn that runs now, as a submission with its own id.
+
+        The body carries the turn id, a submission id, and either the text or a queue id with its revision. Under the
+        lock the route checks access and eligibility, refuses a stale edit, and reserves the exact entry durably: the
+        reservation is out of dispatch, out of edit and out of removal while the worker waits for Codex. The lock is
+        released before the wait. The outcome stays on the source turn, and a repeated submission gives that outcome
+        back and writes nothing a second time. The reserved entry is consumed when the text is accepted, and goes back
+        to the queue on a definite refusal; on a timeout, or after a restart, it stays out of auto-send until it is
+        reconciled or a person resolves it.
+        """
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"ok": False, "error": "steer must be a JSON object"}), 400
+        turn_id = payload.get("turn_id")
+        submission_id = payload.get("submission_id")
+        if not isinstance(turn_id, str) or not turn_id.strip():
+            return jsonify({"ok": False, "error": "turn_id must be text"}), 400
+        if not isinstance(submission_id, str) or not submission_id.strip():
+            return jsonify({"ok": False, "error": "submission_id must be text"}), 400
+        turn_id, submission_id = turn_id.strip(), submission_id.strip()
+        has_text, has_queue = "text" in payload, "queue_id" in payload
+        if has_text == has_queue:
+            return jsonify({"ok": False, "error": "steer takes either the text or a queue_id with its revision"}), 400
+        text, queue_id, revision = "", "", 0
+        if has_text:
+            if not isinstance(payload["text"], str) or not payload["text"].strip():
+                return jsonify({"ok": False, "error": "text must be non-empty text"}), 400
+            text = payload["text"].strip()
+        else:
+            if not isinstance(payload["queue_id"], str) or not payload["queue_id"].strip():
+                return jsonify({"ok": False, "error": "queue_id must be text"}), 400
+            queue_id = payload["queue_id"].strip()
+            revision = payload.get("revision")
+            if type(revision) is not int or revision < 0:
+                return jsonify({"ok": False, "error": "revision is required"}), 400
+        wait_key = (task_id, submission_id)
+        waiter: threading.Event | None = None
+        repeat = False
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
+            if task is None:
+                return jsonify({"ok": False, "error": "task not found"}), 404
+            turn = next((item for item in task.get("turns") or [] if item.get("turn_id") == turn_id), None)
+            if turn is None:
+                return jsonify({"ok": False, "error": "turn not found"}), 404
+            record = next((item for item in task_store.steer_records(turn)
+                           if item.get("submission_id") == submission_id), None)
+            if record is not None:
+                # A repeated submission: the recorded outcome goes back, and nothing is written a second time.
+                if record.get("state") != STEER_RESERVED:
+                    return self._steer_outcome_response(task_id, turn_id, record)
+                waiter = self._steer_waits.get(wait_key)
+                if waiter is not None:
+                    repeat = True  # The first request is still waiting for Codex; its outcome comes once it lands.
+                else:
+                    self._settle_stale_reservation_locked(task, turn, task_id, submission_id, record)
+                    return self._steer_outcome_response(task_id, turn_id, record)
+            else:
+                # A new submission: eligibility first, then the durable reservation of the exact entry.
+                session = self._state.approval_sessions.get(task_id)
+                if task.get("status") != "running" or turn_id != task.get("current_turn_id") or session is None:
+                    return jsonify({"ok": False, "error": STEER_TURN_REQUIRED}), 409
+                entry = None
+                if has_queue:
+                    entry = next((item for item in self._state.message_queue if item["queue_id"] == queue_id), None)
+                    if entry is None:
+                        return self.queued_message_missing_locked()
+                    if entry["task_id"] != task_id:
+                        return jsonify({"ok": False, "error": STEER_OTHER_CHAT}), 409
+                    if isinstance(entry.get("steer"), dict):
+                        return jsonify({"ok": False, "error": STEER_ALREADY_DELIVERING}), 409
+                    if entry.get("revision", 0) != revision:
+                        return jsonify({"ok": False, "error": STEER_STALE_REVISION}), 409
+                    if not str(entry.get("message") or "").strip():
+                        return jsonify({"ok": False, "error": "The message has no text to add."}), 409
+                    text = str(entry["message"])
+                waiter = threading.Event()
+                self._steer_waits[wait_key] = waiter
+                failure = self._reserve_steer_locked(task, turn, task_id, submission_id, text, queue_id, entry)
+                if failure is not None:
+                    return failure
+        if repeat:
+            # The lock is released before the wait, as the wait for Codex is.
+            return self._await_steer(task_id, turn_id, submission_id, waiter)
+        try:
+            state = self._steer_state_of(session.steer(text))
+        except (LookupError, ValueError):
+            state = STEER_REFUSED  # The chat or the turn is gone: a definite refusal, the entry goes back.
+        try:
+            return self._settle_steer(task_id, turn_id, submission_id, state, queue_id, text)
+        finally:
+            waiter.set()
+            self._steer_waits.pop(wait_key, None)
+
+    @staticmethod
+    def _steer_state_of(reply: Any) -> str:
+        """Read Codex's answer to one steer: acceptance, the wait that got no answer, or a definite refusal."""
+        error = reply.get("error") if isinstance(reply, dict) else None
+        if not isinstance(error, dict):
+            return STEER_DELIVERED
+        if str(error.get("message") or "") == STEER_NO_ANSWER:
+            return STEER_UNCONFIRMED  # The turn still runs; the added text may have been accepted.
+        return STEER_REFUSED  # Codex refused, the chat stopped, or the write was lost: the entry goes back.
+
+    def _reserve_steer_locked(self, task: dict[str, Any], turn: dict[str, Any], task_id: str, submission_id: str,
+                              text: str, queue_id: str, entry: dict[str, Any] | None
+                              ) -> tuple[Response, int] | None:
+        """Reserve the exact entry for one steer submission, durably; call with the lock held.
+
+        The queue marker is saved first and the record on the turn second, so a worker that stops in between leaves
+        the entry out of auto-send rather than sending it a second time. A failed save puts the reservation back
+        exactly as it was, and returns the error response; None means the entry is reserved.
+        """
+        if entry is not None:
+            entry["steer"] = {"submission_id": submission_id, "state": STEER_RESERVED}
+            try:
+                self._save_message_queue()
+            except OSError:
+                entry.pop("steer", None)
+                self._steer_waits.pop((task_id, submission_id), None)
+                return jsonify({"ok": False, "error": "Could not save the queued message. Try again."}), 500
+        if not isinstance(turn.get(task_store.STEER_FIELD), list):
+            turn[task_store.STEER_FIELD] = []
+        record = {"submission_id": submission_id, "text": text, "state": STEER_RESERVED,
+                  "queue_id": queue_id or None, "created_at": self._utc_now()}
+        turn[task_store.STEER_FIELD].append(record)
+        try:
+            task_dir = self._get_task_dir(task_id)
+            task_dir.mkdir(parents=True, exist_ok=True)
+            task_store.atomic_json_write(task_dir / "task.json", task)
+        except OSError:
+            turn[task_store.STEER_FIELD].pop()
+            if entry is not None:
+                entry.pop("steer", None)
+                try:
+                    self._save_message_queue()
+                except OSError as exc:
+                    print(f"Could not save the message queue after a failed steer save for {task_id}: {exc}", flush=True)
+            self._steer_waits.pop((task_id, submission_id), None)
+            return jsonify({"ok": False, "error": "Could not save the conversation. Try again."}), 500
+        return None
+
+    def _settle_stale_reservation_locked(self, task: dict[str, Any], turn: dict[str, Any], task_id: str,
+                                         submission_id: str, record: dict[str, Any]) -> None:
+        """Settle a reservation no wait holds as unconfirmed, so a repeated submission gets an answer; lock held.
+
+        Only a wait that died without settling leaves one; the queue load reconciles such records by itself.
+        """
+        record["state"] = STEER_UNCONFIRMED
+        queue_id = str(record.get("queue_id") or "")
+        entry = (next((item for item in self._state.message_queue if item["queue_id"] == queue_id), None)
+                 if queue_id else None)
+        if entry is not None:
+            entry["steer"] = {"submission_id": submission_id, "state": STEER_UNCONFIRMED}
+            try:
+                self._save_message_queue()
+            except OSError as exc:
+                print(f"Could not save the message queue after a stale steer settle for {task_id}: {exc}", flush=True)
+        try:
+            task_dir = self._get_task_dir(task_id)
+            task_dir.mkdir(parents=True, exist_ok=True)
+            task_store.atomic_json_write(task_dir / "task.json", task)
+        except OSError as exc:
+            print(f"Could not save the conversation after a stale steer settle for {task_id}: {exc}", flush=True)
+
+    def _await_steer(self, task_id: str, turn_id: str, submission_id: str, waiter: threading.Event) -> Response:
+        """Answer a repeated submission while its first request still waits: wait for it, then give the outcome back."""
+        waiter.wait(STEER_TIMEOUT + 10)  # The first request settles within its own wait; this only guards a stuck one.
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
+            turn = next((item for item in (task or {}).get("turns") or [] if item.get("turn_id") == turn_id), None)
+            record = next((item for item in task_store.steer_records(turn or {})
+                           if item.get("submission_id") == submission_id), None)
+            if record is None:
+                return jsonify({"ok": False, "error": "task not found"}), 404
+            if record.get("state") == STEER_RESERVED:
+                self._settle_stale_reservation_locked(task, turn, task_id, submission_id, record)
+            return self._steer_outcome_response(task_id, turn_id, record)
+
+    def _settle_steer(self, task_id: str, turn_id: str, submission_id: str, state: str, queue_id: str,
+                      text: str) -> Response:
+        """Settle one steer submission: the state on its turn, the reserved entry consumed or put back, the record
+        saved, and the outcome reported through the ordinary activity history. The wait for Codex is over.
+        """
+        with self._state.lock:
+            task = self._state.tasks.get(task_id)
+            turn = next((item for item in (task or {}).get("turns") or [] if item.get("turn_id") == turn_id), None)
+            record = next((item for item in task_store.steer_records(turn or {})
+                           if item.get("submission_id") == submission_id), None)
+            if record is not None:
+                record["state"] = state
+            put_back = False
+            if queue_id:
+                entry = next((item for item in self._state.message_queue if item["queue_id"] == queue_id), None)
+                if entry is not None:
+                    chat = self._state.tasks.get(task_id)
+                    if state == STEER_DELIVERED:
+                        # Accepted: the entry is consumed, and its files go with it.
+                        index = self._state.message_queue.index(entry)
+                        self._state.message_queue.pop(index)
+                        try:
+                            self._save_message_queue()
+                        except OSError as exc:
+                            # The text is delivered; the stored queue still holds the entry. Put it back, out of
+                            # auto-send, so a restart cannot send it a second time; a person resolves it.
+                            entry["steer"] = {"submission_id": submission_id, "state": STEER_UNCONFIRMED}
+                            self._state.message_queue.insert(index, entry)
+                            try:
+                                self._save_message_queue()
+                            except OSError:
+                                pass
+                            print(f"Could not save the message queue after a steer delivery for {task_id}: {exc}",
+                                  flush=True)
+                        self._discard_queued_files(entry)
+                    elif state == STEER_REFUSED and chat is None:
+                        # The chat was deleted while the text waited: the entry and its files go with it.
+                        self._state.message_queue.remove(entry)
+                        try:
+                            self._save_message_queue()
+                        except OSError as exc:
+                            print(f"Could not save the message queue after a steer refusal for {task_id}: {exc}",
+                                  flush=True)
+                        self._discard_queued_files(entry)
+                    elif state == STEER_REFUSED:
+                        # A definite refusal: the entry goes back to the queue, unmarked, where it waited before. A
+                        # chat that stopped (cancelled) keeps the message too - it can be continued, so the text can
+                        # still go out as a message of its own - but it is not started here, so a Stop is not undone.
+                        entry.pop("steer", None)
+                        put_back = chat.get("status") != "cancelled"
+                        try:
+                            self._save_message_queue()
+                        except OSError as exc:
+                            print(f"Could not save the message queue after a steer refusal for {task_id}: {exc}",
+                                  flush=True)
+                    else:
+                        # Unconfirmed: the entry stays, out of auto-send, until a person resolves it.
+                        entry["steer"] = {"submission_id": submission_id, "state": STEER_UNCONFIRMED}
+                        try:
+                            self._save_message_queue()
+                        except OSError as exc:
+                            print(f"Could not save the message queue after a steer wait for {task_id}: {exc}",
+                                  flush=True)
+            if record is not None and task is not None:
+                try:
+                    task_dir = self._get_task_dir(task_id)
+                    task_dir.mkdir(parents=True, exist_ok=True)
+                    task_store.atomic_json_write(task_dir / "task.json", task)
+                except OSError as exc:
+                    print(f"Could not save the conversation after a steer delivery for {task_id}: {exc}", flush=True)
+        label = STEER_OUTCOME_STEPS.get(state, state)
+        step = self._redact(f"{label}: {text}")
+        limit = worker_constants.ACTIVITY_TEXT_MAX
+        if len(step) > limit:
+            step = step[:limit].rstrip() + "…"
+        self._append_activity_step(task_id, {
+            "id": f"steer:{submission_id}", "kind": "notice",
+            "status": "done" if state == STEER_DELIVERED else "failed", "text": step})
+        if put_back:
+            self._start_next_queued()
+        if record is None:
+            record = {"submission_id": submission_id, "text": text, "state": state, "queue_id": queue_id or None,
+                      "created_at": ""}
+        return self._steer_outcome_response(task_id, turn_id, record)
+
+    def _steer_outcome_response(self, task_id: str, turn_id: str, record: dict[str, Any]) -> Response:
+        """Answer a steer submission with its delivery record: one shape for a new submission and a repeated one."""
+        return jsonify({"ok": True, "task_id": task_id, "turn_id": turn_id,
+                        "submission_id": record.get("submission_id"), "state": record.get("state"),
+                        "text": record.get("text", ""), "queue_id": record.get("queue_id"),
+                        "created_at": record.get("created_at", "")})
