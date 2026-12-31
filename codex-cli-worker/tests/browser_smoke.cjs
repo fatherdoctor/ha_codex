@@ -7,7 +7,6 @@ const fs = require("node:fs");
 const os = require("node:os");
 const zlib = require("node:zlib");
 const { isDeepStrictEqual } = require("node:util");
-
 /** Build a tiny valid PNG so the upload checks need no binary fixture. */
 function pngBuffer(width = 8, height = 6) {
   const table = [...Array(256)].map((_, n) => {
@@ -43,7 +42,6 @@ function pngBuffer(width = 8, height = 6) {
     chunk("IEND", Buffer.alloc(0)),
   ]);
 }
-
 /** Open the model panel from the chip. */
 async function openPicker(page) {
   await page.locator("#picker-button").click();
@@ -66,8 +64,7 @@ async function chooseModel(page, label) {
     (label) =>
       document.querySelector("#picker-model").textContent === label &&
       !document.querySelector("#picker-button").disabled,
-    label,
-  );
+    label, );
 }
 /** Wait until the chip shows the reasoning level label and the picker is ready again. */
 async function effortSaved(page, label) {
@@ -75,15 +72,13 @@ async function effortSaved(page, label) {
     (label) =>
       document.querySelector("#effort-label").textContent === label &&
       !document.querySelector("#picker-button").disabled,
-    label,
-  );
+    label, );
 }
 /** The settings that the worker has for a chat. */
 function workerSettings(page, id) {
   return page.evaluate(
     async (id) => (await (await fetch(`tasks/${id}`)).json()).task.chat_settings,
-    id,
-  );
+    id, );
 }
 /** Wait until the worker has these settings for a chat; a choice made while the chat works is saved when it ends. */
 async function settingsSaved(page, id, expected, label) {
@@ -94,7 +89,6 @@ async function settingsSaved(page, id, expected, label) {
   }
   assert.deepEqual(saved, expected, label);
 }
-
 const DEFAULT_SETTINGS = { model: null, reasoning_effort: null, fast: null };
 // A level and then a model, chosen quickly around the end of an answer. lateList: the answer has ended, but the page
 // has not read the list since, so it still takes the chat for working. refused: the worker cannot save the choice.
@@ -117,8 +111,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ chat_settings: settings }),
         }),
-      settings,
-    );
+      settings, );
   /** Let the held answer end, and wait until the page shows that. */
   const endAnswer = async () => {
     await page.evaluate(() => fetch("fixture/release", { method: "POST" }));
@@ -126,8 +119,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
   };
   await page.goto("http://127.0.0.1:9137/preview/");
   const before = await page.evaluate(
-    async () => (await (await fetch("chat-options")).json()).new_chat_settings,
-  );
+    async () => (await (await fetch("chat-options")).json()).new_chat_settings, );
   await startOn(DEFAULT_SETTINGS);
   await page.reload();
   await page.waitForFunction(() => !document.querySelector("#picker-button").disabled);
@@ -138,12 +130,10 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
   let holding = Boolean(lateList);
   const lists = [];
   await page.route(/\/tasks\?summary=true/, (route) =>
-    holding ? lists.push(route) : route.continue(),
-  );
+    holding ? lists.push(route) : route.continue(), );
   if (refused)
     await page.route(/\/tasks\/[^/]+\/settings$/, (route) =>
-      route.fulfill({ status: 500, json: { ok: false, error: "Could not save conversation settings. Try again." } }),
-    );
+      route.fulfill({ status: 500, json: { ok: false, error: "Could not save conversation settings. Try again." } }), );
   if (lateList) await endAnswer();
   await openPicker(page);
   await page.locator("#effort-slider").press("End");
@@ -163,13 +153,11 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
   assert.equal(
     await page.locator("#picker-model").textContent(),
     refused ? "GPT-6.2 Sol" : "GPT-6.1 Terra",
-    name,
-  );
+    name, );
   // The checks that run after this one find the choice for new chats as it was.
   await startOn(before || DEFAULT_SETTINGS);
   await context.close();
 }
-
 const PIN_MENU_CHAT = "preview-10";
 const PIN_MENU_CASES = [
   { name: "pinned in the second tab", start: false },
@@ -221,6 +209,10 @@ async function checkPinStays(browser, errors) {
     await page.waitForFunction(([id, title]) => document.querySelector(`[data-task-id="${CSS.escape(id)}"] .row-title`)?.textContent.trim() === title, [id, title]);
     assert.equal(await page.locator("#chat-menu").isVisible(), true, `${name}: an update of the title closed the menu`);
     const flipped = !start;
+    let resumeList;
+    const listPaused = new Promise((resolve) => { resumeList = resolve; });
+    const pauseList = async (route) => { await listPaused; await route.continue(); };
+    await page.route("**/tasks?summary=true**", pauseList);
     await fromSecondTab(`tasks/${id}/pin`, { pinned: flipped });
     // The open chat may learn the new state before the list refreshes.
     await page.evaluate(([id, pinned]) => { chatOf(id).pinned = pinned; }, [id, flipped]);
@@ -233,6 +225,8 @@ async function checkPinStays(browser, errors) {
     assert.deepEqual(pinBodies.map((body) => JSON.parse(body)), [{ pinned: flipped }], `${name}: stale action sent the wrong choice`);
     assert.equal(await page.evaluate(async (id) => (await (await fetch(`tasks/${id}`)).json()).task.pinned, id), flipped,
       `${name}: stale action changed the saved pin`);
+    await page.unroute("**/tasks?summary=true**", pauseList);
+    resumeList();
     await openMenu();
     await fromSecondTab(`tasks/${id}/pin`, { pinned: start });
     await page.evaluate(() => loadList());
@@ -305,12 +299,10 @@ async function checkPinStays(browser, errors) {
     assert.ok(composerHeight < 120, `empty composer is ${composerHeight} px high`);
     await page.getByRole("button", { name: "Load older chats" }).click();
     await page.waitForFunction(
-      () => document.querySelectorAll(".chat-row").length === 25,
-    );
+      () => document.querySelectorAll(".chat-row").length === 25, );
     // The quota left is a bar next to its figure: green, and red below 5%.
     await page.waitForFunction(
-      () => document.querySelector("#usage-weekly").textContent === "3% left",
-    );
+      () => document.querySelector("#usage-weekly").textContent === "3% left", );
     assert.deepEqual(
       await page.evaluate(() =>
         ["usage-five-hour", "usage-weekly"].map((id) => {
@@ -333,8 +325,7 @@ async function checkPinStays(browser, errors) {
           "rgb(208, 59, 59)",
           "Resets 12:00 on 8 Oct",
         ],
-      ],
-    );
+      ], );
     // An account can lack either limit, or both. In a good read, a limit the
     // account does not report reads Unknown; a bad value or a failed read reads
     // Unavailable. Both show an empty outline, and the other limit keeps its bar.
@@ -363,8 +354,7 @@ async function checkPinStays(browser, errors) {
     assert.equal(await page.locator("#usage-note").isHidden(), true);
     assert.deepEqual(
       await quotaRows({ status: "ok", five_hour_percent: "2", weekly_percent: "" }),
-      [["2% left", "2%", "usage-bar low"], unreported],
-    );
+      [["2% left", "2%", "usage-bar low"], unreported], );
     // Neither limit, values that are not percentages, and no quota data at all.
     for (const usage of [
       {},
@@ -378,8 +368,7 @@ async function checkPinStays(browser, errors) {
       ]);
       assert.equal(
         await page.locator("#usage-note").textContent(),
-        usage?.status === "ok" ? "" : "Quota is currently unavailable.",
-      );
+        usage?.status === "ok" ? "" : "Quota is currently unavailable.", );
     }
     // A failed read shows the worker's reason in place of the general note.
     const reason = "Codex usage is unavailable. Codex is not signed in.";
@@ -387,15 +376,13 @@ async function checkPinStays(browser, errors) {
     assert.equal(await page.locator("#usage-note").textContent(), reason);
     await page.evaluate(() => loadUsage());
     await page.waitForFunction(
-      () => document.querySelector("#usage-weekly").textContent === "3% left",
-    );
+      () => document.querySelector("#usage-weekly").textContent === "3% left", );
     // The line about the Codex integration is hidden while the integration is
     // connected, and guides in every other state.
     const notice = page.locator("#integration-notice");
     assert.equal(await notice.isHidden(), true);
     const minimum = await page.evaluate(
-      async () => (await api("status")).integration.minimum_version,
-    );
+      async () => (await api("status")).integration.minimum_version, );
     assert.match(minimum, /^\d+(\.\d+)+$/);
     /**
      * Have the fixture report the given state of the integration, read the
@@ -440,8 +427,7 @@ async function checkPinStays(browser, errors) {
       // Only a missing integration gets the link to the installation steps.
       assert.equal(
         await notice.locator("a").count(),
-        state === "not_installed" ? 1 : 0,
-      );
+        state === "not_installed" ? 1 : 0, );
       // The line is a notice, not a dialog: no close button, and no new kind built for it.
       assert.equal(await notice.locator("button").count(), 0, `${state}: a button shows`);
     }
@@ -460,8 +446,7 @@ async function checkPinStays(browser, errors) {
         "https://github.com/fatherdoctor/ha_codex#installation",
         "_blank",
         "noreferrer noopener",
-      ],
-    );
+      ], );
     // The same state read again leaves the line, and its link, as they are.
     assert.equal(
       await page.evaluate((version) => {
@@ -470,8 +455,7 @@ async function checkPinStays(browser, errors) {
         renderIntegration({ state: "not_installed", minimum_version: version });
         return line.querySelector("a") === link;
       }, minimum),
-      true,
-    );
+      true, );
     /**
      * Scroll the messages to the end and check that the line still fills the
      * row between the chat header and the messages, without widening the page.
@@ -520,8 +504,7 @@ async function checkPinStays(browser, errors) {
         await loadChatOptions(true);
         return kept;
       }),
-      "newer",
-    );
+      "newer", );
     // Chat actions: hovering a row reveals its menu button; pin, rename, delete.
     await page.locator('.chat-row:has([data-task-id="preview-05"])').hover();
     await page.locator('[data-menu-for="preview-05"]').click();
