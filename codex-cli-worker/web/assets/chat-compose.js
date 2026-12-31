@@ -880,6 +880,12 @@ async function submitComposerSteer() {
   const text = $("message").value.trim();
   if (!id || !turn?.turn_id || !text) return;
   closeStatus();
+  if (state.drafts.warned.has(id)) state.drafts.confirm(id);
+  else if (state.drafts.isStale(id)) {
+    state.drafts.warn(id);
+    controls();
+    return;
+  }
   const data = await submitSteer(id, turn.turn_id, { text });
   if (data && data.state !== "refused") {
     state.drafts.discardDraft(id);
@@ -895,5 +901,9 @@ async function submitComposerSteer() {
 }
 document.addEventListener("chat-view", () => {
   if (state.task) pruneSteerSubmissions(state.task);
+  const delivery = state.task?.queued_message?.steer?.state;
+  if (delivery && !stopWords() && !state.task.permission_required &&
+      !state.drafts.warned.has(state.id) && !heldByQuestion(state.task))
+    $("notice").textContent = STEER_STATE_LABELS[delivery];
   updateSteerButton();
 });

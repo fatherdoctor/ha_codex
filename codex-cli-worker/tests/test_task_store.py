@@ -352,6 +352,7 @@ class SteerDeliveryTests(QueueCase, unittest.TestCase):
             ("queued question answer", {"message": "Answer"}, {"answers_turn_id": "a" * 32}),
             ("direct attachment", None, {"text": "Look", "attachments": [{"name": "shot.png", "data": PNG}]}),
             ("direct command", None, {"text": "/compact", "command": "compact"}),
+            ("direct mode change", None, {"text": "More", "permission_mode": "read-only"}),
             ("direct choice", None, {"text": "Yes", "choice": 0}),
             ("running command turn", None, {"text": "More", "running_command": "compact"}),
         )
@@ -389,6 +390,32 @@ class SteerDeliveryTests(QueueCase, unittest.TestCase):
                 self.assertFalse(response.json["ok"])
                 self.assertEqual(session.replies, [])
                 self.assertEqual(task_store.steer_records(server.state.tasks[chat]["turns"][0]), [])
+
+    def test_scheduled_permissions_cannot_override_the_chat_for_a_steer(self):
+        session = SteerSession()
+        chat, turn_id = self.running_chat(session)
+        task = server.state.tasks[chat]
+        task.update(permission_mode="read-only")
+        task["turns"][0].update(task_source="schedule", background_mode="auto-review")
+        entry = self.waiting_message(chat)
+        for body in ({"text": "More"}, {"queue_id": entry["queue_id"], "revision": 0}):
+            self.assertEqual(self.steer(chat, turn_id, "sub-1", **body).status_code, 409)
+        self.assertEqual(session.replies, [])
+
+    def test_acceptance_survives_a_failed_queue_removal(self):
+        chat, turn_id = self.running_chat(SteerSession())
+        entry = self.waiting_message(chat)
+        save = server.save_message_queue
+        def save_only_reservation():
+            if not server.state.message_queue:
+                raise OSError("disk full")
+            save()
+        with patch.object(server, "save_message_queue", save_only_reservation):
+            response = self.steer(chat, turn_id, "sub-1", queue_id=entry["queue_id"], revision=0)
+        self.assertEqual(response.json["state"], "delivered to the running turn")
+        self.assertEqual(server.state.message_queue, [])
+        self.restart()
+        self.assertEqual(server.state.message_queue, [])
 
     def test_a_repeated_submission_gives_the_outcome_back_and_writes_nothing(self):
         """A second click on the same submission gets the recorded outcome and writes no second record."""

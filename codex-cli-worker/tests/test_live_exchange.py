@@ -804,9 +804,8 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         self.assertEqual(server.state.tasks["task"]["status"], "completed")
         self.assertEqual(server.state.tasks["other"]["status"], "completed")
 
-    def test_the_turn_finishing_during_a_promotion_puts_the_entry_back(self):
-        """The turn ends while a queued-message promotion waits for Codex: the refusal is definite, the entry goes
-        back unmarked, and once the chat is free the queue dispatches it in order."""
+    def test_the_turn_finishing_before_the_promotion_reply_holds_the_entry(self):
+        """The write reached Codex. A closed turn cannot prove the text was refused."""
         self.next_live = lambda: LiveCodex(hold=True, steer_delay=1.0)
         bg = self.stack.enter_context(patch.object(server, "start_background_task"))
         self.stack.enter_context(patch.object(server, "session_available", return_value=True))
@@ -831,11 +830,10 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         sender.join(10)
         runner.join(10)
         server.start_next_queued()
-        self.assertEqual(answers[0]["state"], "refused")
-        self.assertEqual(task_store.steer_records(server.state.tasks["task"]["turns"][0])[0]["state"], "refused")
-        self.assertEqual(server.state.message_queue, [])
-        bg.assert_called_once()
-        self.assertEqual(bg.call_args.kwargs["reply"], "Promoted message")
+        self.assertEqual(answers[0]["state"], "unconfirmed")
+        self.assertEqual(task_store.steer_records(task["turns"][0])[0]["state"], "unconfirmed")
+        self.assertEqual(server.state.message_queue[0]["steer"]["state"], "unconfirmed")
+        bg.assert_not_called()
 
     def test_a_late_acceptance_after_timeout_is_reconciled(self):
         """A steer wait times out as unconfirmed; when Codex's acceptance arrives later on the running turn, it is

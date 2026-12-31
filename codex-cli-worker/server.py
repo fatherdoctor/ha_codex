@@ -1204,6 +1204,7 @@ message_queue_engine = MessageQueue(
     sync_message_queue_fn=lambda: sync_message_queue(),
     start_queued_message_fn=lambda entry: start_queued_message(entry),
     start_next_queued_fn=lambda *args, **kwargs: start_next_queued(*args, **kwargs),
+    exchange_mode=exchange_mode,
     append_activity_step_fn=lambda task_id, step: append_activity_step(task_id, step),
 )
 delete_expired_chats = message_queue_engine.delete_expired_chats
