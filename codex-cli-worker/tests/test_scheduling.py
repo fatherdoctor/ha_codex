@@ -745,7 +745,7 @@ loadAssets(ctx, ["schedules.js"]);
       findButton($("schedule-list"), "Delete").click();
       await settle();
       snap("list");
-      // The editor opens on the revision the row showed.
+      // The refusal read the list again, so the editor opens on the changed row.
       findButton($("schedule-list"), "Edit").click();
       await settle();
       // A newer pause reaches the worker, and a read brings it while the editor is open.
@@ -774,8 +774,8 @@ loadAssets(ctx, ["schedules.js"]);
 })();
 """)
         self.assertEqual([(item["path"], item["method"], item.get("revision")) for item in result["sent"]],
-                         [("schedules/s1/delete", "POST", "one"), ("schedules/s1/pause", "POST", "one"),
-                          ("schedules/s1/delete", "POST", "one"), ("schedules/s1/delete", "POST", "three")])
+                         [("schedules/s1/delete", "POST", "one"), ("schedules/s1/pause", "POST", "two"),
+                          ("schedules/s1/delete", "POST", "two"), ("schedules/s1/delete", "POST", "three")])
         snaps = result["snaps"]
         self.assertIn("changed since you opened it", snaps["list"]["result"])
         self.assertEqual(snaps["list"]["rows"], [{"enabled": True, "revision": "two"}])

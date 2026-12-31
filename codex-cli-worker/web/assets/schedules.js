@@ -76,7 +76,7 @@
     value.onclick = async () => {
       value.disabled = true;
       try { await action(); await refresh(); }
-      catch (error) { message(error); }
+      catch (error) { message(error); await readChanged(error); }
       finally { value.disabled = false; }
     };
     return value;
@@ -143,6 +143,11 @@
   function editorError(error) {
     el("schedule-error").textContent = error ? String(error.message || error) : "";
     el("schedule-error").hidden = !error;
+    readChanged(error);
+  }
+  /** After a conflict, read the list again, so the schedule opened next is the changed one. The editor keeps its draft. */
+  async function readChanged(error) {
+    if (error?.status === 409) await refresh();
   }
   /**
    * How the editor shows a saved timing: one of the four choices under "When?" (when), or else a timing of More
