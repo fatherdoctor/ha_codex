@@ -69,7 +69,7 @@ async function testApprovals(browser, output, errors) {
   const permissionRecord = (await (await approvalPage.request.get(`http://127.0.0.1:9137/preview/tasks/${permissionTask}`)).json()).task.approvals[0];
   assert.equal(await approvalPage.locator(".permission-card img").count(), 0);
   assert.match(await approvalPage.locator(".permission-command").textContent(), /<img src=x onerror=alert\(1\)>/);
-  assert.match(await approvalPage.locator(".permission-scope").textContent(), /outside the configured sandbox/);
+  assert.match(await approvalPage.locator(".permission-scope").textContent(), /^Allow once:.*outside the configured sandbox/);
   // CX-APPROVE-CHAT: a command offers the chat-wide answer after Allow once and Deny, with what it means. The
   // fixture runs each exchange in its own Codex process, so the worker names it for this message.
   const answers = await approvalPage.locator(".permission-action").allTextContents();
@@ -131,9 +131,14 @@ async function testApprovals(browser, output, errors) {
   await approvalPage.getByRole("button", {name: "Allow once", exact: true}).waitFor();
   assert.match(await approvalPage.locator(".permission-card").textContent(), /update: \/other\/original.yaml/);
   assert.match(await approvalPage.locator(".permission-card").textContent(), /Move to: \/other\/renamed.yaml/);
-  // A file change can be allowed for the rest of the exchange; the closed line says so.
+  // A file change can be allowed for the rest of the exchange; the closed line and opened details say so.
   await approvalPage.getByRole("button", {name: "Allow for this message", exact: true}).click();
   await approvalPage.locator(".permission-card strong").filter({hasText: /^Allowed for this message$/}).waitFor();
+  await approvalPage.waitForFunction(() => state.task?.status === "completed" && !state.busy);
+  const renamedCard = approvalPage.locator("details.permission-card.is-answered");
+  await renamedCard.locator("summary").click();
+  assert.match(await renamedCard.locator(".permission-scope").textContent(), /without asking again.*until this message is done/i);
+  assert.doesNotMatch(await renamedCard.textContent(), /file changes once|approve future requests/i);
   // Codex's own request before a tool call shows the tool and every argument, as text.
   await approvalPage.locator("#new-chat").click();
   await approvalPage.locator("#message").fill("Request permission to call a tool");
@@ -179,8 +184,145 @@ async function testApprovals(browser, output, errors) {
     await approvalPage.getByRole("button", {name: "Allow once", exact: true}).click();
     await approvalPage.locator(".permission-card strong").filter({hasText: /^Allowed once$/}).waitFor();
   }
+  await testSavedChoiceCards(approvalPage);
   await testStoppedEarly(approvalPage);
   await approvalPage.close();
+}
+/** Check saved approval cards after a reload: wider scopes, older records, one-use choices, and no second decision. */
+async function testSavedChoiceCards(page) {
+  await page.setViewportSize({width: 1440, height: 950});
+  await page.waitForFunction(() => state.task?.status === "completed" && !state.busy);
+  const id = await page.evaluate(() => localStorage.getItem("codex-last-chat"));
+  const modeBefore = await page.evaluate(() => selectedPermissionMode());
+  const oneUseScope = "Allow this one tool call once. Codex asks again before the next one.";
+  const oneUseNote = "Known credentials are hidden. Allow once does not change your sandbox setting or approve future requests.";
+  const pushChatScope = "Allow for this chat: Codex pushes any branch to any connected GitHub repository without asking again, " +
+    "until the chat is paused or the app restarts. This also holds after a change of mode. Read only still refuses it. Everything else still asks.";
+  const writeChatScope = "Allow for this chat: Codex opens and comments on pull requests and issues in any connected GitHub repository without asking again, " +
+    "until the chat is paused or the app restarts. This also holds after a change of mode. Read only still refuses it. Everything else still asks.";
+  const pushMessageScope = "Allow for this message: Codex pushes any branch to any connected GitHub repository without asking again, " +
+    "until this message is done. Read only still refuses it. Everything else still asks.";
+  const oneUsePromise = /asks again before the next|one tool call once|runs this call only|approve future requests|approve the next call/i;
+  const makePush = (approvalId, branch, extra) => ({
+    approval_id: approvalId, kind: "tool", can_allow: true, can_allow_chat: true,
+    tool: "codex_github.github_push",
+    arguments: JSON.stringify({branch, path: "/share/house", repository: "example-owner/house"}, null, 2),
+    scope: oneUseScope, note: oneUseNote,
+    confirmation: {
+      what: `Push the branch ${branch} to the GitHub repository example-owner/house.`,
+      where: "example-owner/house on GitHub.",
+      effect: "The commits of that branch in /share/house go to GitHub, after the app's check for secrets. Everyone who can read the repository can then read them.",
+    },
+    ...extra,
+  });
+  const cases = [
+    {
+      name: "push for this chat",
+      status: "Allowed for this chat",
+      approval: makePush("saved-push-chat", "porch-lights", {
+        status: "allowed", allowed_for: "Allowed for this chat", chat_span: "this chat",
+        chat_label: "Allow for this chat", chat_scope: pushChatScope,
+      }),
+      scopeHas: [/pushes any branch.*without asking again/i, /until the chat is paused or the app restarts/i],
+      cardLacks: [oneUsePromise],
+    },
+    {
+      name: "issue write for this chat",
+      status: "Allowed for this chat",
+      approval: {
+        approval_id: "saved-issue-chat", kind: "tool", status: "allowed", allowed_for: "Allowed for this chat",
+        can_allow: true, can_allow_chat: true, chat_span: "this chat", chat_label: "Allow for this chat",
+        tool: "codex_github.github_write",
+        arguments: JSON.stringify({operation: "issue_open", repository: "example-owner/house", title: "Check porch sensor", body: "Check battery."}, null, 2),
+        scope: oneUseScope, note: oneUseNote, chat_scope: writeChatScope,
+        confirmation: {
+          what: "Open an issue in the GitHub repository example-owner/house.",
+          where: "example-owner/house on GitHub.",
+          effect: "Everyone who can read the repository can read the text.",
+        },
+      },
+      scopeHas: [/pull requests and issues.*without asking again/i, /until the chat is paused or the app restarts/i],
+      cardLacks: [oneUsePromise],
+    },
+    {
+      name: "push for this message",
+      status: "Allowed for this message",
+      approval: makePush("saved-push-message", "garden-notes", {
+        status: "allowed", allowed_for: "Allowed for this message", chat_span: "this message",
+        chat_label: "Allow for this message", chat_scope: pushMessageScope,
+      }),
+      scopeHas: [/pushes any branch.*without asking again/i, /until this message is done/i],
+      cardLacks: [oneUsePromise],
+    },
+    {
+      name: "older record without chat_scope",
+      status: "Allowed for this chat",
+      approval: makePush("saved-old-chat", "older-branch", {
+        status: "allowed", allowed_for: "Allowed for this chat",
+        note: "Known credentials are hidden. Allow once runs this call only; it does not change your permission mode or approve the next call.",
+      }),
+      scopeHas: [/this chat/i],
+      cardLacks: [oneUsePromise],
+    },
+    {
+      name: "Allow once",
+      status: "Allowed once",
+      approval: makePush("saved-allow-once", "once-branch", {
+        status: "allowed", chat_span: "this chat", chat_label: "Allow for this chat", chat_scope: pushChatScope,
+      }),
+      scopeHas: [/once.*asks again/i],
+      cardLacks: [/without asking again/i],
+    },
+    {
+      name: "Deny",
+      status: "Denied",
+      approval: makePush("saved-deny", "denied-branch", {
+        status: "denied", chat_span: "this chat", chat_label: "Allow for this chat", chat_scope: pushChatScope,
+      }),
+      scopeHas: [/once.*asks again/i],
+      cardLacks: [/without asking again/i],
+    },
+  ];
+  const taskPattern = `**/preview/tasks/${id}`;
+  await page.route(taskPattern, async route => {
+    try {
+      const response = await route.fetch();
+      const body = await response.json();
+      if (body.task?.turns?.length) body.task.turns.at(-1).approvals = cases.map(item => item.approval);
+      await route.fulfill({response, json: body});
+    } catch (error) {
+      if (!/disposed|has been closed/.test(error.message)) throw error;
+    }
+  });
+  try {
+    await page.reload();
+    await page.waitForFunction(count => !state.loading && !state.busy && document.querySelectorAll("details.permission-card.is-answered").length === count, cases.length);
+    for (const [index, item] of cases.entries()) {
+      const card = page.locator("details.permission-card.is-answered").nth(index);
+      assert.equal(await card.evaluate(el => el.open), false, `${item.name}: starts collapsed after reload`);
+      assert.ok((await card.locator("summary").textContent()).startsWith(`${item.status}:`), `${item.name}: summary names decision`);
+      await card.locator("summary").click();
+      assert.equal(await card.evaluate(el => el.open), true, `${item.name}: opens on click`);
+      const scope = card.locator(".permission-scope");
+      assert.equal(await scope.isVisible(), true, `${item.name}: shows scope`);
+      const scopeText = await scope.textContent();
+      for (const pattern of item.scopeHas) assert.match(scopeText, pattern, `${item.name}: scope matches ${pattern}`);
+      const cardText = await card.textContent();
+      for (const pattern of item.cardLacks) assert.doesNotMatch(cardText, pattern, `${item.name}: card omits ${pattern}`);
+      assert.equal(await card.locator(".permission-action").count(), 0, `${item.name}: no decision buttons`);
+      assert.equal(await card.locator(".choices").count(), 0, `${item.name}: no second decision group`);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "saved cards fit desktop");
+    await page.setViewportSize({width: 390, height: 844});
+    if (await page.locator("body").evaluate(body => body.classList.contains("sidebar-open")))
+      await page.locator("#close-sidebar").click();
+    await page.waitForFunction(() => document.querySelector("#sidebar").getBoundingClientRect().right <= 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "saved cards fit mobile");
+    assert.equal(await page.evaluate(() => selectedPermissionMode()), modeBefore, "access mode does not change");
+  } finally {
+    await page.unroute(taskPattern);
+    await page.setViewportSize({width: 1440, height: 950});
+  }
 }
 /** Check the card under a scheduled run whose steps were refused: safe text, the message it sends, and Leave it. */
 async function testStoppedEarly(page) {
