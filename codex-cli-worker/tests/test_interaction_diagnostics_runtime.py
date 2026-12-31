@@ -47,7 +47,8 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
             with ExitStack() as stack:
                 for name, value in {'tasks': {'sample': task}, 'running_processes': {}, 'approval_sessions': {}}.items():
                     stack.enter_context(patch.object(server.state, name, value))
-                for name in ('append_activity_step', 'finish_activity', 'remove_run_artifacts', 'start_next_queued', 'cleanup_backups'):
+                stack.enter_context(patch.object(server.activity_events_engine, 'append_activity_step'))
+                for name in ('finish_activity', 'remove_run_artifacts', 'start_next_queued', 'cleanup_backups'):
                     stack.enter_context(patch.object(server, name))
                 stack.enter_context(patch.object(server.ha_data, 'end'))
                 stack.enter_context(patch.object(server, 'get_run_dir', return_value=Path('/synthetic')))

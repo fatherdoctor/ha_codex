@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+import task_records
 
 
 class ExchangeInfoCacheGithubTests(unittest.TestCase):
@@ -186,7 +187,7 @@ class FinishActivityFailureTests(unittest.TestCase):
                 patch.object(server.state, "task_activity", {}),
                 patch.object(server, "task_root", return_value=Path(folder)),
                 patch.dict(os.environ, {"SUPERVISOR_TOKEN": value}),
-                patch.object(server, "write_task_log"),
+                patch.object(task_records, "write_task_log"),
             ):
                 server.start_activity(task_id, turn_id)
                 server.record_activity_event(task_id, {

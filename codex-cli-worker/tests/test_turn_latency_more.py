@@ -17,6 +17,8 @@ from unittest.mock import Mock, patch
 from app_server_fixture import StubAppServer
 from test_server import server
 from test_turn_latency import SESSION_ID, TurnLatencyCase
+import activity_events
+import task_records
 
 
 def _mcp_call(item_id: str, srv: str, tool: str, status: str, arguments: dict | None = None) -> dict:
@@ -96,9 +98,13 @@ class ReplayTimingsTests(TurnLatencyCase, unittest.TestCase):
         writes: list[tuple[str, dict]] = []
         ticks = itertools.count()
         wait_offset = 0.0
-        self.stack.enter_context(patch.object(server, "time", Mock(
-            wraps=time, monotonic=lambda: next(ticks) / 1024 + wait_offset,
-        )))
+        worker_time = Mock(wraps=time, monotonic=lambda: next(ticks) / 1024 + wait_offset)
+        for module in (server, activity_events):
+            self.stack.enter_context(patch.object(module, "time", worker_time))
+        self.stack.enter_context(patch.object(
+            task_records, "write_task_log",
+            side_effect=lambda task_dir, stream, line, **_inputs: self.logs.append((task_dir.name, stream, line)),
+        ))
 
         def do_exchange_info():
             exchange_info_results.append(

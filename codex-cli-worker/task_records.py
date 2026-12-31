@@ -1,8 +1,8 @@
 """Task records, snapshots, chat files, active-chat state, and secret-backup guards.
 
 This module never imports server: TaskRecords calls its own methods directly, uses the module-level helpers
-for rollout lookup, file hash, log line, active task ids, and secret-backup guards, reads task turns through
-task_store.task_turns, and reads model settings through the worker's ModelSettings instance. The task store,
+for rollout lookup, file hash, log line, the turn's command, active task ids, and secret-backup guards, reads task
+turns through task_store.task_turns, and reads model settings through the worker's ModelSettings instance. The task store,
 redaction, clock, dismissal callback, start folder, and policy inputs are passed as readers, and the paths and
 state stay with the worker. The current exchange of a chat and whether it waits on its owner are plain
 functions of notices.py.
@@ -56,6 +56,12 @@ def write_task_log(task_dir: Path, stream: str, text: str, *, clock: Callable[[]
     line = f"[{clock()}] {stream}: {redact(text.rstrip())}\n"
     with path.open("a", encoding="utf-8") as handle:
         handle.write(line)
+
+
+def turn_command(state: WorkerState, task_id: str) -> str | None:
+    """Return the Codex command that the chat's current exchange runs, or None for a plain message."""
+    with state.lock:
+        return notices.current_turn(state.tasks.get(task_id, {})).get("command")
 
 
 def active_task_ids_locked(state: WorkerState) -> set[str]:
@@ -224,8 +230,7 @@ class TaskRecords:
 
     def turn_command(self, task_id: str) -> str | None:
         """Return the Codex command that the chat's current exchange runs, or None for a plain message."""
-        with self._state.lock:
-            return notices.current_turn(self._state.tasks.get(task_id, {})).get("command")
+        return turn_command(self._state, task_id)
 
     def command_fields(self, command: str, message: str) -> dict[str, Any]:
         """Return the fields of a command's request besides the thread: none for compact, the target for review."""

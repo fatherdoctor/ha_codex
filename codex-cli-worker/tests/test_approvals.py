@@ -19,6 +19,7 @@ import approvals
 from approvals import (AppServerSession, COMMAND_APPROVAL, COMPACT_ANSWER, FILE_APPROVAL, DISPLAY_LIMIT, REQUEST_LIMIT,
                        TOOL_APPROVAL)
 from helper_activity import DONE, RUNNING
+import task_records
 
 
 ADMIN_ID = "a" * 32
@@ -635,8 +636,8 @@ class ApprovalTests(unittest.TestCase):
             self.session.receive({"method": "turn/completed", "params": {"threadId": "thread", "turn": {"id": "turn", "status": "completed"}}})
             self.assertEqual(self.finals, [{None: "Answer", "compact": COMPACT_ANSWER, "review": "Review result"}[command]])
             with tempfile.TemporaryDirectory(dir=".") as directory:
-                with patch.object(server, "activity_file", return_value=Path(directory) / "activity.json"), \
-                        patch.object(server, "write_task_log"):
+                with patch.object(server.activity_events_engine, "activity_file", return_value=Path(directory) / "activity.json"), \
+                        patch.object(task_records, "write_task_log"):
                     server.finish_activity(task_id)
                     stored = server.load_stored_activity(task_id, "turn")
             self.assertEqual(stored["steps"], live["steps"])
