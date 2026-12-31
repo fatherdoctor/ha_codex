@@ -1,18 +1,19 @@
 """Model choice, reasoning effort, Fast tier, retention/parallelism options, and permission mode settings.
 
 This module never imports server: ModelSettings receives small reader functions that read the worker's names at the
-moment of the call, so a test that replaces a name on server reaches this code too. Built-in model tables,
-REASONING_EFFORTS, and state stay in server.py.
+moment of the call, so a test that replaces a name on server reaches this code too. A call from one method to another
+goes through self: a test replaces such a method on the instance. Built-in model tables, REASONING_EFFORTS, and state
+stay in server.py.
 """
 from __future__ import annotations
 
 import copy
 import json
-from pathlib import Path
 from typing import Any, Callable
 
 import full_access
 import policy as protected_policy
+import task_store
 from worker_constants import (
     BACKUP_RETENTION_DAYS_RANGE, CLI_DEFAULT_MODEL, ChatModel, DEFAULT_CHAT_SETTINGS, EFFORT_RE,
     REASONING_SUMMARIES, RETIRED_MODELS, SIMULTANEOUS_CHATS_RANGE, SOL_MODEL_RE,
@@ -37,14 +38,10 @@ class ModelSettings:
         live_models: Callable[[], Any],
         live_default: Callable[[], Any],
         model_efforts: Callable[..., Any],
-        turn_model: Callable[[str], Any],
         model_fast: Callable[[str], bool | None],
         known_efforts: Callable[[], Any],
-        atomic_json_write: Callable[[Path, Any], None],
         unattended_mode: Callable[[dict[str, Any]], str | None],
         unattended_run: Callable[[dict[str, Any]], bool],
-        codex_default_model_fn: Callable[[], str],
-        task_options_fn: Callable[[str], dict[str, Any]],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._paths = paths
@@ -53,14 +50,10 @@ class ModelSettings:
         self._live_models = live_models
         self._live_default = live_default
         self._model_efforts = model_efforts
-        self._turn_model = turn_model
         self._model_fast = model_fast
         self._known_efforts = known_efforts
-        self._atomic_json_write = atomic_json_write
         self._unattended_mode = unattended_mode
         self._unattended_run = unattended_run
-        self._codex_default_model_fn = codex_default_model_fn
-        self._task_options_fn = task_options_fn
 
     def model_reasoning_effort(self, options: dict[str, Any]) -> str:
         """Return the add-on's reasoning effort, falling back to the default.
@@ -154,7 +147,7 @@ class ModelSettings:
         model = self.configured_model(options)
         if model in {"default", "gpt-5.3-codex"}:
             # The add-on leaves the choice to Codex: its pick for the account, else the newest Sol it offers.
-            return self._codex_default_model_fn() or self.newest_sol_model(self._live_models() or ()) or CLI_DEFAULT_MODEL
+            return self.codex_default_model() or self.newest_sol_model(self._live_models() or ()) or CLI_DEFAULT_MODEL
         return model
 
     def codex_default_model(self) -> str:
@@ -231,11 +224,25 @@ class ModelSettings:
             effort = self.default_effort(options, model, efforts)
         return {"model": model, "reasoning_effort": effort, "fast": self.turn_fast(settings.get("fast"), model, named)}
 
+    def turn_model(self, model: str) -> dict[str, str]:
+        """Return the model field of turn/start: the chat's model, or the CLI's own pick by name for the default.
+
+        A thread that is already loaded (the live process) ignores the model of thread/resume, and a resume without one
+        keeps the thread's last model, so each turn names its model; a chat set back to the default gets the CLI's pick
+        by name (codex_default_model: the live list's default). The pick is named only when it is a model the worker
+        knows. Before the live list named a known pick, the turn names none, as before, and no service tier unless the
+        chat chose Fast on or off (turn_fast).
+        """
+        if model not in {"default", "gpt-5.3-codex"}:
+            return {"model": model}
+        seen = self.codex_default_model()
+        return {"model": seen} if self._model_efforts(seen) is not None else {}
+
     def turn_fast(self, choice: bool | None, model: str, named: str) -> bool | None:
         """Return the Fast setting of a turn. On a turn that names no model (turn_model: Codex's pick not yet seen, or a
         pick the worker does not know), the chat's own choice goes through unchanged, and a chat that chose nothing gets
         None: the worker does not know the Fast tier of a model it does not name, so it neither guesses one nor drops one."""
-        if not self._turn_model(model):
+        if not self.turn_model(model):
             return choice
         return self.run_fast(choice, self._model_fast(named))
 
@@ -303,7 +310,7 @@ class ModelSettings:
             chosen["permission_mode"] = permission_mode
         if chosen:
             with self._state.lock:
-                self._atomic_json_write(self._paths.data_root / LAST_CHAT_SETTINGS_NAME, {**self.last_chat_choice(), **chosen})
+                task_store.atomic_json_write(self._paths.data_root / LAST_CHAT_SETTINGS_NAME, {**self.last_chat_choice(), **chosen})
 
     def new_chat_permission_mode(self) -> str:
         """Return the mode a new chat in the page starts with: the one picked last, else Ask for approval."""
@@ -389,7 +396,7 @@ class ModelSettings:
         sends no mode, so its tasks run in Default). Full access needs the owner's
         switch to be on now.
         """
-        options = self._task_options_fn(task_id) if options is None else options
+        options = self.task_options(task_id) if options is None else options
         with self._state.lock:
             mode = self.exchange_mode(self._state.tasks.get(task_id, {}))
         return protected_policy.mode_settings(mode, str(options.get("codex_sandbox") or "workspace-write"))

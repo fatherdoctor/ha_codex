@@ -143,8 +143,7 @@ class MessageSession:
         command_fields: Callable[[str | None, str], dict[str, Any]],
         prompt_attachment_paths: Callable[[str, dict[str, Any]], list[Path]],
         reasoning_summary: Callable[[dict[str, Any]], str],
-        codex_default_model: Callable[[], str],
-        model_efforts: Callable[[str], tuple[str, ...] | None],
+        turn_model: Callable[[str], dict[str, str]],
         open_plain_file: Callable[[Path], Any],
         codex_env: Callable[[], dict[str, str]],
         auth_signature: Callable[[], Any],
@@ -209,8 +208,7 @@ class MessageSession:
         self._command_fields = command_fields
         self._prompt_attachment_paths = prompt_attachment_paths
         self._reasoning_summary = reasoning_summary
-        self._codex_default_model = codex_default_model
-        self._model_efforts = model_efforts
+        self._turn_model = turn_model
         self._open_plain_file = open_plain_file
         self._codex_env = codex_env
         self._auth_signature = auth_signature
@@ -456,7 +454,7 @@ class MessageSession:
         if open_thread:
             thread_params["threadId"], proc = open_thread(thread_params)
         assert proc is not None
-        model_field = self.turn_model(model)
+        model_field = self._turn_model(model)
         # A turn that names no model and whose chat chose no Fast setting has fast None (turn_fast), so it sends no tier.
         tier_field = self.turn_service_tier(execution)
         command = latest_turn.get("command")
@@ -483,20 +481,6 @@ class MessageSession:
             # Read again: in a Read only chat the turn's own options say read-only too (task_options).
             read_only_option=self._read_options().get("codex_sandbox") == "read-only",
         )
-
-    def turn_model(self, model: str) -> dict[str, str]:
-        """Return the model field of turn/start: the chat's model, or the CLI's own pick by name for the default.
-
-        A thread that is already loaded (the live process) ignores the model of thread/resume, and a resume without one
-        keeps the thread's last model, so each turn names its model; a chat set back to the default gets the CLI's pick
-        by name (codex_default_model: the live list's default). The pick is named only when it is a model the worker
-        knows. Before the live list named a known pick, the turn names none, as before, and no service tier unless the
-        chat chose Fast on or off (turn_fast).
-        """
-        if model not in {"default", "gpt-5.3-codex"}:
-            return {"model": model}
-        seen = self._codex_default_model()
-        return {"model": seen} if self._model_efforts(seen) is not None else {}
 
     def turn_service_tier(self, execution: dict[str, Any]) -> dict[str, str | None]:
         """Return the serviceTier field of turn/start: Fast or the standard tier, named on every turn of a model with Fast.

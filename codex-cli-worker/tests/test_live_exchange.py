@@ -598,7 +598,7 @@ class LiveExchangeTests(LiveExchangeCase, unittest.TestCase):
 
     def test_a_chat_set_back_to_the_default_model_names_it(self):
         session_id = self.message(model="invented-model-a")["session_id"]
-        with patch.object(server, "codex_default_model", return_value="invented-default-model"), \
+        with patch.object(server.model_settings_engine, "codex_default_model", return_value="invented-default-model"), \
                 patch.object(server, "live_models", return_value=INVENTED_LIVE_MODELS):
             self.assertEqual(self.message(session_id, model="default")["status"], "completed")
         turns = self.spawned[0].methods("turn/start")
@@ -619,7 +619,7 @@ class LiveExchangeTests(LiveExchangeCase, unittest.TestCase):
     def test_the_default_names_no_service_tier_before_the_cli_named_its_pick(self):
         # A chat that chose nothing resolves to fast None here (turn_fast): Codex runs its own pick, which may run on
         # Fast by default, so the turn must not name the standard tier.
-        with patch.object(server, "codex_default_model", return_value=""):
+        with patch.object(server.model_settings_engine, "codex_default_model", return_value=""):
             self.assertEqual(self.message(model="default")["status"], "completed")
         turn = self.spawned[0].methods("turn/start")[0]["params"]
         self.assertNotIn("model", turn)
@@ -627,7 +627,7 @@ class LiveExchangeTests(LiveExchangeCase, unittest.TestCase):
 
     def test_the_owners_fast_choice_reaches_a_turn_that_names_no_model(self):
         # The owner pressed the lightning button: the choice holds even before Codex named its pick.
-        with patch.object(server, "codex_default_model", return_value=""):
+        with patch.object(server.model_settings_engine, "codex_default_model", return_value=""):
             session_id = self.message(model="default", fast=True)["session_id"]
             self.message(session_id, model="default", fast=False)
         turns = [turn["params"] for turn in self.spawned[0].methods("turn/start")]
@@ -638,7 +638,7 @@ class LiveExchangeTests(LiveExchangeCase, unittest.TestCase):
 
     def test_the_default_names_no_model_when_the_worker_does_not_know_the_cli_pick(self):
         # A pick that is not a model id either model list has.
-        with patch.object(server, "codex_default_model", return_value="Invented Display Name"), \
+        with patch.object(server.model_settings_engine, "codex_default_model", return_value="Invented Display Name"), \
                 patch.object(server, "live_models", return_value=INVENTED_LIVE_MODELS):
             self.assertEqual(self.message(model="default")["status"], "completed")
         self.assertNotIn("model", self.spawned[0].methods("turn/start")[0]["params"])

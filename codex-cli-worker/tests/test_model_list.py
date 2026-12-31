@@ -438,12 +438,12 @@ class AccountDefaultTests(ModelListStateMixin, unittest.TestCase):
                 settings = server.parse_chat_settings({"chat_settings": {"model": None, "fast": choice}})
                 self.assertIs(server.resolve_chat_settings(settings, {})["fast"], choice)
         # Once Codex named a known pick, a chat that chose nothing follows that model's default again.
-        with patch.object(server, "codex_default_model", return_value="gpt-6-sol"):
+        with patch.object(server.model_settings_engine, "codex_default_model", return_value="gpt-6-sol"):
             self.assertIs(server.resolve_chat_settings({"model": None, "fast": None}, {})["fast"], True)
 
     def test_a_pick_the_worker_does_not_know_keeps_the_chats_own_fast_choice(self):
         # A pick that is not a model id the worker knows: the turn names no model, so the choice goes through unchanged.
-        with patch.object(server, "codex_default_model", return_value="Invented Display Name"):
+        with patch.object(server.model_settings_engine, "codex_default_model", return_value="Invented Display Name"):
             self.assertEqual(server.turn_model("default"), {})
             for choice in (None, True, False):
                 with self.subTest(choice=choice):

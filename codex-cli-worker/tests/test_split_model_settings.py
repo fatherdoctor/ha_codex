@@ -144,7 +144,7 @@ class ReplacedNameTests(unittest.TestCase):
     def test_replaced_server_names_reach_model_settings(self):
         value = uuid.uuid4().hex
         with ExitStack() as stack:
-            stack.enter_context(patch.object(server, "codex_default_model", lambda: f"gpt-9-{value}"))
+            stack.enter_context(patch.object(server.model_settings_engine, "codex_default_model", lambda: f"gpt-9-{value}"))
             self.assertEqual(server.default_model({"model_choice": "Account default", "codex_model": "default"}), f"gpt-9-{value}")
 
         with ExitStack() as stack:
@@ -152,7 +152,8 @@ class ReplacedNameTests(unittest.TestCase):
             self.assertEqual(server.simultaneous_chats(), 3)
 
         with ExitStack() as stack:
-            stack.enter_context(patch.object(server, "task_options", lambda _tid: {"codex_sandbox": "read-only"}))
+            stack.enter_context(patch.object(server.model_settings_engine, "task_options",
+                                             lambda _tid: {"codex_sandbox": "read-only"}))
             stack.enter_context(patch.object(server.state, "tasks", {f"t-{value}": {"permission_mode": "auto-review"}}))
             settings = server.task_mode_settings(f"t-{value}")
         self.assertEqual(settings["sandbox"], "read-only")
