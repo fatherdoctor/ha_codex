@@ -325,6 +325,11 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   padding: 6px;
   z-index: 15;
 }
+/* The absolute list measures 100% against the composer padding box, including attachments and the expanded field.
+ * Allow for the bottom inset, the composer border and the 8 px gap. Keep three 44 px rows plus padding and borders. */
+:root[data-keyboard="open"] .slash-popover {
+  max-height: min(320px, max(146px, var(--visible-height) - 100% - max(22px, env(safe-area-inset-bottom)) - 10px));
+}
 .slash-option {
   display: flex;
   flex-wrap: wrap;
