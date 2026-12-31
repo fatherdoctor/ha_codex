@@ -222,6 +222,23 @@ async function checkPinStays(browser, errors) {
     assert.equal(await page.locator("#chat-menu").isVisible(), true, `${name}: an update of the title closed the menu`);
     const flipped = !start;
     await fromSecondTab(`tasks/${id}/pin`, { pinned: flipped });
+    // The open chat may learn the new state before the list refreshes.
+    await page.evaluate(([id, pinned]) => { chatOf(id).pinned = pinned; }, [id, flipped]);
+    pinBodies.length = 0;
+    await Promise.all([
+      page.waitForResponse((response) => response.request().method() === "POST" &&
+        new URL(response.url()).pathname.endsWith(`/tasks/${id}/pin`)),
+      page.locator('#chat-menu [data-action="pin"]').click(),
+    ]);
+    assert.deepEqual(pinBodies.map((body) => JSON.parse(body)), [{ pinned: flipped }], `${name}: stale action sent the wrong choice`);
+    assert.equal(await page.evaluate(async (id) => (await (await fetch(`tasks/${id}`)).json()).task.pinned, id), flipped,
+      `${name}: stale action changed the saved pin`);
+    await openMenu();
+    await fromSecondTab(`tasks/${id}/pin`, { pinned: start });
+    await page.evaluate(() => loadList());
+    await page.locator("#chat-menu").waitFor({ state: "hidden" });
+    await openMenu();
+    await fromSecondTab(`tasks/${id}/pin`, { pinned: flipped });
     await page.evaluate(() => loadList());
     await page.locator("#chat-menu").waitFor({ state: "hidden" }); // The menu goes; its offered action is stale.
     const workerPin = await page.evaluate(async (id) => (await (await fetch(`tasks/${id}`)).json()).task.pinned, id);
