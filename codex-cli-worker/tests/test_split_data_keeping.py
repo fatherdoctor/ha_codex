@@ -18,10 +18,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
-from chat_stores import own_runners  # noqa: E402
-import task_records  # noqa: E402
-import uploads as uploads_module  # noqa: E402
-import worker_constants  # noqa: E402
+from chat_stores import own_runners
+import task_records
+import uploads as uploads_module
+import worker_constants
 
 WORKER = Path(__file__).resolve().parents[1]
 PICTURE = b"\x89PNG\r\n\x1a\n" + b"0123456789"

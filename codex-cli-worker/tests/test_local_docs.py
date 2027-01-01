@@ -27,9 +27,9 @@ SPEC.loader.exec_module(server)
 
 if str(SERVER_PATH.parent) not in sys.path:
     sys.path.insert(0, str(SERVER_PATH.parent))
-import ha_docs  # noqa: E402
-from app_folders import isolated_app_folders  # noqa: E402
-from ha_docs import HomeAssistantDocs  # noqa: E402
+import ha_docs
+from app_folders import isolated_app_folders
+from ha_docs import HomeAssistantDocs
 
 
 INSTALLED = "2026.10.1"

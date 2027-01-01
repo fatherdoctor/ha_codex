@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
-import remote_host  # noqa: E402
+import remote_host
 
 NAMES = {remote_host.START: "start", remote_host.PAIR: "pair", remote_host.STOP: "stop",
          remote_host.VERSION: "version", remote_host.REFRESH: "refresh"}

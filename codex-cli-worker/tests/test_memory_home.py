@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import memory_home  # noqa: E402
-from test_server import server  # noqa: E402
+import memory_home
+from test_server import server
 
 INDEX = "MEMORY.md"
 KEPT = memory_home.MOVED_NAME

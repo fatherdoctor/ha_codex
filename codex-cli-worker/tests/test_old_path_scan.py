@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import old_path_scan  # noqa: E402
+import old_path_scan
 
 PLANTED = "invented-canary-text-7f3a"
 

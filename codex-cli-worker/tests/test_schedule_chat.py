@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import test_scheduling as fixtures
-from test_scheduling import NOW, proposal, scheduling
+from test_scheduling import NOW, proposal
 from test_server import server
 import scheduling
 
