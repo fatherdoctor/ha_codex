@@ -155,6 +155,69 @@ async function testWorking(page, name) {
   await idle(page);
 }
 
+// The worker's zone is two hours ahead of UTC and the browser is in New York: past midnight there, the evening before here.
+const BROWSER_ZONE = "America/New_York";
+const RESET_AT = "2026-11-16T03:30:00+02:00";
+const NO_USAGE = {
+  status: "ok", error: "", five_hour_percent: "", five_hour_reset: "", five_hour_reset_at: "",
+  weekly_percent: "", weekly_reset: "", weekly_reset_at: "",
+};
+// The usage the worker reports, what the plan row shows, and whether it marks the figures as saved ones.
+const PLANS = [
+  ["nothing left", { five_hour_percent: "0", five_hour_reset: "03:30", five_hour_reset_at: RESET_AT },
+    ["5h 0% left", "Nov 15, 2026", "8:30"], false],
+  ["weekly only, saved", { status: "deferred", weekly_percent: "41", weekly_reset: "03:30 on 16 Nov", weekly_reset_at: RESET_AT },
+    ["7d 41% left", "Nov 15, 2026", "8:30"], true],
+  ["no instant", { five_hour_percent: "64", five_hour_reset: "19:20" }, ["5h 64% left, resets 19:20"], false],
+];
+
+/** The plan row that the page builds itself, in a new chat and in a chat whose first message waits in the queue. */
+async function testPlanRow(browser) {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 950 }, locale: "en-US", timezoneId: BROWSER_ZONE,
+  });
+  try {
+    const page = await context.newPage();
+    let usage = NO_USAGE;
+    // Only the worker's own status: the sign-in has a status address too.
+    await page.route((url) => url.pathname === "/preview/status", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), codex_usage: usage } });
+    });
+    const checkPlans = async (chat) => {
+      const card = page.locator("#messages > .status-card");
+      for (const [name, reported, shown, saved] of PLANS) {
+        usage = { ...NO_USAGE, ...reported };
+        await type(page, "/status");
+        await page.locator("#message").press("Enter");
+        await card.waitFor();
+        const text = await card.locator("tbody").innerText();
+        for (const part of shown) assert.ok(text.includes(part), `${chat}, ${name}: ${text}`);
+        assert.ok(!text.includes("03:30"), `${chat}, ${name}: the worker's time shows: ${text}`);
+        assert.equal(/last known/i.test(text), saved, `${chat}, ${name}: ${text}`);
+        await card.getByRole("button", { name: "Close" }).click();
+      }
+    };
+    await page.goto(BASE);
+    await page.locator(".chat-row").first().waitFor({ state: "attached" });
+    await page.locator("#picker-button:not([disabled])").waitFor();
+    await checkPlans("new chat");
+    await startChat(page, "Take your time, Kite");
+    try {
+      await page.locator("#cancel").waitFor();
+      await page.waitForFunction(() => !state.busy);
+      await startChat(page, "A note for Moss");
+      await page.waitForFunction(() => state.task?.status === "in_queue" && !state.busy && !state.loading);
+      await checkPlans("queued chat");
+    } finally {
+      await page.request.post(`${BASE}fixture/release`);
+    }
+    await idle(page);
+  } finally {
+    await context.close();
+  }
+}
+
 /** Run the checks of the slash commands on each screen. */
 async function testSlash(browser, errors) {
   for (const [name, viewport, touch] of SCREENS) {
@@ -176,6 +239,7 @@ async function testSlash(browser, errors) {
       await context.close();
     }
   }
+  await testPlanRow(browser);
   await testNoFastTier(browser);
 }
 

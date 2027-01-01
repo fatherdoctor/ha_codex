@@ -114,6 +114,35 @@ function hostPage(sessionReply, page = base) {
       console.log('PASS accounts: one section, header names each part, Turn off stops remote control, attention names only the part, pairing code');
     }
 
+    // 1b. While a task runs, the weekly detail and the side bar say that the quota is a saved one; a good read clears both.
+    {
+      const page = await browser.newPage({viewport: {width: 400, height: 860}});
+      const errors = []; page.on('pageerror', e => errors.push(e.message));
+      let status = 'deferred';
+      await page.route('**/auth/status', route => route.fulfill({json: {ok: true, auth: signedIn}}));
+      // Only the worker's own status: the sign-in has a status address too.
+      await page.route(url => url.pathname === '/preview/status', async route => {
+        const response = await route.fetch();
+        const data = await response.json();
+        return route.fulfill({response, json: {...data, codex_usage: {...data.codex_usage, status, weekly_percent: '0'}}});
+      });
+      await unpauseRemote(page); await page.goto(base);
+      await openSettings(page);
+      for (const [next, saved] of [['deferred', true], ['ok', false]]) {
+        status = next;
+        await page.waitForFunction(() => !usageLoading);
+        await page.evaluate(() => loadUsage());
+        const weekly = page.locator('#chatgpt-details dd', {hasText: '0% left'});
+        await weekly.waitFor({state: 'attached'});
+        assert.equal(/last known/i.test(await weekly.textContent()), saved, `${next}: the weekly detail`);
+        assert.equal(await page.locator('#usage-note').evaluate(note => !note.hidden && /last known/i.test(note.textContent)),
+          saved, `${next}: the side bar`);
+      }
+      assert.deepEqual(errors, []);
+      await page.close();
+      console.log('PASS quota: a saved weekly balance is marked in Settings and the side bar until a good read');
+    }
+
     // 2. A 401 renews the ingress session through Home Assistant, once, and sends the request again.
     for (const [hostPath, expected] of [
       ['app/local_codex_cli', [{type: 'supervisor/ingress/session', slug: 'local_codex_cli'}]],

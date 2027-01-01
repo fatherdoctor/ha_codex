@@ -634,7 +634,9 @@ function chatgptDetailRows(auth, status) {
   // The worker sends the quota left as a number or a numeric string; any other value shows no row.
   const raw = status?.codex_usage?.weekly_percent;
   const weekly = typeof raw === "number" || (typeof raw === "string" && raw.trim()) ? Number(raw) : NaN;
-  if (Number.isFinite(weekly) && weekly >= 0 && weekly <= 100) rows.push(["Weekly quota", `${weekly}% left`]);
+  // While a task runs the worker keeps the figure of its last read, so the row says that it is a saved one.
+  const saved = status?.codex_usage?.status === "deferred" ? " (last known)" : "";
+  if (Number.isFinite(weekly) && weekly >= 0 && weekly <= 100) rows.push(["Weekly quota", `${weekly}% left${saved}`]);
   return rows;
 }
 /** Put the ChatGPT details rows on the Settings page. */

@@ -451,13 +451,14 @@ function placeStatus() {
   if (ids.every(id => statusCard.known.has(id))) $("messages").append(statusCard.node);
   else closeStatus();
 }
-/** Say what is left of the plan, in the words of the worker's status card; without figures, the reason. */
+/** Say what is left of the plan, as the worker's status card does but in the browser's time; without figures, the reason. */
 function planText(usage) {
   const parts = [["five_hour", "5h"], ["weekly", "7d"]].filter(([key]) => usage?.[`${key}_percent`]).map(([key, name]) => {
-    const reset = usage[`${key}_reset`];
+    const reset = dateLabel(usage[`${key}_reset_at`], true) || usage[`${key}_reset`];
     return `${name} ${usage[`${key}_percent`]}% left${reset ? `, resets ${reset}` : ""}`;
   });
-  return parts.join(" · ") || usage?.error || "Quota is currently unavailable.";
+  if (!parts.length) return usage?.error || "Quota is currently unavailable.";
+  return `${usage.status === "deferred" ? "Last known: " : ""}${parts.join(" · ")}`;
 }
 /** Escape a value for a Markdown table cell. Open brackets stay: a backslash before one starts a formula (markdown.js). */
 function tableCell(value) {
