@@ -1,5 +1,4 @@
 """Closure regressions use temporary stores and synthetic values only."""
-import json
 from pathlib import Path
 import tempfile
 import sys

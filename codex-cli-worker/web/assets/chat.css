@@ -441,6 +441,7 @@ aside {
 }
 .usage-bar span {
   display: block;
+  width: 0;
   height: 100%;
   border-radius: inherit;
   background: var(--quota-good);
@@ -628,6 +629,21 @@ h1 {
   padding: 5px 12px;
   font-size: calc(12px * var(--text-scale));
   border-radius: 8px;
+}
+.steer-send {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+@media (max-width: 700px) {
+  .compose-bottom:has(> .steer-send:not([hidden])) {
+    flex-wrap: wrap;
+  }
+  .compose-bottom:has(> .steer-send:not([hidden])) > .compose-tools {
+    flex: 1 1 100%;
+  }
+  .compose-bottom:has(> .steer-send:not([hidden])) > .steer-send {
+    margin-left: auto;
+  }
 }
 .queued-actions .danger {
   color: var(--error);
@@ -828,4 +844,42 @@ details.choice-card.is-answered[open] > summary .permission-headline {
   color: var(--muted);
   font-size: calc(12px * var(--text-scale));
   line-height: 1.5;
+}
+/* The words of a stopped answer stand above its stop line, which then says enough. */
+.answer-words:not([hidden]) + .stopped-text {
+  display: none;
+}
+/* The line above the message box while its text corrects an earlier message, and the mark of a correction in the chat. */
+#correction-line,
+.correction-label {
+  margin: 6px 0 2px;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+.correct-button {
+  display: block;
+  margin: 2px 0 6px;
+  padding: 3px 10px;
+  font-size: calc(11px * var(--text-scale));
+  border-radius: 8px;
+}
+#correction-line .correct-button {
+  display: inline-block;
+}
+/* Edit stands quietly at the right, close under its message. */
+.message.user:has(+ .correct-button) {
+  margin-bottom: 0;
+}
+.exchange > .correct-button {
+  width: fit-content;
+  margin: 2px 0 6px auto;
+  padding: 3px 8px;
+  border: 0;
+  color: var(--muted);
+}
+/* For a finger the target is 44 px high (chat-accounts.css); its unseen top lies over the empty edge of the message. */
+@media (pointer: coarse) {
+  .exchange > .correct-button {
+    margin-block: -10px 0;
+  }
 }

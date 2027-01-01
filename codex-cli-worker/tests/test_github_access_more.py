@@ -14,11 +14,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_github_access import (  # noqa: E402  (it puts the worker folder on the path)
+from test_github_access import (  # it puts the worker folder on the path
     APP_TOKEN, CLASSIC, CONFIGURE_URL, PAT, REPO, ServiceCase, Response, app_answers, token_answers,
 )
 
-import github_access as gh  # noqa: E402
+import github_access as gh
 
 
 def code_answer():

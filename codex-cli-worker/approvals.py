@@ -10,32 +10,25 @@ from __future__ import annotations
 import copy
 import json
 import re
-import sys
 import threading
 import time
 import uuid
 from contextlib import suppress
 from typing import Any, Callable, TextIO
-from urllib.parse import urlsplit
 
-# The imports below are unchanged, so every name this module held before the split can still be imported from it. The
-# shapes of a request and the card methods that read them are in approvals_parts.py, and the import below hands each of
-# those names back to this module.
 import github_mcp
-import hass_mcp
-import policy
-from approval_words import CODEX_APPS_SERVER, confirmation
+import hass_mcp  # noqa: F401 (used by the tests)
+from approval_words import confirmation  # noqa: F401 (used by the tests)
 from approvals_parts import (COMMAND_APPROVAL, DISPLAY_LIMIT, EMPTY_FILE, FILE_APPROVAL, PERMISSIONS_APPROVAL,
-                             QUESTION_FIELD_LIMIT, QUESTION_LINK_LIMIT, QUESTION_OPTION_LIMIT, REQUEST_LIMIT,
-                             SESSION_DECISION, SessionCards, TOOL_APPROVAL, TOOL_CARDS, _APP_TOOL_QUESTION,
-                             _DIRECTION_MARKS, _NOT_LOG_NAME, _PLAIN_TITLE, _SERVER_NAME, _TOOL_QUESTION,
-                             _check_answer, _elicitation_refusal, _is_form_without_fields, _is_number, _is_tool_question,
-                             _looks_like_codex_form, _question_field, _question_fields, _question_link,
-                             _question_options, _tool_confirmation, _value_problem, app_tool_request, decision_result,
-                             plain_title, show_direction_marks, tool_request)
+                             REQUEST_LIMIT, SessionCards, TOOL_APPROVAL, _NOT_LOG_NAME, _SERVER_NAME,
+                             _check_answer, _looks_like_codex_form, _question_fields, _question_link,
+                             decision_result, show_direction_marks)
+from approvals_parts import SESSION_DECISION, TOOL_CARDS, _elicitation_refusal  # noqa: F401 (used by the tests)
 from auto_review import AUTO_REVIEW_EVENTS, auto_review_event
 from codex_host import spawned_threads
 from helper_activity import HelperTracker
+from turn_answer import ANSWER_MAX_LENGTH
+from worker_constants import PASSWORD_LABELS
 
 APPROVAL_GONE = "This permission request is no longer waiting for an answer."
 # A plan update with more entries than this is ignored: nobody reads a plan that long.
@@ -56,8 +49,27 @@ QUESTION_CARDS = True
 # carried them; each reply is tracked on its own, and a refusal is the steer's answer, never an end of the run.
 STEER_REQUEST = "turn/steer"
 STEER_TAKES = ("model", "approvalPolicy", "approvalsReviewer", "sandboxPolicy")
-STEER_TIMEOUT = 30.0  # The wait mirrors codex_host.REPLY_TIMEOUT; no answer within it reads as lost.
+STEER_TIMEOUT = 30.0  # The wait mirrors codex_host.REPLY_TIMEOUT; no answer within it reads as unconfirmed.
 STEER_LOST = "The chat stopped before the added text got an answer."
+STEER_NO_ANSWER = "No answer to the added text arrived."
+
+# The characters of a word that the next piece of an answer can still make longer: printable ASCII without the space.
+WORD_CHARACTERS = "".join(map(chr, range(0x21, 0x7F)))
+# A quoted value after a password label whose closing quote has not arrived; it can hold spaces (TEXT_PASSWORD_RE).
+OPEN_QUOTED_VALUE = re.compile(
+    rf'''\b{PASSWORD_LABELS}\b["']?(?:\s*+[:=]\s*+|\s++)("[^"\r\n]*|'[^'\r\n]*)\Z''', re.IGNORECASE)
+
+
+def settled_text(text: str) -> str:
+    """Return the start of an unfinished text that the masks can judge now.
+
+    The last word, and a quoted password that is still open, are held back: the masks match whole values only, so a
+    value of which one part has arrived would be shown.
+    """
+    text = text.rstrip(WORD_CHARACTERS)
+    opened = OPEN_QUOTED_VALUE.search(text)
+    return text[:opened.start(1)] if opened else text
+
 
 class AppServerSession(SessionCards):
     """Run one app-server turn and correlate each user decision with its request.
@@ -130,7 +142,8 @@ class AppServerSession(SessionCards):
         self._requests: dict[str, str] = {}
         self._pending: dict[str, Any] = {}
         self._pending_files: dict[str, str] = {}
-        self._steers: dict[Any, dict[str, Any]] = {}  # Each steer that waits for its answer, by its request id.
+        self._steers: dict[Any, dict[str, Any]] = {}  # Waiting and timed-out steers, by request id.
+        self._late_steers: dict[str, dict[str, Any]] = {}  # Replies received after a steer wait timed out.
         # The fields of each question that waits, with the limits its answer must keep; None for a link.
         self._questions: dict[str, list[dict[str, Any]] | None] = {}
         self._records: list[dict[str, Any]] = []
@@ -139,6 +152,10 @@ class AppServerSession(SessionCards):
         self._file_texts: dict[str, list[str]] = {}
         # Only requested summary text is retained, and only while its item is live.
         self._reasoning_summaries: dict[str, list[str]] = {}
+        # The answer messages of this turn in the order they started, by item id: the text so far, whether more can
+        # arrive ("open"), and whether the size limit cut it ("cut"). Then the text that was last reported.
+        self._answers: dict[str, dict[str, Any]] = {}
+        self._answer_shown = ""
         self._final_text = ""
         # The different pictures that the turn reported, and how many of them had arrived when _final_text was last set.
         self.image_count = self.images_before_answer = 0
@@ -260,11 +277,14 @@ class AppServerSession(SessionCards):
             self._pending.clear()
             self._pending_files.clear()
             self._questions.clear()
-            for steer in self._steers.values():  # A stop ends every steer wait with a refusal: the run is gone.
-                steer["reply"] = steer["reply"] or {"error": {"code": -32000, "message": STEER_LOST}}
-                steer["event"].set()
+            for steer in self._steers.values():  # A stop ends waiting steers; timed-out ones stay unconfirmed.
+                if not steer["timed_out"]:
+                    if steer["reply"] is None:
+                        steer["reply"] = {"error": {"code": -32000, "message": STEER_LOST}}
+                    steer["event"].set()
             self._steers.clear()
             self._reasoning_summaries.clear()
+            self._answers.clear()  # Without an event: after a stop the activity keeps the last words.
             for record in self._records:
                 if record["status"] == "pending":
                     record["status"] = "expired"
@@ -386,11 +406,17 @@ class AppServerSession(SessionCards):
                     subject = f"Question from {record['server'] or 'an unnamed server'}" if question else f"Tool call {_NOT_LOG_NAME.sub('_', record['tool'])}"
                     print(f"{subject} {outcome}.", flush=True)
 
-    def steer(self, text: str) -> dict[str, Any]:
+    @property
+    def late_steer_replies(self) -> dict[str, dict[str, Any]]:
+        """Replies received after a steer wait timed out, keyed by request id."""
+        with self.lock:
+            return copy.deepcopy(self._late_steers)
+
+    def steer(self, text: str, *, on_late: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
         """Add one text to the turn that runs now and give back Codex's answer to it. Bound at the moment of the write to
         this session, its thread and the expected turn id, carrying the turn's own model and permissions; the wait is
         outside the lock, so the reply settles it and the shared reader goes on. A refusal is the answer, never an end to
-        the run; the next steer needs a fresh choice, never a silent resend.
+        the run; a timed-out request stays tracked so a late reply is retained and reported to on_late for reconciliation.
         """
         if not isinstance(text, str) or not text.strip():
             raise ValueError("The added text must be a non-empty text.")
@@ -404,16 +430,36 @@ class AppServerSession(SessionCards):
                       **{key: carried[key] for key in STEER_TAKES if key in carried}}
             try:
                 request_id = self._request(STEER_REQUEST, params)
-            except (OSError, ValueError) as exc:  # A lost write is a refusal; the reader finds the end of the line.
+            except OSError:
+                request_id = f"{self.request_prefix}-{self._next_id}"
+                self._steers[request_id] = {
+                    "event": threading.Event(), "reply": None, "timed_out": True, "on_late": on_late,
+                }
+                return {"error": {"code": -32000, "message": STEER_NO_ANSWER}}
+            except ValueError as exc:
                 return {"error": {"code": -32000, "message": self.redact(str(exc))}}
-            self._steers[request_id] = steer = {"event": threading.Event(), "reply": None}
+            self._steers[request_id] = steer = {
+                "event": threading.Event(), "reply": None, "timed_out": False, "on_late": on_late,
+            }
         steer["event"].wait(STEER_TIMEOUT)  # Outside the lock, so the reply can settle it and the reader goes on.
         with self.lock:
-            self._steers.pop(request_id, None)
-            return steer["reply"] or {"error": {"code": -32000, "message": "No answer to the added text arrived."}}
+            if steer["reply"] is not None:
+                self._steers.pop(request_id, None)
+                return steer["reply"]
+            if self._closed:
+                self._steers.pop(request_id, None)
+            else:
+                steer["timed_out"] = True
+            return {"error": {"code": -32000, "message": STEER_NO_ANSWER}}
 
     def receive(self, message: dict[str, Any]) -> None:
         """Dispatch a server message without treating model prose as permission."""
+        late = self._receive_locked(message)
+        if late is not None:
+            callback, reply = late
+            callback(reply)
+
+    def _receive_locked(self, message: dict[str, Any]) -> tuple[Callable[[dict[str, Any]], None], dict[str, Any]] | None:
         with self.lock:
             self.last_activity = time.monotonic()
             if self._closed:
@@ -456,8 +502,7 @@ class AppServerSession(SessionCards):
                     self._write({"id": message["id"], "error": {"code": -32601, "message": "Unsupported worker request"}})
                 return
             if "id" in message:
-                self._reply(message)
-                return
+                return self._reply(message)
             if self.owns_connection:
                 # This session owns the connection, so it feeds the tracker and registers the helpers itself. On the
                 # shared connection the host does both: it feeds the tracker from its reader and its attach gives
@@ -485,12 +530,16 @@ class AppServerSession(SessionCards):
                     self.on_approvals(copy.deepcopy(self._records))
             elif method == "turn/started":
                 if params.get("threadId") == self.thread_id:
+                    if params["turn"]["id"] != self.turn_id:
+                        self._drop_answers()
                     self.turn_id = params["turn"]["id"]
                     self.on_event({"type": "turn.started"})
             elif ours and method in {"item/started", "item/completed"}:
                 self._item(method, params["item"])
             elif ours and self.turn_id and method == "item/reasoning/summaryTextDelta":
                 self._reasoning_delta(params)
+            elif ours and self.turn_id and method == "item/agentMessage/delta":
+                self._answer_delta(params)
             elif ours and method in AUTO_REVIEW_EVENTS:
                 self.on_event(auto_review_event(method, params, self.redact))
             elif ours and self.turn_id and method == "turn/plan/updated":
@@ -506,6 +555,7 @@ class AppServerSession(SessionCards):
                 self._turn_ended = True
                 if turn.get("status") == "completed" and self._final_text:
                     self.on_final(self._final_text)
+                    self._drop_answers()
                     self.returncode = 0
                 else:
                     self.error = self.redact(str((turn.get("error") or {}).get("message") or "Codex finished without a final answer."))
@@ -541,25 +591,31 @@ class AppServerSession(SessionCards):
             if not self._turn_ended:
                 self._interrupt()
 
-    def _reply(self, message: dict[str, Any]) -> None:
+    def _reply(self, message: dict[str, Any]) -> tuple[Callable[[dict[str, Any]], None], dict[str, Any]] | None:
         """Advance initialization only after the preceding request succeeded; a steer reply is settled, never raised."""
         method = self._requests.pop(message["id"], None)
         if method is None:
             # Not a request of the exchange itself: the stop of one helper (interrupt_turn), or nothing that waits.
             self.helpers.stop_answered(message["id"], failed=bool(message.get("error")), connection=self)
-            return
+            return None
         if method == STEER_REQUEST:  # A steer refusal is that steer's answer here; the run stays usable.
-            steer = self._steers.get(message["id"])
-            if steer is not None:  # A late reply finds no wait and is dropped.
+            steer = self._steers.pop(message["id"], None)
+            if steer is not None:
                 result = message.get("result") or {}
                 turn = result.get("turn") if isinstance(result.get("turn"), dict) else {}
                 named = turn.get("id") or result.get("turnId")
                 error = message.get("error")
                 if error is None and isinstance(named, str) and named and named != self.turn_id:
                     error = {"code": -32602, "message": "The added text answered another turn; choose again for this turn."}
-                steer["reply"] = {"error": error} if error else result
-                steer["event"].set()
-            return
+                reply = {"error": error} if error else result
+                steer["reply"] = reply
+                if steer["timed_out"]:
+                    self._late_steers[str(message["id"])] = copy.deepcopy(reply)
+                    if callable(steer["on_late"]):
+                        return steer["on_late"], reply
+                else:
+                    steer["event"].set()
+            return None
         if message.get("error"):
             if method == self._turn_method:
                 self._turn_requested = False  # Codex refused the turn, so no turn runs.
@@ -639,6 +695,59 @@ class AppServerSession(SessionCards):
         parts[index] += delta[:remaining]
         self.on_event({"type": "item.updated", "item": {"id": item_id, "type": "reasoning", "status": "in_progress", "text": "\n".join(parts)}})
 
+    def _answer_delta(self, params: dict[str, Any]) -> None:
+        """Add one piece to an answer message that has started; a piece of any other message is ignored."""
+        item_id, delta = params.get("itemId"), params.get("delta")
+        answer = self._answers.get(item_id) if isinstance(item_id, str) else None
+        if answer is None or not answer["open"] or answer["cut"] or not isinstance(delta, str):
+            return
+        self._set_answer(item_id, answer["text"] + delta, is_open=True)
+        self._show_answers()
+
+    def _answer_item_changed(self, method: str, item: dict[str, Any]) -> None:
+        """Follow the start and the end of one message that is not commentary.
+
+        A finished message stays in the live answer only when its phase is final_answer: one without a phase becomes
+        a step of its own, and its words must not show twice.
+        """
+        item_id, text = item.get("id"), str(item.get("text") or "")
+        if not isinstance(item_id, str) or not self.turn_id:
+            return
+        if method == "item/started":
+            if item.get("phase") != "commentary" and len(self._answers) < REQUEST_LIMIT:
+                self._set_answer(item_id, text, is_open=True)
+        elif item_id in self._answers:
+            if item.get("phase") == "final_answer" and self._answers[item_id]["text"]:
+                self._set_answer(item_id, text, is_open=False)
+            else:
+                self._answers.pop(item_id)
+        self._show_answers()
+
+    def _set_answer(self, item_id: str, text: str, *, is_open: bool) -> None:
+        """Keep a message's text, cut so that all messages together stay within the size limit of an answer."""
+        others = sum(len(answer["text"]) for key, answer in self._answers.items() if key != item_id)
+        room = max(0, ANSWER_MAX_LENGTH - others)
+        self._answers[item_id] = {"text": text[:room], "open": is_open, "cut": len(text) > room}
+
+    def _show_answers(self) -> None:
+        """Report the answer so far when it changed; an empty text withdraws it.
+
+        The event has the shape of a live reasoning summary, with the phase final_answer: on_event masks that shape and
+        keeps it out of codex.log, which would otherwise repeat the whole text for each piece.
+        """
+        parts = [settled_text(answer["text"]) if answer["open"] or answer["cut"] else answer["text"]
+                 for answer in self._answers.values()]
+        text = "\n\n".join(part for part in parts if part.strip())
+        if text != self._answer_shown:
+            self._answer_shown = text
+            self.on_event({"type": "item.updated", "item": {
+                "id": "app-server:answer", "type": "reasoning", "phase": "final_answer", "text": text}})
+
+    def _drop_answers(self) -> None:
+        """Withdraw the live answer: the full one is available, or another turn has started."""
+        self._answers.clear()
+        self._show_answers()
+
     def _item(self, method: str, item: dict[str, Any]) -> None:
         """Translate app-server items into the worker's existing activity format."""
         kind = item.get("type")
@@ -683,7 +792,9 @@ class AppServerSession(SessionCards):
             elif method == "item/completed":
                 self._reasoning_summaries.pop(str(item["id"]), None)
             event_item = {"id": item["id"], "type": "reasoning", "text": "\n".join(item.get("summary") or [])}
-        elif kind == "agentMessage" and method == "item/completed" and item.get("phase") != "commentary":
-            self._final_text = str(item.get("text") or "")
-            self.images_before_answer = self.image_count
+        elif kind == "agentMessage":
+            if method == "item/completed" and item.get("phase") != "commentary":
+                self._final_text = str(item.get("text") or "")
+                self.images_before_answer = self.image_count
+            self._answer_item_changed(method, item)
         self.on_event({"type": method.replace("/", "."), "item": event_item})

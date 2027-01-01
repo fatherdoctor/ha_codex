@@ -211,7 +211,7 @@ def walk(page: Any, lab: compat.Lab, trace: Trace, version: str) -> None:
 
 def run(args: argparse.Namespace, trace: Trace) -> str:
     """Boot, onboard and walk; return the PASS line."""
-    from playwright.sync_api import sync_playwright  # noqa: PLC0415 - only a real run needs it
+    from playwright.sync_api import sync_playwright  # only a real run needs it
 
     if not os.access("/dev/kvm", os.R_OK | os.W_OK):
         raise blocked("this runner has no KVM acceleration, and without it the deadlines say nothing")
@@ -262,13 +262,13 @@ def main() -> None:
     except compat.StepResult as result:
         why, code = result.why, result.code
     # A crash is a FAIL with its type; the message can hold an address, so it stays out.
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         why, code = f"stopped with {type(exc).__name__}", compat.FAIL
     result_name = {compat.PASS: "PASS", compat.NOT_RUN: "NOT RUN"}.get(code, "FAIL")
     report = {"result": result_name, "stopped_at": trace.current if code else None, **trace.report}
     (compat.run_dir() / "first-day.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps(report))  # noqa: T201
-    print(f"{result_name}: {why}" + (f" (stage: {trace.current})" if code else ""), flush=True)  # noqa: T201
+    print(json.dumps(report))
+    print(f"{result_name}: {why}" + (f" (stage: {trace.current})" if code else ""), flush=True)
     sys.exit(code)
 
 

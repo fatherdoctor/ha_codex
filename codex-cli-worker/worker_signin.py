@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+import remote_host
 from account_access import rejected_sign_in_error
 from worker_constants import AUTH_NOTIFY_ID, CODE_LIFETIME_RE, DEVICE_CODE_RE, SIGN_IN_ERROR_LINE_RE, URL_RE
 from worker_state import WorkerPaths, WorkerState
@@ -36,6 +37,10 @@ SIGN_IN_REJECTED_RE = re.compile(
 )
 SIGN_IN_EXPIRED_SUMMARY = "Your ChatGPT sign-in has expired or was revoked. Sign in again from the worker page."
 SIGN_IN_EXPIRED_MESSAGE = "Signed out: OpenAI no longer accepts this sign-in (it expired or was revoked). Sign in again."
+
+# Why a sign-out was refused or did not count as done.
+SIGN_OUT_BUSY = "Wait for the working chats to finish before signing out."
+SIGN_OUT_UNFINISHED = "The sign-out did not finish. You are still signed in. Try again."
 
 # Sign-in states during which the page keeps the code on screen and offers Cancel.
 SIGN_IN_PENDING = {"queued", "starting", "waiting_for_user"}
@@ -525,15 +530,26 @@ def start_codex_login_flow(worker: WorkerNames, force: bool = False) -> dict[str
     return worker.auth_status_payload()
 
 
-def logout_codex(worker: WorkerNames) -> dict[str, Any]:
-    """Stop any running sign-in and the Remote Control host, run `codex logout`, and return the outcome.
+def _signed_out_here(worker: WorkerNames) -> bool:
+    """Return True when the CLI's local check finished and says "not signed in".
 
-    Refused while a task is active. The owner's choice for Remote Control stays.
+    OpenAI's last answer is not asked: a sign-in that OpenAI refused is still saved here until `codex logout` removes it.
+    """
+    login = worker.codex_local_login_status()
+    return (not login.get("status_ok") and not sign_in_unknown(login)
+            and login.get("message", "").strip().casefold() == "not logged in")
+
+
+def logout_codex(worker: WorkerNames) -> dict[str, Any]:
+    """Stop any running sign-in, run `codex logout`, then stop the Remote Control host, and return the outcome.
+
+    Refused while a chat works. The sign-out is done when `codex logout` succeeded, or when a check that finished
+    says "not signed in". A sign-out that is not done leaves Remote Control as it was. After one that is done, a host
+    that was on is looked at once, so its state says why the phone is cut off. The owner's choice for Remote Control
+    stays in every case.
     """
     if worker.active_task_id():
-        return {"ok": False, "error": "cannot log out while a Codex task is running",
-                "status": worker.auth_status_payload()}
-    worker.stop_remote_control_for_sign_out()
+        return {"ok": False, "error": SIGN_OUT_BUSY, "status": worker.auth_status_payload()}
     proc_to_stop: subprocess.Popen | None = None
     with worker.state.auth_lock:
         # Marked before its process stops, as in cancel_codex_login, so its thread reports no failure.
@@ -549,6 +565,8 @@ def logout_codex(worker: WorkerNames) -> dict[str, Any]:
         except subprocess.TimeoutExpired:
             proc_to_stop.kill()
     codex = worker.codex_binary()
+    returncode: int | None = None
+    message = ""
     try:
         proc = subprocess.run(
             [codex, "logout"],
@@ -558,17 +576,24 @@ def logout_codex(worker: WorkerNames) -> dict[str, Any]:
             capture_output=True,
             timeout=30,
         )
+    except subprocess.TimeoutExpired:
+        error = SIGN_OUT_UNFINISHED
     except Exception as exc:
-        worker.update_auth_state(status="logout_failed", error=str(exc), completed_at=worker.utc_now())
-        return {"ok": False, "error": str(exc), "status": worker.auth_status_payload()}
-    message = worker.redact((proc.stdout or proc.stderr or "").strip())
-    login = worker.codex_login_status()
-    if proc.returncode == 0 or not login.get("status_ok"):
+        error = worker.redact(str(exc))
+    else:
+        returncode = proc.returncode
+        message = worker.redact((proc.stdout or proc.stderr or "").strip())
+        error = message or f"codex logout exited with code {returncode}"
+    if returncode == 0 or _signed_out_here(worker):
+        # Only now: a sign-out that fails must not cut off the phone. The look after the stop makes the state say
+        # "signed out" at once, and the host's watch then looks each hour.
+        with remote_host.check_after_sign_out():
+            worker.stop_remote_control_for_sign_out()
         worker.dismiss_persistent_notification(AUTH_NOTIFY_ID)
         worker.update_auth_state(
             status="logged_out",
             completed_at=worker.utc_now(),
-            returncode=proc.returncode,
+            returncode=returncode,
             message=message,
             verification_url="",
             user_code="",
@@ -580,10 +605,8 @@ def logout_codex(worker: WorkerNames) -> dict[str, Any]:
         worker.notify("Codex signed out", "Codex CLI credentials were removed from the Home Assistant worker.")
         worker.refresh_usage_status_async(force=True)
         return {"ok": True, "message": message, "status": worker.auth_status_payload()}
-    worker.update_auth_state(status="logout_failed", completed_at=worker.utc_now(), returncode=proc.returncode,
-                             error=message)
-    return {"ok": False, "error": message or f"codex logout exited with code {proc.returncode}",
-            "status": worker.auth_status_payload()}
+    worker.update_auth_state(status="logout_failed", completed_at=worker.utc_now(), returncode=returncode, error=error)
+    return {"ok": False, "error": error, "status": worker.auth_status_payload()}
 
 
 def auto_start_login_if_needed(worker: WorkerNames) -> None:

@@ -4,59 +4,49 @@
 from __future__ import annotations
 
 import atexit
-import copy
-import errno
-import hashlib
 import json
-import math
 import os
-import re
-import secrets
 import shutil
 import socket
-import stat
 import sys
 import subprocess
-import tarfile
+import tarfile  # noqa: F401 (used by the tests)
 import tempfile
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 from pathlib import Path
-from typing import Any, BinaryIO, Callable
+from typing import Any
 
 import requests
-import yaml  # Only the tests use it now: they read config.yaml through server.yaml.
-from flask import Flask, Response, jsonify, request, send_file
+import yaml  # noqa: F401 (the tests read config.yaml through server.yaml)
+from flask import Flask, Response, jsonify, request
 
 # Also support the existing importlib-based test harness.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from approvals import APPROVAL_GONE, COMMAND_APPROVAL, DECISIONS
-import codex_host
+from approvals import APPROVAL_GONE, DECISIONS
 import helper_activity
 import full_access
-import ha_client
+import ha_client  # noqa: F401 (used by the tests)
 from ha_client import (
     call_ha_service, create_persistent_notification, dismiss_persistent_notification, fire_ha_event, ha_token,
 )
-import policy as protected_policy
+import policy as protected_policy  # noqa: F401 (used by the tests)
 from ha_data import HomeAssistantData
 from ha_docs import HomeAssistantDocs
 import ha_data_mcp
-import hass_mcp
+import hass_mcp  # noqa: F401 (used by the tests)
 import remote_host
 import task_store
 import terminal_door
-import tool_threads
-import update_status
-import retention
+import tool_threads  # noqa: F401 (used by the tests)
+import update_status  # noqa: F401 (used by the tests)
+import retention  # noqa: F401 (used by the tests)
 import schedule_api
 import start_files
-import scheduling
+import scheduling  # noqa: F401 (used by the tests)
 import github_access
-import github_mcp
 from account_access import AccountAccess
 # The Codex device sign-in (worker_signin.py). The moved functions take the worker's names, built below as
 # signin_worker, and every moved name stays reachable here as a name of this module, as the tests and the image
@@ -71,24 +61,25 @@ from worker_signin import (CLEARED_SIGN_IN_CODE, SIGN_IN_EXPIRED_MESSAGE, SIGN_I
 from masking import (SENSITIVE_REPLACEMENTS, SHARE_DOUBLE_QUOTED, SHARE_MAX_LINES, SHARE_QUOTED_BODY,  # noqa: F401
                      SHARE_SECRET_KEY, SHARE_SECRET_REPLACEMENTS, SHARE_SECRET_SEPARATOR, SHARE_SINGLE_QUOTED,
                      SHARE_STEP_MARKS, Masking)
-from request_access import UNVERIFIED_ACCOUNT, RequestAccess  # noqa: F401 (the tests read UNVERIFIED_ACCOUNT here)
-import safety_block
-import media_files
+# The two sentences a refusal at the door carries; the tests read them here, as they read every moved name.
+from request_access import HOME_ASSISTANT_UNANSWERING, UNVERIFIED_ACCOUNT, RequestAccess  # noqa: F401
+import media_files  # noqa: F401 (used by the tests)
 from uploads import Uploads
-import memory_home
+import memory_home  # noqa: F401 (used by the tests)
 import old_path_scan
 # The account's model list and its usage read (model_usage.py). The moved functions take the worker's names, built
 # below as model_usage_worker, and every moved name stays reachable here as a name of this module, as the tests and
 # the image read it: each name below that needs those names is a small function of this module that passes them.
 import model_usage
 # The moved names that need no name of the worker; reachable here as they were before the move.
-from model_usage import (CodexDefault, FIVE_HOUR_WINDOW_MAX_MINUTES, NO_REMOTE_CONTROL_ENV, USAGE_DEFERRED,
+from model_usage import (CodexDefault, FIVE_HOUR_WINDOW_MAX_MINUTES, NO_REMOTE_CONTROL_ENV, USAGE_DEFERRED,  # noqa: F401
                          USAGE_FAILURE_MESSAGES, USAGE_UNAVAILABLE, WEEKLY_WINDOW_MIN_MINUTES,
                          _queue_app_server_lines, _read_app_server_reply, _window_reset, parse_codex_default,
                          usage_error_text, usage_from_rate_limits, usage_unavailable, without_remote_control)
 from interaction_diagnostics import RollingDiagnostics
-from exchange_wait import reap_approval_process, stall_summary, terminate_and_reap_process, wait_for_exchange
-from turn_answer import apply_status_calls, end_without_question, parse_final
+from exchange_wait import reap_approval_process, terminate_and_reap_process, wait_for_exchange
+from exchange_wait import stall_summary  # noqa: F401 (used by the tests)
+from turn_answer import apply_status_calls, parse_final  # noqa: F401 (used by the tests)
 from app_paths import OLD_CONFIG_ROOT
 from start_files import OLD_CONTROL_FOLDER_NAME, SCHEDULING_TOOLS, TASK_FOLDER_NAME, TASK_MOVE_STAGING_NAME, StartFiles, open_plain_file  # noqa: F401
 import notices
@@ -101,17 +92,17 @@ from run_words import (EXCHANGE_INFO_CACHE_MAX, EXCHANGE_INFO_CHANGED, PERMISSIO
 from model_settings import LAST_CHAT_SETTINGS_NAME, ModelSettings  # noqa: F401
 from task_records import (TaskRecords, copied_files, drop_credential_backups, file_hash,  # noqa: F401 (for the tests)
                           secret_file_path)
-from data_keeping import DataKeeping  # noqa: F401
+from data_keeping import DataKeeping
 from activity_events import ACTIVITY_PHASE_TRANSITIONS, ActivityEvents, ActivityPhaseClock  # noqa: F401
-from routes_chats_parts import ChatRoutesParts, SharedChatTurns  # noqa: F401
-from routes_chats import ChatRoutes  # noqa: F401
-from routes_control import ControlRoutes  # noqa: F401
-from routes_worker import WorkerRoutes  # noqa: F401
+from routes_chats_parts import ChatRoutesParts, SharedChatTurns
+from routes_chats import ChatRoutes
+from routes_control import ControlRoutes
+from routes_worker import WorkerRoutes
 from message_session import AppServerSession, ExchangeEnd, LOADED_ONCE, MessageSession, PROMPT_KINDS, STATUS_TOOLS, SharedChatHost  # noqa: F401
-from message_session_parts import MessageSessionParts  # noqa: F401
-from message_stop import MessageStop  # noqa: F401
+from message_session_parts import MessageSessionParts
+from message_stop import MessageStop
 from message_run import Cancelled, LaunchRefused, MessageRun, PhoneHolds, PreparedExchange  # noqa: F401
-from message_queue import MessageQueue  # noqa: F401
+from message_queue import MessageQueue
 from worker_constants import (  # noqa: F401
     ACTIVITY_FILE, ACTIVITY_LIMIT_NOTE, ACTIVITY_OUTPUT_MAX, AGENTS_MAX_BYTES, ANSI_RE, AUTH_NOTIFY_ID,
     BACKUP_ARTIFACTS, BACKUP_DIR, BASELINE_FILE, CANCELLED_TASK_SUMMARY, CHAT_FILES_DIR, CHAT_FILES_LIST_MAX,
@@ -314,24 +305,24 @@ model_usage_worker = model_usage.WorkerNames(
 
 # The moved functions of the model list and the usage read, as names of this module: each passes those names, so a
 # test that replaces one of the reads or the state above reaches the code that runs.
-usage_status_payload = lambda: model_usage.usage_status_payload(model_usage_worker)  # noqa: E731
-_update_usage_state = lambda **updates: model_usage._update_usage_state(model_usage_worker, **updates)  # noqa: E731
-forget_default_model = lambda: model_usage.forget_default_model(model_usage_worker)  # noqa: E731
-read_codex_models = lambda codex: model_usage.read_codex_models(model_usage_worker, codex)  # noqa: E731
-read_codex_rate_limits = lambda codex: model_usage.read_codex_rate_limits(model_usage_worker, codex)  # noqa: E731
-parse_fast_tier = lambda entry: model_usage.parse_fast_tier(model_usage_worker, entry)  # noqa: E731
-parse_codex_models = lambda entries: model_usage.parse_codex_models(model_usage_worker, entries)  # noqa: E731
-refresh_models = lambda: model_usage.refresh_models(model_usage_worker)  # noqa: E731
-live_models = lambda wait=False: None if startup_notice else model_usage.live_models(model_usage_worker, wait)  # noqa: E731
-live_default = lambda: model_usage.live_default(model_usage_worker)  # noqa: E731
-chat_models = lambda: model_usage.chat_models(model_usage_worker)  # noqa: E731
-model_efforts = lambda model, wait=False: model_usage.model_efforts(model_usage_worker, model, wait)  # noqa: E731
-model_fast = lambda model: model_usage.model_fast(model_usage_worker, model)  # noqa: E731
-known_efforts = lambda: model_usage.known_efforts(model_usage_worker)  # noqa: E731
-fetch_codex_usage = lambda: model_usage.fetch_codex_usage(model_usage_worker)  # noqa: E731
-_refresh_usage_worker = lambda force=False: model_usage._refresh_usage_worker(model_usage_worker, force)  # noqa: E731
+usage_status_payload = lambda: model_usage.usage_status_payload(model_usage_worker)
+_update_usage_state = lambda **updates: model_usage._update_usage_state(model_usage_worker, **updates)
+forget_default_model = lambda: model_usage.forget_default_model(model_usage_worker)
+read_codex_models = lambda codex: model_usage.read_codex_models(model_usage_worker, codex)
+read_codex_rate_limits = lambda codex: model_usage.read_codex_rate_limits(model_usage_worker, codex)
+parse_fast_tier = lambda entry: model_usage.parse_fast_tier(model_usage_worker, entry)
+parse_codex_models = lambda entries: model_usage.parse_codex_models(model_usage_worker, entries)
+refresh_models = lambda: model_usage.refresh_models(model_usage_worker)
+live_models = lambda wait=False: None if startup_notice else model_usage.live_models(model_usage_worker, wait)
+live_default = lambda: model_usage.live_default(model_usage_worker)
+chat_models = lambda: model_usage.chat_models(model_usage_worker)
+model_efforts = lambda model, wait=False: model_usage.model_efforts(model_usage_worker, model, wait)
+model_fast = lambda model: model_usage.model_fast(model_usage_worker, model)
+known_efforts = lambda: model_usage.known_efforts(model_usage_worker)
+fetch_codex_usage = lambda: model_usage.fetch_codex_usage(model_usage_worker)
+_refresh_usage_worker = lambda force=False: model_usage._refresh_usage_worker(model_usage_worker, force)
 refresh_usage_status_async = lambda force=False: \
-    None if startup_notice else model_usage.refresh_usage_status_async(model_usage_worker, force)  # noqa: E731
+    None if startup_notice else model_usage.refresh_usage_status_async(model_usage_worker, force)
 
 
 startup_notice = ""
@@ -672,12 +663,12 @@ signin_worker = worker_signin.WorkerNames(
 
 # The moved functions of the sign-in flow, as names of this module: each passes those names, so a test that
 # replaces one of the names above reaches the code that runs.
-_auth_signature = lambda: worker_signin._auth_signature(signin_worker)  # noqa: E731
+_auth_signature = lambda: worker_signin._auth_signature(signin_worker)
 record_sign_in_check = lambda result, signature=_SIGNATURE_NOW: \
-    worker_signin.record_sign_in_check(signin_worker, result, signature)  # noqa: E731
-sign_in_server_state = lambda: worker_signin.sign_in_server_state(signin_worker)  # noqa: E731
-codex_login_status = lambda: worker_signin.codex_login_status(signin_worker)  # noqa: E731
-codex_local_login_status = lambda: worker_signin.codex_local_login_status(signin_worker)  # noqa: E731
+    worker_signin.record_sign_in_check(signin_worker, result, signature)
+sign_in_server_state = lambda: worker_signin.sign_in_server_state(signin_worker)
+codex_login_status = lambda: worker_signin.codex_login_status(signin_worker)
+codex_local_login_status = lambda: worker_signin.codex_local_login_status(signin_worker)
 
 
 
@@ -701,19 +692,19 @@ def record_successful_sign_in(task_id):
     account_access.successful_turn(take_task_sign_in(task_id))
 
 # The rest of the moved functions of the sign-in flow, as names of this module, each passing those names above.
-auth_status_payload = lambda: worker_signin.auth_status_payload(signin_worker)  # noqa: E731
-cancel_codex_login = lambda: worker_signin.cancel_codex_login(signin_worker)  # noqa: E731
-parse_login_output = lambda text: worker_signin.parse_login_output(signin_worker, text)  # noqa: E731
-sign_in_failure_reason = lambda returncode: worker_signin.sign_in_failure_reason(signin_worker, returncode)  # noqa: E731
-update_auth_state = lambda **updates: worker_signin.update_auth_state(signin_worker, **updates)  # noqa: E731
+auth_status_payload = lambda: worker_signin.auth_status_payload(signin_worker)
+cancel_codex_login = lambda: worker_signin.cancel_codex_login(signin_worker)
+parse_login_output = lambda text: worker_signin.parse_login_output(signin_worker, text)
+sign_in_failure_reason = lambda returncode: worker_signin.sign_in_failure_reason(signin_worker, returncode)
+update_auth_state = lambda **updates: worker_signin.update_auth_state(signin_worker, **updates)
 notify_codex_login_ready = lambda login_id, url, code: \
-    worker_signin.notify_codex_login_ready(signin_worker, login_id, url, code)  # noqa: E731
+    worker_signin.notify_codex_login_ready(signin_worker, login_id, url, code)
 auth_reader_thread = lambda handle, login_id=None: \
-    worker_signin.auth_reader_thread(signin_worker, handle, login_id)  # noqa: E731
-run_codex_device_login = lambda login_id: worker_signin.run_codex_device_login(signin_worker, login_id)  # noqa: E731
-start_codex_login_flow = lambda force=False: worker_signin.start_codex_login_flow(signin_worker, force)  # noqa: E731
-logout_codex = lambda: worker_signin.logout_codex(signin_worker)  # noqa: E731
-auto_start_login_if_needed = lambda: worker_signin.auto_start_login_if_needed(signin_worker)  # noqa: E731
+    worker_signin.auth_reader_thread(signin_worker, handle, login_id)
+run_codex_device_login = lambda login_id: worker_signin.run_codex_device_login(signin_worker, login_id)
+start_codex_login_flow = lambda force=False: worker_signin.start_codex_login_flow(signin_worker, force)
+logout_codex = lambda: worker_signin.logout_codex(signin_worker)
+auto_start_login_if_needed = lambda: worker_signin.auto_start_login_if_needed(signin_worker)
 
 
 def codex_env() -> dict[str, str]:
@@ -1018,6 +1009,7 @@ close_stopped_session = message_stop_engine.close_stopped_session
 save_stopped_task = message_stop_engine.save_stopped_task
 request_task_cancellation = message_stop_engine.request_task_cancellation
 publish_cancelled_task_outcome = message_stop_engine.publish_cancelled_task_outcome
+report_interrupted_tasks = message_stop_engine.report_interrupted_tasks
 note_task_sign_in = message_stop_engine.note_task_sign_in
 take_task_sign_in = message_stop_engine.take_task_sign_in
 task_log_error_text = message_stop_engine.task_log_error_text
@@ -1204,6 +1196,8 @@ message_queue_engine = MessageQueue(
     sync_message_queue_fn=lambda: sync_message_queue(),
     start_queued_message_fn=lambda entry: start_queued_message(entry),
     start_next_queued_fn=lambda *args, **kwargs: start_next_queued(*args, **kwargs),
+    exchange_mode=exchange_mode,
+    append_activity_step_fn=lambda task_id, step: append_activity_step(task_id, step),
 )
 delete_expired_chats = message_queue_engine.delete_expired_chats
 chat_retention_loop = message_queue_engine.chat_retention_loop
@@ -1362,17 +1356,10 @@ continue_task_request = chat_routes_parts_engine.continue_task_request
 
 # Chat, task, file, share, helper-stop, approval, and queue routes (routes_chats.py).
 chat_routes_engine = ChatRoutes(
-    shared_turns=shared_chat_turns,
-    paths=paths,
-    state=state,
-    require_auth=lambda: require_auth,
-    helper_tracker=lambda: helper_tracker,
-    share_max_lines=lambda: SHARE_MAX_LINES,
-    decisions=lambda: DECISIONS,
-    approval_gone=lambda: APPROVAL_GONE,
-    os_module=lambda: os,
-    shutil_module=lambda: shutil,
-    time_module=lambda: time,
+    shared_turns=shared_chat_turns, paths=paths, state=state,
+    require_auth=lambda: require_auth, helper_tracker=lambda: helper_tracker,
+    share_max_lines=lambda: SHARE_MAX_LINES, decisions=lambda: DECISIONS, approval_gone=lambda: APPROVAL_GONE,
+    os_module=lambda: os, shutil_module=lambda: shutil, time_module=lambda: time,
     reap_approval_process=lambda proc: reap_approval_process(proc),
     terminate_and_reap_process=lambda proc: terminate_and_reap_process(proc),
     retention_context=lambda: retention_context(),
@@ -1443,6 +1430,7 @@ chat_routes_engine = ChatRoutes(
     utc_now=lambda: utc_now(),
     save_message_queue=lambda: save_message_queue(),
     discard_queued_files=lambda entry: discard_queued_files(entry),
+    steer_submission=lambda task_id: message_queue_engine.steer_submission(task_id),
 )
 list_tasks = chat_routes_engine.list_tasks
 chat_options = chat_routes_engine.chat_options
@@ -1466,6 +1454,7 @@ stop_helper = chat_routes_engine.stop_helper
 decide_approval = chat_routes_engine.decide_approval
 reply_task = chat_routes_engine.reply_task
 continue_task = chat_routes_engine.continue_task
+steer_task = chat_routes_engine.steer_task
 list_queue = chat_routes_engine.list_queue
 edit_queued_message = chat_routes_engine.edit_queued_message
 delete_queued_message = chat_routes_engine.delete_queued_message
@@ -1649,6 +1638,7 @@ def main() -> None:
     log_retired_models(options)
     if not make_worker_undumpable():
         print("Could not mark the worker process not dumpable; its environment stays readable to root.", flush=True)
+    interrupted: list[str] = []  # The tasks that the restart cut off; a start on a full disk may load them twice.
     startup_notice = start_files.prepare_worker(
         paths.data_root,
         files=(ensure_terminal_folder, migrate_agents_file, write_starter_agents_file, migrate_task_folders,
@@ -1656,10 +1646,11 @@ def main() -> None:
         interactions=lambda: apply_interaction_limit(read_options()),
         close_abandoned=lambda: state.interaction_logs.close_abandoned(),
         version_status=codex_version_status, sandbox_readiness=sandbox_readiness,
-        load_chats=(lambda: load_task_index(), load_message_queue),
+        load_chats=(lambda: interrupted.extend(load_task_index()), load_message_queue),
         open_schedules=lambda: schedule_service.engine(),
         cleanup=(cleanup_backups, delete_expired_chats), redact=redact,
     )
+    report_interrupted_tasks(interrupted)
     if startup_notice:
         app.run(host="0.0.0.0", port=9123)
         return

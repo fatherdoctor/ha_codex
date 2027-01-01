@@ -203,6 +203,51 @@ class TaskCancellationTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["status"], "cancelled")
 
+    def test_every_end_sends_the_keys_of_a_normal_end(self) -> None:
+        """A cancel, a failed launch and a chat that the phone holds: an automation reads the same keys as after an answer."""
+        def answer(task_id: str) -> None:
+            item = {"id": "final", "type": "agentMessage", "phase": "final_answer", "text": "Done."}
+            process = StubAppServer("019fc242-910a-7c92-a17d-54c014e19fc4", items=[item])
+            with patch.object(server.subprocess, "Popen", return_value=process):
+                server.run_task(task_id, "prompt")
+
+        def cancel(task_id: str) -> None:
+            self.assertTrue(server.request_task_cancellation(task_id)[0])
+            server.publish_cancelled_task_outcome(task_id)
+
+        ends = (
+            ("completed", "completed", answer),
+            ("cancel", "cancelled", cancel),
+            ("failed launch", "failed", lambda task_id: server.fail_task_launch(task_id, OSError("no such file"))),
+            ("held by the phone", "failed", lambda task_id: server.fail_phone_holds_chat(task_id, RuntimeError("held"))),
+        )
+        normal: dict[str, object] = {}
+        for name, status, end in ends:
+            events: list[dict[str, object]] = []
+            turn_id = f"turn of {name}"
+            server.state.tasks[name] = {"task_id": name, "status": "queued", "current_turn_id": turn_id,
+                                        "turns": [{"turn_id": turn_id, "status": "queued"}]}
+            with (
+                self.subTest(name),
+                tempfile.TemporaryDirectory() as temp_dir,
+                patch.object(server.store, "task_dir", return_value=Path(temp_dir) / name),
+                patch.object(server.store, "save_index"),
+                patch.object(server, "page_message", return_value="prompt"),
+                patch.object(server, "read_options",
+                             return_value={"codex_sandbox": "workspace-write", "task_timeout_seconds": 30}),
+                patch.object(server, "sandbox_readiness", return_value={"required": True, "ready": True}),
+                patch.object(server, "write_task_log"),
+                patch.object(server, "fire_ha_event", side_effect=self.capture_event(events)),
+                patch.object(server, "notify"),
+                patch.object(server, "refresh_usage_status_async"),
+            ):
+                end(name)
+                [event] = events
+                normal = normal or event
+                self.assertEqual((event["status"], event["turn_id"], event["choices"]), (status, turn_id, []))
+                self.assertEqual(set(normal) - set(event), set())
+                self.assertEqual(set(event["response"]), set(normal["response"]))
+
     def test_terminate_and_reap_escalates_after_timeout(self) -> None:
         """A process that ignores terminate is killed and reaped, and its exit is confirmed."""
         class StubbornProcess:

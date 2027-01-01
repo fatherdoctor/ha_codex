@@ -280,6 +280,21 @@ class SharedHostDisconnectTests(shared.SharedHostBase):
         self.assertEqual(self.host._crashes, [], "a broken shared line does not charge the crash budget")
         self.assertTrue(self.host.running())
 
+    def test_a_load_without_an_answer_logs_the_state_of_the_line_once(self) -> None:
+        logged: list[str] = []
+        peer = self.connect(log=logged.append, reply_timeout=0.5)
+        peer.silent = {"thread/resume", "thread/loaded/list"}
+        words = "Invented page instructions."
+        with self.assertRaises(shared.codex_host.HostError):
+            self.host.wake("chat-of-rivet", {"threadId": shared.THREAD, "developerInstructions": words}, [])
+        lines = [line for line in logged if "thread/resume" in line]
+        self.assertEqual(len(lines), 1, logged)
+        self.assertRegex(lines[0], r"\d+ seconds ago", "the time since the last frame")
+        self.assertEqual(lines[0].count("alive in "), 2, "both readers of the line still run")
+        self.assertIn("threading.wait", lines[0], "a reader that waits for the next line stands in the wait")
+        for absent in (shared.THREAD, words, "chat-of-rivet"):
+            self.assertNotIn(absent, lines[0])
+
     def test_a_closed_line_stays_closed_and_leaves_no_process(self) -> None:
         peer = self.connect()
         self.attach(shared.RecordingSession())

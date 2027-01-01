@@ -12,7 +12,7 @@ import yaml
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 
-import app_paths  # noqa: E402
+import app_paths
 
 STARTER = WORKER / "starter_skills"
 SKILL = "deep-research"

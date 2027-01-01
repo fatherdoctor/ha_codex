@@ -17,12 +17,11 @@ from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
-import exchange_types  # noqa: E402
-import message_run  # noqa: E402
-import message_session  # noqa: E402
-import message_session_parts  # noqa: E402
-import message_stop  # noqa: E402
-import task_records  # noqa: E402
+import exchange_types
+import message_run
+import message_session
+import message_session_parts
+import task_records
 
 WORKER = Path(__file__).resolve().parents[1]
 

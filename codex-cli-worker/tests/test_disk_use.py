@@ -23,16 +23,16 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import disk_use  # noqa: E402
+import disk_use
 
 # routes_worker imports update_status, which imports websocket; a test environment without it gets a stand-in,
 # as test_server.py and test_split_routes_worker.py do.
 if importlib.util.find_spec("websocket") is None:
     sys.modules.setdefault("websocket", types.ModuleType("websocket"))
 
-from flask import Flask  # noqa: E402
+from flask import Flask
 
-from routes_worker import WorkerRoutes  # noqa: E402
+from routes_worker import WorkerRoutes
 
 
 class FolderWalkTests(unittest.TestCase):

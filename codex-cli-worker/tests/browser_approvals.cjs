@@ -39,15 +39,18 @@ async function testApprovals(browser, output, errors) {
   await approvalPage.getByRole("button", {name: "Allow once", exact: true}).waitFor();
   // The step list starts closed, and the waiting request stays visible outside it.
   assert.equal(await approvalPage.locator("#activity-steps").isHidden(), true);
-  // The waiting request is the last child of the latest exchange, below the working lines.
-  assert.equal(await approvalPage.locator(".exchange:last-child > :last-child").evaluate(el => el.classList.contains("permission-card")), true);
+  // The waiting request is the last thing in view in the latest exchange, below the working lines. The place for the
+  // words of the answer follows it, and stays hidden while there are none.
+  assert.equal(await approvalPage.locator(".exchange:last-child > :visible").last().evaluate(el => el.classList.contains("permission-card")), true);
   const pendingBox = await approvalPage.locator(".permission-card").boundingBox();
   const messagesBox = await approvalPage.locator("#messages").boundingBox();
   assert.ok(pendingBox.y + pendingBox.height <= messagesBox.y + messagesBox.height + 1, "pending request is in view");
   assert.equal(await approvalPage.evaluate(() => document.querySelectorAll(".permission-card").length), 1);
   // The chat scrolls to a request once. A later redraw of the same request leaves the owner's place alone.
   await approvalPage.setViewportSize({width: 1440, height: 420});
-  const overflow = await approvalPage.evaluate(() => {
+  const overflow = await approvalPage.evaluate(async () => {
+    // The page first brings the end of the chat back into view in the lower window.
+    for (let frame = 0; frame < 3; frame += 1) await new Promise(requestAnimationFrame);
     const area = document.getElementById("messages");
     area.scrollTop = 0;
     return area.scrollHeight - area.clientHeight;

@@ -18,11 +18,12 @@ from unittest.mock import Mock, patch
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
 # isort: split
-import approvals
+import approvals  # noqa: F401  (test_shared_host_third.py uses it from here)
 import codex_host
 import hass_mcp
 import remote_host
-import websocket
+import remote_host_parts
+import websocket  # noqa: F401  (test_shared_host_third.py uses it from here)
 import worker_constants
 
 SOCKET = Path("/kept/app-server-control/app-server-control.sock")
@@ -73,11 +74,39 @@ class FakeConnection:
             self._condition.notify_all()
 
 
+class LockedConnection(FakeConnection):
+    """A connection that waits as the WebSocket library does: a receive holds the frame lock until a frame comes, and
+    a close needs that lock. Only a shutdown of the socket below ends a receive that no frame ends."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._frame_lock = threading.Lock()
+        self._cut = False
+        self.sock = self  # The socket below, under the library's name for it.
+
+    def recv(self) -> str | None:
+        with self._frame_lock:
+            with self._condition:
+                while not self._frames and not self._cut:
+                    self._condition.wait(0.02)
+                return self._frames.popleft() if self._frames else None
+
+    def shutdown(self, _how: int) -> None:
+        with self._condition:
+            self._cut = True
+            self._condition.notify_all()
+
+    def close(self) -> None:
+        with self._frame_lock:
+            super().close()
+
+
 class SocketPeer:
     """The host's side of the page's connection: it answers what the page asks and sends what it likes."""
 
-    def __init__(self) -> None:
-        self.connection = FakeConnection()
+    def __init__(self, connection: FakeConnection | None = None) -> None:
+        self.connection = connection or FakeConnection()
+        self.silent: set[str] = set()  # Methods that get no answer, as from a host that serves this line no more.
         self.line = remote_host.HostLine(self.connection)
         self.thread_id = THREAD
         self.thread_status = "idle"
@@ -109,7 +138,10 @@ class SocketPeer:
         self.connection.put(None)
 
     def stop(self) -> None:
+        """End the thread too: one that outlives its test fails the next one in Home Assistant's test environment."""
         self._stop.set()
+        if threading.current_thread() is not self._serve_thread:
+            self._serve_thread.join(5)
 
     def _serve(self) -> None:
         index = 0
@@ -133,6 +165,8 @@ class SocketPeer:
         method = message.get("method")
         if request_id is None:
             return  # The page's initialized notice.
+        if method in self.silent:
+            return
         if method in self.error_replies:
             self.reply(request_id, error={"code": -32602, "message": "the host refused"})
         elif method == "initialize":
@@ -279,6 +313,19 @@ class HostLineTests(unittest.TestCase):
         line_two.close()
         with self.assertRaises(OSError):
             line_two.flush()
+
+    def test_a_close_ends_in_time_while_the_reader_waits_for_a_silent_host(self) -> None:
+        connection = LockedConnection()
+        self.addCleanup(connection.shutdown, socket.SHUT_RDWR)  # Also when the close below never returns.
+        self.enterContext(patch.object(remote_host_parts, "CLOSE_SECONDS", 0.2))
+        line = remote_host.HostLine(connection)
+        closing = threading.Thread(target=line.close, daemon=True)
+        closing.start()
+        closing.join(5)
+        self.assertFalse(closing.is_alive(), "the close did not wait for a frame of the silent host")
+        line.frame_reader.join(5)
+        self.assertFalse(line.frame_reader.is_alive(), "the reader of the closed line ended")
+        self.assertEqual(line.readline(), "", "the closed line gives no more lines")
 
 
 class SharedHostBase(unittest.TestCase):

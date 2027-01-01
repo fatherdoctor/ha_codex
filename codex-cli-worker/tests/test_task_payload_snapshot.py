@@ -27,7 +27,7 @@ from unittest.mock import patch
 
 from app_server_fixture import StubAppServer
 from test_server import server
-from approvals import COMMAND_APPROVAL  # noqa: E402 - test_server puts the worker folder on the path
+from approvals import COMMAND_APPROVAL  # test_server puts the worker folder on the path
 
 SNAPSHOT = Path(__file__).resolve().parent / "fixtures" / "task_payload_snapshot.json"
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e19fc4"
@@ -82,7 +82,12 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
 
     def run_codex(self, task_id: str, final: dict | None, *, reply: str | None = None,
                   process: StubAppServer | None = None, timeout: int = 30) -> None:
-        """Run one exchange with a stand-in Codex that gives the final answer, or with the stand-in given."""
+        """Run one exchange with a stand-in Codex that gives the final answer, or with the stand-in given.
+
+        A final answer is the JSON object of a thread from 0.3.2 or earlier, so the chat has such a thread.
+        """
+        if final is not None:
+            server.update_task(task_id, session_id=SESSION_ID)
         if reply is not None:
             response = self.client.post(f"/tasks/{task_id}/reply", json={"reply": reply}, headers=self.headers)
             self.assertEqual(response.status_code, 200, response.json)
@@ -159,6 +164,13 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
                     turn["completed_at"] = "<time>"
                 if name in {"completed", "question", "reply", "timeout"}:
                     turn["codex_turn_id"] = StubAppServer.turn_id
+        # It also predates the keys that a cancel and a failed start share with every other result event.
+        if name in {"cancelled", "failed"}:
+            for event in expected["events"]:
+                for key, value in (("turn_id", "<turn-1>"), ("choices", []), ("verification", []),
+                                   ("verification_attachments", [])):
+                    event["data"].setdefault(key, value)
+                event["data"]["response"].setdefault("choices", [])
         self.assertEqual(json.loads(json.dumps(record)), expected)
 
     def test_placeholders_keep_turns_apart(self):
@@ -194,8 +206,9 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
         task_id = self.create()
         self.run_codex(task_id, {"status": "needs_input", "summary": "Two automations are duplicates.",
                                  "question": "Remove the duplicate?", "details": "", "choices": ["Go ahead"]})
-        self.run_codex(task_id, {"status": "completed", "summary": "Removed it.", "question": "", "details": "",
-                                 "choices": []}, reply="Go ahead")
+        # The first exchange marked the thread as one with plain-text answers, so the second answers in plain text.
+        self.run_codex(task_id, None, reply="Go ahead", process=StubAppServer(SESSION_ID, None, items=[
+            {"id": "final", "type": "agentMessage", "phase": "final_answer", "text": "Removed it."}]))
         self.check("reply", self.record(task_id))
 
     def test_failed_start(self):

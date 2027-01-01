@@ -20,7 +20,7 @@ import unittest
 from unittest.mock import patch
 
 from test_server import server
-import start_files  # noqa: E402
+import start_files
 import tool_threads
 from ha_data import DataError
 import test_approvals as approvals
@@ -511,7 +511,8 @@ class StatusCallTests(unittest.TestCase):
     def test_a_plain_answer_is_the_summary_and_an_old_json_answer_still_reads(self):
         """Plain text, also with a JSON example in it, is the answer.
 
-        A JSON answer of 0.3.2 or earlier keeps its fields, also inside one code fence.
+        A JSON answer on a thread of 0.3.2 or earlier keeps its fields, also inside one code fence. On any other
+        thread the same text is the answer.
         """
         with tempfile.TemporaryDirectory() as folder:
             final_file = Path(folder) / "final.json"
@@ -520,10 +521,12 @@ class StatusCallTests(unittest.TestCase):
             self.assertEqual(server.parse_final(final_file, 0), {"status": "completed", "summary": plain, "details": ""})
             old = {"status": "needs_input", "summary": "Two automations match.", "question": "Remove one?",
                    "details": "", "choices": ["Yes", "No"]}
-            final_file.write_text(json.dumps(old))
-            self.assertEqual(server.parse_final(final_file, 0), old)
-            final_file.write_text("```json\n" + json.dumps(old) + "\n```")
-            self.assertEqual(server.parse_final(final_file, 0), old)
+            for text in (json.dumps(old), "```json\n" + json.dumps(old) + "\n```"):
+                with self.subTest(text=text):
+                    final_file.write_text(text)
+                    self.assertEqual(server.parse_final(final_file, 0, old_style=True), old)
+                    self.assertEqual(server.parse_final(final_file, 0),
+                                     {"status": "completed", "summary": text, "details": ""})
 
     def test_a_non_zero_exit_code_fails_a_written_answer(self):
         """A timeout or a broken exchange passes a non-zero code; the answer is then failed and keeps its text."""
@@ -561,7 +564,8 @@ class StatusCallTests(unittest.TestCase):
             final_file = Path(folder) / "final.json"
             plain = 'Done. Example of the old answer:\n\n```json\n{"status": "failed", "summary": "example"}\n```'
             final_file.write_text(plain)
-            self.assertEqual(server.parse_final(final_file, 0), {"status": "completed", "summary": plain, "details": ""})
+            self.assertEqual(server.parse_final(final_file, 0, old_style=True),
+                             {"status": "completed", "summary": plain, "details": ""})
 
 
 class WorkFolderStartTests(unittest.TestCase):

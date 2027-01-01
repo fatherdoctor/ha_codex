@@ -25,7 +25,7 @@ from unittest.mock import patch
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 
-import github_access as gh  # noqa: E402
+import github_access as gh
 
 THREAD = "11111111-2222-4333-8444-555555555555"  # synthetic
 APP_TOKEN = "ghu_" + "A1b2C3d4E5" * 4  # synthetic
@@ -33,8 +33,8 @@ PAT = "github_pat_" + "Z9y8X7w6V5" * 8  # synthetic
 CLASSIC = "ghp_" + "C3d4E5f6G7" * 4  # synthetic
 REPO = "example-owner/house"
 OTHER = "example-owner/garage"
-# The starter kit's push guard (templates/guard/push_guard.py at its commit afb8282), copied unchanged.
-KIT_GUARD_SHA256 = "c864ae31dd0190d71235aad389379c487dc8ca7090eef2e06cb8068e85a5c3e9"
+# SHA-256 of the reviewed text of the guard.
+REVIEWED_GUARD_SHA256 = "cf6fb244c7b991821f97a44440050fe5c0823ed2348642086fd72ac97a9c735e"
 GIT_ID = {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
           "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
 

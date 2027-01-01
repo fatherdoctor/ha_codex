@@ -133,6 +133,21 @@ async function checkOpenChat(browser, errors, item) {
   await context.close();
 }
 
+/** The end stays in view when the chat area grows, the chat is drawn, and the area shrinks, all before the next frame. */
+async function checkTwoSizesInOneFrame(browser, errors) {
+  const { context, page } = await openPage(browser, errors);
+  const room = (height) => page.evaluate((px) => { $("composer").style.marginTop = `${px}px`; }, height);
+  await room(200);
+  await page.waitForFunction(() => chatEndInView());
+  await page.evaluate(() => {
+    $("composer").style.marginTop = "0";
+    renderTask(true);
+    $("composer").style.marginTop = "100px";
+  });
+  await page.waitForFunction(() => chatEndInView(), null, { timeout: 5000 });
+  await context.close();
+}
+
 /** An answer in another chat is marked, also after a reload, until that chat is opened. */
 async function checkOtherChat(browser, output, errors) {
   const { context, page, worker } = await openPage(browser, errors);
@@ -175,6 +190,29 @@ async function checkMissedAnswer(browser, errors, next) {
   await context.close();
 }
 
+/** A message box that grows does not cover the end of the chat, and does not move a user who reads further up. */
+async function checkGrowingBox(browser, errors) {
+  const { context, page } = await openPage(browser, errors);
+  const grow = (height) => page.evaluate(async (px) => {
+    $("message").style.height = px;
+    for (let frame = 0; frame < 3; frame += 1) await new Promise(requestAnimationFrame);
+    return { end: chatEndInView(), top: $("messages").scrollTop };
+  }, height);
+  assert.equal((await grow("170px")).end, true, "the end stays in view above a taller box");
+  await grow("40px");
+  await page.evaluate(() => { $("messages").scrollTop = 200; });
+  assert.deepEqual(await grow("170px"), { end: false, top: 200 }, "a place further up stays");
+  const drawn = await page.evaluate(() => {
+    const height = $("messages").clientHeight;
+    state.full = true; // The note about the queue comes with this drawing.
+    state.signature = "";
+    renderTask(true);
+    return { lower: $("messages").clientHeight < height, end: chatEndInView() };
+  });
+  assert.deepEqual(drawn, { lower: true, end: true }, "a note that comes with the chat does not cover its end");
+  await context.close();
+}
+
 /** The oldest unseen answer keeps its mark when a seen record can make room. */
 async function checkStorageLimit(browser, errors) {
   const { context, page, worker } = await openPage(browser, errors);
@@ -201,6 +239,8 @@ async function checkStorageLimit(browser, errors) {
 async function testUnread(browser, output, errors) {
   for (const item of CASES) await checkOpenChat(browser, errors, item);
   for (const next of ["running", "cancelled"]) await checkMissedAnswer(browser, errors, next);
+  await checkGrowingBox(browser, errors);
+  await checkTwoSizesInOneFrame(browser, errors);
   await checkOtherChat(browser, output, errors);
   await checkStorageLimit(browser, errors);
   console.log("PASS: an answer that was not seen marks its chat on this device until the end of the chat is in view");

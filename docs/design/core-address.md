@@ -16,11 +16,11 @@ The bridge accepts only the documented read operations and explicit validated fi
 
 Relay instructions prefer this read tool. For a read outside its supported operations, Codex must request native approval for that specific network command; an ordinary network denial must not become a claim that Core is unavailable. Direct commands still need a separately configured Core credential. The first-run read path does not grant service-write authority or change the #22/#27 gate and native approval flow. Permission requests for writes and other escalations remain native human decisions.
 
-## Review nits and acceptance
+## Sandbox limits and tests
 
-- N8: correct the ABI explanation: domain/stack and network_v8 become mediated; ptrace was already mediated. Document the tool-label socket-family restriction. The ordinary chat-path HAOS acceptance remains the maintainer's.
-- N9: document that the plain relay route still requires a user namespace and fails closed if creation is denied; it is not a promise to work without user namespaces.
-- N10: the maintainer’s exception authorizes the two-line direct-row assertion in tests/apparmor_317_check.py for this card only. Direct proc-denial rows require errno 13; pinned command/exec rows retain 1, 2 or 13 because the relay pid can be hidden there. No other CI, workflow, hook, profile, launcher, mask, policy or approval change is authorized. The ordinary merge of current main preserves its upstream scheduler protections without changing their bytes.
+- The AppArmor ABI declaration turns on `domain/stack` and `network_v8` mediation; `ptrace` was already mediated. Sandboxed commands can create Unix and raw netlink sockets, but not IPv4, IPv6 or packet sockets. CI does not run on HAOS, so check an ordinary chat there by hand after a profile change.
+- The plain relay route needs a user namespace. If the system refuses to create one, the route stops with an error and does not run without the sandbox.
+- `codex-cli-worker/tests/apparmor_317_check.py` checks that a sandboxed command cannot read the process files of its parent or of a sibling. It accepts error 1, 2 or 13 (not permitted, not found, access denied), because the sandbox can hide the other process completely instead of refusing the read.
 
 Tests cover discovery on the default, alternate and custom ports, SSL, old defaults, overrides and unavailable/malformed readings; refresh on actual launch paths; first-run reads with no HA_TOKEN; malformed/mutation requests and token leakage; capability rotation, stop and in-flight expiry; and unchanged native policies. Use local synthetic Core/Supervisor responses and sockets only. Container and pinned CLI checks use the repository jobs; local container smoke is not run because of VFS disk.
 

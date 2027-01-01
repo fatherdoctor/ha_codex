@@ -73,6 +73,8 @@ class DraftMap extends Map {
     this.carried = new Set();
     // The chat revision captured when drafting started, by chat id; kept through the edits that follow.
     this.revisions = new Map();
+    // The message that a draft corrects, by chat id: {turn_id, restored}; restored is the text that was in the box.
+    this.corrections = new Map();
     this.writeSeq = 0;
   }
   /** Where a chat's draft is stored. A null id identifies the new-chat box. */
@@ -118,6 +120,7 @@ class DraftMap extends Map {
     if (record.revision) this.revisions.set(id, record.revision);
     if (record.carried) this.carried.add(id);
     if (record.warned) this.warned.add(id);
+    if (record.correction) this.corrections.set(id, record.correction);
   }
   /**
    * Read a chat's draft (readDraft): this window's own copy first. Only when this window has none, and has not
@@ -175,7 +178,8 @@ class DraftMap extends Map {
       return this;
     }
     const write = text ? this.nextWrite() : null;
-    const record = { text, revision: this.revisions.get(id) || "", write, carried: this.carried.has(id) };
+    const record = { text, revision: this.revisions.get(id) || "", write, carried: this.carried.has(id),
+      correction: this.corrections.get(id) };
     super.set(id, record);
     this.writeWindow(id, { ...record, warned: this.warned.has(id) });
     if (text) {
@@ -196,7 +200,8 @@ class DraftMap extends Map {
   restamp(id) {
     const own = super.get(id);
     if (!own) return;
-    const record = { text: own.text, write: own.write, revision: this.revisions.get(id) || "", carried: this.carried.has(id) };
+    const record = { text: own.text, write: own.write, revision: this.revisions.get(id) || "", carried: this.carried.has(id),
+      correction: this.corrections.get(id) };
     super.set(id, record);
     this.writeWindow(id, { ...record, warned: this.warned.has(id) });
     if (!own.write || this.readShared(id)?.write !== own.write) return;
@@ -276,6 +281,20 @@ class DraftMap extends Map {
    */
   discardDraft(id) {
     this.saveDraft(id, "");
+    this.setCorrection(id, null);
+  }
+  /** Tie a chat's draft to the message it corrects, or end that with null. An emptied box alone does not end it. */
+  setCorrection(id, correction) {
+    if (correction) this.corrections.set(id, correction);
+    else if (!this.corrections.delete(id)) return;
+    this.restamp(id);
+  }
+  /** Clear a sent draft or a cancelled correction; return the text that was in the box before, which is the draft again. */
+  endDraft(id) {
+    const restored = this.corrections.get(id)?.restored || "";
+    this.discardDraft(id);
+    if (restored) this.saveDraft(id, restored);
+    return restored;
   }
   /** Clear every shared draft, as a sign-out does. */
   clearDrafts() {
@@ -312,6 +331,7 @@ class DraftMap extends Map {
     this.warned.clear();
     this.carried.clear();
     this.revisions.clear();
+    this.corrections.clear();
   }
   /**
    * Whether the saved draft of a chat is older than the chat's title and turn state: those the page shows, or those of
@@ -555,6 +575,18 @@ function timeoutError(limitMs) {
   );
 }
 /**
+ * The plain error of a message from the box whose request the network dropped. The request may have reached the
+ * worker, so it promises nothing about that. dropped tells the send to show the lost connection (chat-compose.js).
+ */
+function droppedError() {
+  const error = workerError(
+    "The connection dropped while your message was going out, so we don’t know whether it arrived, " +
+      "but your text and files are still in the box for you to send again when the connection line goes away.",
+  );
+  error.dropped = true;
+  return error;
+}
+/**
  * fetch() for the worker: on HTTP 401 renew the ingress session and send the
  * request once more. Requests that fail together share one renewal, and a
  * request sent before a renewal finished is sent again without a new one.
@@ -562,10 +594,14 @@ function timeoutError(limitMs) {
  * default) for all of it, a session renewal and the whole body included: when
  * it passes the request ends and throws a plain error that says nobody knows
  * whether the request arrived. A signal of the caller ends the request too;
- * that is not a timeout.
+ * that is not a timeout. options.fromBox marks the send of the message box: when
+ * the network drops it, a plain error says so (droppedError). Any other dropped
+ * request keeps the browser's own error.
  */
 async function pageFetch(url, options = {}) {
-  const { limitMs = url === CLONE_PATH ? CLONE_TIMEOUT_MS : REQUEST_TIMEOUT_MS, signal, ...rest } = options;
+  const {
+    limitMs = url === CLONE_PATH ? CLONE_TIMEOUT_MS : REQUEST_TIMEOUT_MS, signal, fromBox = false, ...rest
+  } = options;
   const generation = sessionGeneration;
   const controller = new AbortController();
   const relayCallerSignal = () => controller.abort();
@@ -610,6 +646,9 @@ async function pageFetch(url, options = {}) {
       ingressRenewal = null; // A renewal that never answers must not hold the next request too.
       throw timeoutError(limitMs);
     }
+    // An error with a status is an answer (the expired session), not a dropped request.
+    if (fromBox && !signal?.aborted && error?.name !== "AbortError" && error?.status === undefined)
+      throw droppedError();
     throw error;
   } finally {
     clearTimeout(timer);
@@ -619,14 +658,16 @@ async function pageFetch(url, options = {}) {
 /**
  * Send a JSON request to the worker API and return the parsed response. An
  * options object with limitMs sets the request's limit; without it the
- * request carries the default REQUEST_TIMEOUT_MS.
+ * request carries the default REQUEST_TIMEOUT_MS. fromBox marks the send of the
+ * message box (pageFetch).
  */
-async function api(path, body, method, { limitMs } = {}) {
+async function api(path, body, method, { limitMs, fromBox } = {}) {
   const response = await pageFetch(path.replace(/^\//, ""), {
     method: method || (body === undefined ? "GET" : "POST"),
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     ...(limitMs === undefined ? {} : { limitMs }),
+    ...(fromBox ? { fromBox } : {}),
   });
   const data = await response.json().catch(() => null);
   if (!data)

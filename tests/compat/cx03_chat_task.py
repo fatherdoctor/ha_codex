@@ -33,7 +33,7 @@ def step(lab: compat.Lab, args: argparse.Namespace) -> str:
     """Send the prompt from the chat page and wait for the word, the end of the turn and the console."""
     try:
         # Optional: only this step needs a browser, so a lab without one reports NOT RUN.
-        from playwright.sync_api import (  # noqa: PLC0415
+        from playwright.sync_api import (
             TimeoutError as PlaywrightTimeout,
             sync_playwright,
         )
@@ -101,7 +101,7 @@ def step(lab: compat.Lab, args: argparse.Namespace) -> str:
     problems = console_problems(console)
     if problems:
         for text in problems[:20]:
-            print(f"console: {text}")  # noqa: T201 - kept in the step's log
+            print(f"console: {text}")  # kept in the step's log
         raise compat.failed(f"the page logged {len(problems)} console error(s)")
     return f"the answer {WORD} arrived on the page and the turn completed (chat {task_id}); screenshot {shot.name}"
 

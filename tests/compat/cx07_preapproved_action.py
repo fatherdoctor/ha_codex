@@ -21,7 +21,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Compatibility step: cx-07 pre-approved action")
     parser.add_argument("--core", default="base", help="the Core version the runner moved the lab to (not used)")
     parser.parse_args()
-    print(f"NOT RUN: {WHY}", flush=True)  # noqa: T201 - the runner reads the result from stdout
+    print(f"NOT RUN: {WHY}", flush=True)  # the runner reads the result from stdout
     sys.exit(compat.NOT_RUN)
 
 

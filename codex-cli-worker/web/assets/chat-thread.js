@@ -38,32 +38,47 @@ function sizeLabel(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "";
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
-/** Build the card that downloads one file: its name, size and a download arrow. */
-function fileCard(name, size, href) {
-  const card = textNode("a", `${name} · ${sizeLabel(size)} ↓`, "document-attachment");
+/**
+ * Build the card that downloads one file: the label shown on the card, its size and a download arrow. `label` is
+ * what the card reads; a path tells two files with one name apart. `title` keeps the words the link wrote for itself
+ * with the card. The saved name is always the file's own, whatever the card shows.
+ */
+function fileCard(name, size, href, label = name, title = "") {
+  const visibleLabel = title && title !== label ? `${title} · ${label}` : label;
+  const card = textNode("a", `${visibleLabel} · ${sizeLabel(size)} ↓`, "document-attachment");
   card.href = href;
   card.download = name || "document";
+  if (title && title !== label) card.title = title;
   offerAppSave(card, card.download);
   return card;
 }
 /**
  * Return what turns a link in an answer into a download of a file Codex saved in this chat's files folder, or null when
- * the chat has none. Only files the worker listed are offered, and the worker checks the path again when asked.
+ * the chat has none. Only files the worker listed are offered, and the worker checks the path again when asked. The
+ * words the link wrote for itself come along, so the card keeps them beside the name or path it shows.
  */
 function chatFileLinks(task) {
   const listing = task?.chat_files;
   if (!listing?.folder || !listing.files?.length) return null;
   const sizes = new Map(listing.files.map((file) => [file.path, file.size]));
+  // How many listed files share each name; a name more than one file has is ambiguous.
+  const names = new Map();
+  for (const file of listing.files) {
+    const name = file.path.split("/").at(-1);
+    names.set(name, (names.get(name) || 0) + 1);
+  }
   const prefix = `${listing.folder.replace(/\/+$/, "")}/`;
-  return (href) => {
+  return (href, label = "") => {
     let path = String(href || "").replace(/^file:\/\//, "");
     // Per part, so that %23 and %3F in a file name become # and ? (decodeURI keeps them encoded).
     try { path = path.split("/").map(decodeURIComponent).join("/"); } catch { return null; }
     const relative = path.startsWith(prefix) ? path.slice(prefix.length) : "";
     if (!sizes.has(relative)) return null;
     const parts = relative.split("/");
+    const name = parts.at(-1);
     const url = `tasks/${encodeURIComponent(task.task_id)}/files/${parts.map(encodeURIComponent).join("/")}`;
-    return fileCard(parts.at(-1), sizes.get(relative), url);
+    // An ambiguous name shows its path in the files folder, so two cards never read alike.
+    return fileCard(name, sizes.get(relative), url, names.get(name) > 1 ? relative : name, label);
   };
 }
 /**
@@ -227,12 +242,39 @@ function currentPageTurn() {
   return current ? !current.shared_source && current : turns.findLast(turn => !turn.shared_source);
 }
 
+const STEER_STATE_LABELS = {
+  reserved: "Delivering to the running turn…",
+  "delivered to the running turn": "Delivered to the running turn",
+  refused: "Not delivered to the running turn",
+  unconfirmed: "Delivery unconfirmed · not sent again",
+};
+/** Mark a message that corrects an earlier one: an exchange, a text added to a running turn, or a waiting message. */
+function markCorrection(node, message) {
+  if (message.corrects_turn_id) node.append(textNode("p", "Edited version of your earlier message.", "correction-label"));
+}
+/** Show texts submitted to a running turn in submission order beneath the original message, with delivery state. */
+function renderSteered(exchange, turn) {
+  for (const record of Array.isArray(turn.steered) ? turn.steered : []) {
+    if (!record || typeof record !== "object") continue;
+    const item = textNode("div", "", "steered-entry");
+    if (record.submission_id) item.dataset.submissionId = record.submission_id;
+    item.dataset.steerState = record.state || "";
+    markCorrection(item, record);
+    const cls = record.state === "delivered to the running turn" ? "message user steered" : "message user queued steered";
+    if (record.text) item.append(renderMarkdown(record.text, cls));
+    item.append(textNode("p", STEER_STATE_LABELS[record.state] || String(record.state || ""), "turn-meta steer-state"));
+    exchange.append(item);
+  }
+}
+// What the worker saves as the text of a stopped exchange (CANCELLED_TASK_SUMMARY).
+const STOPPED_TEXT = "Task cancelled";
 /** Draw the open chat: every exchange with its answer, saved copies, and steps. */
 function renderTask(force = false) {
   const task = state.task;
   if (!task) return;
   const queued = task.queued_message || null;
-  if (state.edit && state.edit.id !== queued?.queue_id) state.edit = null;
+  if (state.edit && !state.edit.saving && (state.edit.id !== queued?.queue_id || queued?.steer))
+    recoverQueuedEdit(state.edit);
   $("chat-title").textContent = task.title || "Untitled chat";
   showRetentionWarning(task.deletion_warning);
   $("chat-status").textContent = task.status === "in_queue"
@@ -241,12 +283,12 @@ function renderTask(force = false) {
   const signature = JSON.stringify([
     task.turns, task.task_source, task.history_incomplete, task.shared_history_gap, task.status, task.phone_holds_chat,
     task.chat_files?.complete,
-    queued && [queued.queue_id, queued.message, queued.prompt_attachments],
-    state.edit?.id, state.catalog?.backup_retention_days, chatWorks(task.task_id),
+    queued && [queued.queue_id, queued.message, queued.prompt_attachments, queued.revision, queued.steer],
+    task.current_turn_id, state.edit?.id, state.catalog?.backup_retention_days, chatWorks(task.task_id),
   ]);
   // Keep the old signature while a selection holds the draw, but refresh controls and polling.
   if (!force && (signature === state.signature || holdDrawing())) {
-    const note = queued && $("queued-note");
+    const note = queued && !queued.steer && $("queued-note");
     if (note && note.textContent !== queueNote() && !holdDrawing()) note.textContent = queueNote();
     controls();
     ensureActivity();
@@ -283,11 +325,20 @@ function renderTask(force = false) {
     const source = turn.task_source || (turn === turns[0] ? task.task_source : null);
     // Chats the removed lead channel started keep their limits but show no lead label.
     if (source === "schedule") exchange.append(textNode("p", "Scheduled run", "muted task-source"));
+    markCorrection(exchange, turn);
     const sent = messageAttachments(turn.prompt_attachments);
     if (sent.length) exchange.append(
       renderAttachments(task.task_id, sent, "Image attached to your message", "attachments user-attachments"));
     // The closed line of the question above already says which choice was taken.
     if (turn.message && !chosenChoice(previous, turn)) exchange.append(renderMarkdown(turn.message, "message user"));
+    // A slash command and an answer to a question cannot be corrected.
+    if (turn.message && !turn.shared_source && !turn.command && !(previous && answersQuestion(previous, turn))
+        && !slashCommand(turn.message, {includeUnavailable: true})) {
+      const edit = pushButton("Edit", "correct-button subtle", () => correctMessage(turn));
+      edit.setAttribute("aria-label", "Edit this message");
+      exchange.append(edit);
+    }
+    renderSteered(exchange, turn);
     if (turn.shared_source) exchange.append(textNode("p",
       turn.shared_source === "remote" ? "Remote Control" : "Shared history", "muted task-source"));
     for (const input of turn.shared_inputs || []) exchange.append(renderMarkdown(input.text, "message user"));
@@ -311,7 +362,7 @@ function renderTask(force = false) {
       const card = renderApproval(approval, task.task_id, turn.turn_id, active);
       if (active && approval.status === "pending") {
         hintWaits = true; // The note above the message box stays away while this card waits (studio.js).
-        if (hasAnswer) waitsAboveAnswer = true;
+        if (hasAnswer || wordsFor(turn)) waitsAboveAnswer = true;
         // Bring each new request into view once, even if the owner scrolled up.
         if (!state.approvalsShown.has(approval.approval_id)) {
           state.approvalsShown.add(approval.approval_id);
@@ -320,6 +371,9 @@ function renderTask(force = false) {
       }
       return card;
     });
+    // The place for the words of an answer that is being written, or that a stop cut off; null for any other.
+    const words = heldTurn ? null : wordsBox(turn, latest,
+      Boolean(turn.summary || turn.details || turn.question || configCheck));
     if (hasAnswer) {
       // The steps sit closed behind one "Worked for" line above the answer, as in the desktop app.
       if (latest) exchange.append(activityBlock(), activityText());
@@ -339,7 +393,9 @@ function renderTask(force = false) {
       const fileLinks = chatFileLinks(task);
       const offered = offersChoices(turn);
       const text = offered ? textWithoutQuestion(turn) : turn.summary;
-      if (text) answer.append(renderMarkdown(text, "message", fileLinks));
+      if (words) answer.append(words);
+      // With words above it, the line below them says enough (chat.css).
+      if (text) answer.append(renderMarkdown(text, text === STOPPED_TEXT ? "message stopped-text" : "message", fileLinks));
       if (turn.details && turn.details !== turn.summary)
         answer.append(renderMarkdown(turn.details, "message details", fileLinks));
       if (offered) {
@@ -367,7 +423,7 @@ function renderTask(force = false) {
     } else if (turn.shared_source) {
       exchange.append(textNode("div", labels[turn.status] || turn.status, "turn-meta"));
     }
-    if (!hasAnswer) exchange.append(...cards);
+    if (!hasAnswer) exchange.append(...cards, ...(words ? [words] : []));
     const stopped = renderStoppedEarly(turn);
     if (stopped) exchange.append(stopped);
     area.append(exchange);
@@ -389,9 +445,11 @@ function renderTask(force = false) {
   if (typing?.isConnected) typing.focus({preventScroll: true});
   // The end of the chat shows a waiting card, unless a partial answer follows it: then scroll to the card itself, once.
   const toEnd = force || (!waitsAboveAnswer && (nearBottom || newCard));
-  area.scrollTop = toEnd ? area.scrollHeight : oldScroll;
-  if (newCard && waitsAboveAnswer) newCard.scrollIntoView({block: "nearest"});
+  // Before the scroll too: the note above the message box can make the chat area lower.
   controls();
+  if (toEnd) showChatEnd();
+  else area.scrollTop = oldScroll;
+  if (newCard && waitsAboveAnswer) newCard.scrollIntoView({block: "nearest"});
   ensureActivity();
 }
 // The table of /status under the open chat, or null. It is no message: only this page holds it. `known` has the ids of
@@ -416,13 +474,14 @@ function placeStatus() {
   if (ids.every(id => statusCard.known.has(id))) $("messages").append(statusCard.node);
   else closeStatus();
 }
-/** Say what is left of the plan, in the words of the worker's status card; without figures, the reason. */
+/** Say what is left of the plan, as the worker's status card does but in the browser's time; without figures, the reason. */
 function planText(usage) {
   const parts = [["five_hour", "5h"], ["weekly", "7d"]].filter(([key]) => usage?.[`${key}_percent`]).map(([key, name]) => {
-    const reset = usage[`${key}_reset`];
+    const reset = dateLabel(usage[`${key}_reset_at`], true) || usage[`${key}_reset`];
     return `${name} ${usage[`${key}_percent`]}% left${reset ? `, resets ${reset}` : ""}`;
   });
-  return parts.join(" · ") || usage?.error || "Quota is currently unavailable.";
+  if (!parts.length) return usage?.error || "Quota is currently unavailable.";
+  return `${usage.status === "deferred" ? "Last known: " : ""}${parts.join(" · ")}`;
 }
 /** Escape a value for a Markdown table cell. Open brackets stay: a backslash before one starts a formula (markdown.js). */
 function tableCell(value) {
@@ -794,10 +853,16 @@ function renderStoppedEarly(turn) {
 }
 /** Show a message that waits in the queue: outlined, so it reads as not sent yet, with controls to edit or remove it. */
 function renderQueued(area, taskId, entry) {
+  const steerState = entry.steer?.state || "";
   const exchange = textNode("section", "", "exchange queued");
+  if (steerState) exchange.dataset.steerState = steerState;
   const label = textNode("p", "", "queued-label");
-  label.append(queueIcon(), textNode("span", "In queue · not sent yet"));
+  const labelText = steerState === "reserved" ? "Delivering to the running turn…"
+    : steerState === "unconfirmed" ? "Delivery unconfirmed · held out of auto-send"
+      : "In queue · not sent yet";
+  label.append(queueIcon(), textNode("span", labelText));
   exchange.append(label);
+  markCorrection(exchange, entry);
   const sent = messageAttachments(entry.prompt_attachments);
   if (sent.length) {
     const images = renderAttachments(taskId, sent, "Image attached to your queued message", "attachments user-attachments");
@@ -815,6 +880,7 @@ function renderQueued(area, taskId, entry) {
   const button = (text, className, onclick) => {
     const node = pushButton(text, className, onclick);
     node.disabled = Boolean(edit?.saving);
+    if (edit?.saving) node.title = "Wait for the edit to save.";
     actions.append(node);
     return node;
   };
@@ -828,7 +894,7 @@ function renderQueued(area, taskId, entry) {
     };
     input.addEventListener("input", () => {
       edit.text = input.value;
-      save.disabled = !input.value.trim();
+      updateSave();
       resize();
     });
     input.addEventListener("keydown", (event) => {
@@ -845,7 +911,16 @@ function renderQueued(area, taskId, entry) {
     button("Cancel", "subtle", cancelEdit);
     const save = button("Save", "", saveEdit);
     save.id = "queued-save";
-    save.disabled = Boolean(edit.saving) || !edit.text.trim();
+    const help = textNode("span", "", "queued-note");
+    help.id = "queued-edit-help";
+    save.setAttribute("aria-describedby", help.id);
+    actions.append(help);
+    const updateSave = () => {
+      help.textContent = edit.saving ? "Wait for the edit to save." : input.value.trim() ? "" : "Type text to save this edit.";
+      save.disabled = Boolean(help.textContent);
+      help.hidden = !save.disabled;
+    };
+    updateSave();
     // Set the caret before the user can select or replace the text.
     resize();
     input.focus();
@@ -853,50 +928,49 @@ function renderQueued(area, taskId, entry) {
   } else {
     // A message with only files has no bubble: its pictures and file names above say what waits.
     if (entry.message) exchange.insertBefore(renderMarkdown(entry.message, "message user queued"), actions);
-    const note = textNode("span", queueNote(), "queued-note");
+    const noteText = steerState === "reserved" ? "Waiting for Codex to confirm delivery."
+      : steerState === "unconfirmed" ? "Out of auto-send until resolved. Remove it or move it to the message box."
+        : queueNote();
+    const note = textNode("span", noteText, "queued-note");
     note.id = "queued-note";
     actions.append(note);
-    button("Edit", "subtle", () => startEdit(entry)).id = "queued-edit-button";
-    button("Remove", "subtle danger", () => removeQueued(entry)).id = "queued-remove";
+    if (steerState === "unconfirmed") {
+      button("Move to box", "subtle", () => moveUnconfirmedToBox(entry)).id = "queued-move-box";
+      button("Remove", "subtle danger", () => removeQueued(entry)).id = "queued-remove";
+    } else if (steerState !== "reserved") {
+      if (state.task.status === "running") {
+        const send = button("Send now", "subtle", () => steerQueued(taskId, entry));
+        send.id = "queued-steer";
+        send.dataset.queueId = entry.queue_id;
+        send.setAttribute("aria-describedby", "queued-steer-help");
+        const help = textNode("span", "", "queued-note");
+        help.id = "queued-steer-help";
+        actions.append(help);
+      }
+      button("Edit", "subtle", () => startEdit(entry)).id = "queued-edit-button";
+      button("Remove", "subtle danger", () => removeQueued(entry)).id = "queued-remove";
+    }
   }
 }
-/** Open the editor for a waiting message, starting from its current text. */
-function startEdit(entry) {
-  state.edit = { id: entry.queue_id, text: entry.message, saving: false };
+async function moveUnconfirmedToBox(entry) {
+  if (removing) return;
+  const text = String(entry.message || "");
+  removing = true;
   showError(null);
-  renderTask(true);
-}
-/** Close the editor and keep the waiting message as it was. */
-function cancelEdit() {
-  state.edit = null;
-  renderTask(true);
+  try {
+    await api(`queue/${encodeURIComponent(entry.queue_id)}`, undefined, "DELETE");
+    if (text) returnMessage(entry.task_id, text);
+  } catch (error) {
+    showError(error);
+  }
+  await reloadQueue();
+  removing = false;
 }
 /** Refresh the open chat and the list after the queue changed. */
 async function reloadQueue() {
   // The list first: fetchSelected reads state.queue to choose the waiting message it shows.
   await Promise.allSettled([loadList()]);
   await Promise.allSettled([fetchSelected(true)]);
-}
-/** Save the edited text of a waiting message. */
-async function saveEdit() {
-  const edit = state.edit;
-  const message = edit?.text.trim();
-  if (!message || edit.saving) return;
-  edit.saving = true;
-  renderTask(true);
-  showError(null);
-  try {
-    await api(`queue/${encodeURIComponent(edit.id)}`, { message });
-    if (state.edit === edit) state.edit = null;
-  } catch (error) {
-    showError(error);
-    edit.saving = false;
-    // A 404 means it started while it was being edited, so there is nothing left to edit.
-    if (error.status === 404 && state.edit === edit) state.edit = null;
-    // Unlock the editor even if the refresh below cannot reach the worker.
-    renderTask(true);
-  }
-  await reloadQueue();
 }
 let removing = false;
 /** Take a waiting message out of the queue; a chat that never started goes with it. */

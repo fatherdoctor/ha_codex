@@ -17,7 +17,9 @@ from unittest.mock import patch
 from app_server_fixture import StubAppServer
 from test_server import server
 from chat_stores import own_runners
+import task_store
 import worker_constants
+from message_queue import CORRECTION_STALE_TURN, correction_input
 
 
 class ConversationTests(unittest.TestCase):
@@ -439,6 +441,187 @@ class ConversationTests(unittest.TestCase):
         response = self.post(f"/tasks/{task_id}/settings", {"chat_settings": luna})
         self.assertEqual((response.status_code, server.state.tasks[task_id]["chat_settings"]), (200, luna))
         self.assertEqual(self.new_chat_settings(), {"model": None, "reasoning_effort": None, "fast": None})
+
+
+class CorrectionTests(unittest.TestCase):
+    """A correction is a message that names an earlier one of its chat: the reference goes with it on each way to send,
+    through the queue and the history, and a message that is not in the chat is refused."""
+
+    def setUp(self):
+        """The conversation case's storage, with the waiting queue in a temp file of its own."""
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
+        self.stack.enter_context(patch.object(server.state, "running_processes", {}))
+        self.stack.enter_context(own_runners(server))
+        self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
+        self.stack.enter_context(patch.object(server.paths, "codex_home", self.root / "codex"))
+        self.stack.enter_context(patch.object(server.paths, "data_root", self.root / "data"))
+        self.stack.enter_context(patch.object(server.paths, "message_queue_file", self.root / "queue.json"))
+        self.stack.enter_context(patch.object(server.state, "message_queue", []))
+        self.stack.enter_context(patch.object(server.state, "approval_sessions", {}))
+        self.stack.enter_context(patch.object(server, "api_token", return_value="test-token"))
+        self.runner = self.stack.enter_context(patch.object(server, "start_background_task"))
+        server.load_message_queue()
+        self.client = server.app.test_client()
+        self.headers = {"Authorization": "Bearer test-token"}
+        self.session_id = "019fc242-910a-7c92-a17d-54c014e19fc4"
+        session_dir = server.paths.codex_home / "sessions" / "2026" / "09" / "20"
+        session_dir.mkdir(parents=True)
+        (session_dir / f"rollout-2026-09-20T01-00-00-{self.session_id}.jsonl").write_text('{}\n')
+
+    def post(self, path, body):
+        """POST a JSON body to the worker API with the test token."""
+        return self.client.post(path, json=body, headers=self.headers)
+
+    def create(self, message="Review my automation"):
+        """Create a queued task through the API and return its id."""
+        response = self.post("/tasks", {"prompt": message})
+        self.assertEqual(response.status_code, 200)
+        return response.json["task_id"]
+
+    def finish(self, task_id, status="completed", summary="First answer"):
+        """End the current exchange with the saved session and release the task runner."""
+        server.update_task(task_id, status=status, session_id=self.session_id, summary=summary,
+                           completed_at=server.utc_now())
+        server.state.active_task_runners.discard(task_id)
+
+    def running(self, task_id):
+        """Hold the chat as running, so a message to it must wait or join the turn that runs."""
+        self.finish(task_id)
+        server.update_task(task_id, status="running")
+
+    class SteerStub:
+        """The running exchange's session as far as a steer sees it: it answers each added text as accepted."""
+
+        owns_connection = True
+
+        def __init__(self):
+            self.replies = []
+
+        def close(self):
+            pass
+
+        def steer(self, text):
+            self.replies.append(text)
+            return {"turn": {"id": "codex-turn"}}
+
+    def test_correction_cases(self):
+        """Like cases in one table, each on a chat of its own."""
+        correction = "Please use the kitchen light instead."
+
+        def follow_up():
+            """An idle chat takes the correction as a normal follow-up, and the history keeps it."""
+            task_id = self.create()
+            self.finish(task_id)
+            original = copy.deepcopy(server.state.tasks[task_id]["turns"][0])
+            response = self.post(f"/tasks/{task_id}/continue",
+                                 {"message": correction, "corrects_turn_id": original["turn_id"]})
+            self.assertEqual(response.status_code, 200)
+            sent = correction_input([original], original["turn_id"], correction)
+            self.assertIn("correction of my earlier message", sent)
+            self.assertIn("Review my automation", sent)
+            self.runner.assert_called_with(task_id, "Review my automation", session_id=self.session_id, reply=sent)
+            turns = server.state.tasks[task_id]["turns"]
+            self.assertEqual(len(turns), 2, "the correction is a new message below the original")
+            self.assertEqual(turns[0], original, "the original message stays in the chat, unchanged")
+            self.assertEqual(turns[1]["corrects_turn_id"], original["turn_id"], "the correction refers to it")
+            # The reference carries through the history: a restart reads it back from the saved chat.
+            server.state.tasks.clear()
+            server.load_task_index()
+            task = self.client.get(f"/tasks/{task_id}", headers=self.headers).json["task"]
+            self.assertEqual([turn["message"] for turn in task["turns"]],
+                             ["Review my automation", correction])
+            self.assertEqual(task["turns"][1]["corrects_turn_id"], original["turn_id"])
+
+        def queued():
+            """A correction waits behind a running answer and over a restart, and the turn it starts has the reference."""
+            task_id = self.create()
+            self.running(task_id)
+            original = server.state.tasks[task_id]["turns"][0]
+            response = self.post(f"/tasks/{task_id}/continue",
+                                 {"message": correction, "corrects_turn_id": original["turn_id"], "queue": True})
+            self.assertEqual((response.status_code, response.json["status"]),
+                             (202, worker_constants.IN_QUEUE_STATUS))
+            server.state.message_queue.clear()
+            server.load_message_queue()
+            self.assertEqual(server.state.message_queue[0]["corrects_turn_id"], original["turn_id"])
+            self.finish(task_id, summary="Second answer")
+            server.start_next_queued()
+            turns = server.state.tasks[task_id]["turns"]
+            self.assertEqual(len(turns), 2, "the queued correction started once")
+            self.assertEqual(turns[1]["message"], correction)
+            self.assertEqual(turns[1]["corrects_turn_id"], original["turn_id"], "the turn carries the reference")
+            self.assertEqual(server.state.message_queue, [], "the queue is empty after it started")
+            self.runner.assert_called_with(task_id, "Review my automation", session_id=self.session_id,
+                                           reply=correction_input(turns, original["turn_id"], correction))
+
+        def stale_turn():
+            """The source turn is validated in the chat the request selected: another chat's turn is stale too."""
+            task_id = self.create()
+            self.finish(task_id)
+            other = self.create("Check the kitchen sensor")
+            self.finish(other)
+            before = len(server.state.tasks[task_id]["turns"])
+            for stale in ("f" * 32, server.state.tasks[other]["turns"][0]["turn_id"], "", 5, ["f" * 32]):
+                response = self.post(f"/tasks/{task_id}/continue",
+                                     {"message": correction, "corrects_turn_id": stale})
+                self.assertEqual((response.status_code, response.json["error"]), (409, CORRECTION_STALE_TURN))
+            self.assertEqual(len(server.state.tasks[task_id]["turns"]), before, "a stale turn sends nothing")
+
+        def rejections():
+            """A correction is plain text: it runs no command and takes no offered choice."""
+            task_id = self.create()
+            self.finish(task_id)
+            original = server.state.tasks[task_id]["turns"][0]["turn_id"]
+            for fields in ({"message": "/compact", "command": "compact"}, {"choice": 0, "turn_id": "a" * 32}):
+                with self.subTest(fields=fields):
+                    response = self.post(f"/tasks/{task_id}/continue", {**fields, "corrects_turn_id": original})
+                    self.assertEqual(response.status_code, 400)
+            self.assertEqual(len(server.state.tasks[task_id]["turns"]), 1, "a rejected correction sends nothing")
+
+        def steered():
+            """While the chat runs, the correction can join the running turn; its reference stays on the record."""
+            task_id = self.create()
+            self.running(task_id)
+            task = server.state.tasks[task_id]
+            original = task["turns"][0]["turn_id"]
+            session = self.SteerStub()
+            server.state.approval_sessions[task_id] = session
+            body = {"turn_id": task["current_turn_id"], "submission_id": "sub-1", "text": correction,
+                    "corrects_turn_id": original}
+            response = self.post(f"/tasks/{task_id}/steer", body)
+            self.assertEqual((response.status_code, response.json["state"]),
+                             (200, "delivered to the running turn"))
+            sent = correction_input(task["turns"], original, correction)
+            self.assertEqual(session.replies, [sent], "the text joined the running turn")
+            record, = task_store.steer_records(task["turns"][0])
+            self.assertEqual(record["corrects_turn_id"], original, "the delivery record keeps the reference")
+            # A stale turn is refused, and the session hears nothing of it.
+            stale = self.post(f"/tasks/{task_id}/steer", {**body, "submission_id": "sub-2",
+                                                          "corrects_turn_id": "f" * 32})
+            self.assertEqual((stale.status_code, stale.json["error"]), (409, CORRECTION_STALE_TURN))
+            self.assertEqual(session.replies, [sent])
+            # A queued correction promoted with Send now keeps its reference.
+            queued_id = self.post(f"/tasks/{task_id}/continue",
+                                  {"message": correction, "corrects_turn_id": original, "queue": True}).json["queue_id"]
+            promoted = self.post(f"/tasks/{task_id}/steer", {"turn_id": task["current_turn_id"],
+                                 "submission_id": "sub-3", "queue_id": queued_id, "revision": 0})
+            self.assertEqual(promoted.status_code, 200)
+            self.assertEqual(task_store.steer_records(task["turns"][0])[-1]["corrects_turn_id"], original)
+
+        for case in (follow_up, queued, stale_turn, rejections, steered):
+            with self.subTest(case=case.__name__):
+                try:
+                    case()
+                finally:
+                    # Each case is its own chat: clear what the case left, so the next case starts clean.
+                    server.state.tasks.clear()
+                    server.store.active_runners.clear()
+                    server.state.message_queue.clear()
+                    server.state.approval_sessions.clear()
 
 
 if __name__ == "__main__":

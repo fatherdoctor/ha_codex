@@ -17,13 +17,13 @@ COMPAT = Path(__file__).resolve().parents[2] / "tests" / "compat"
 WORKER_CONSTANTS = Path(__file__).resolve().parents[1] / "worker_constants.py"
 sys.path.insert(0, str(COMPAT))
 
-import cx01_install  # noqa: E402
-import cx02_sign_in  # noqa: E402
-import cx03_chat_task  # noqa: E402
-import cx04_file_edit  # noqa: E402
-import cx05_relay_read  # noqa: E402
-import cx06_approval_prompt  # noqa: E402
-import lab as compat  # noqa: E402
+import cx01_install  # noqa: F401  (test_compat_drivers_more.py reads it here)
+import cx02_sign_in
+import cx03_chat_task
+import cx04_file_edit  # noqa: F401  (test_compat_drivers_more.py reads it here)
+import cx05_relay_read
+import cx06_approval_prompt
+import lab as compat
 
 
 def run(step, environment):

@@ -18,14 +18,14 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_github_access import (  # noqa: E402  (it puts the worker folder on the path)
-    APP_TOKEN, KIT_GUARD_SHA256, OTHER, REPO, THREAD, WORKER, GitRunnerCase, Response, ServiceCase, app_answers,
+from test_github_access import (  # it puts the worker folder on the path
+    APP_TOKEN, OTHER, REVIEWED_GUARD_SHA256, REPO, THREAD, WORKER, GitRunnerCase, Response, ServiceCase, app_answers,
     git, repo_item, words,
 )
 
-import github_access as gh  # noqa: E402
-import github_mcp  # noqa: E402
-import github_runner  # noqa: E402
+import github_access as gh
+import github_mcp
+import github_runner
 
 
 class CloneLinkTests(GitRunnerCase):
@@ -345,8 +345,8 @@ class GuardRowsTests(unittest.TestCase):
         self.assertFalse(left_out(own / "github"), own / "github")
         self.assertFalse(left_out(own / "skills" / "github"), own / "skills" / "github")
 
-    def test_the_bundled_guard_is_the_kit_guard_unchanged(self):
-        self.assertEqual(hashlib.sha256((WORKER / "push_guard.py").read_bytes()).hexdigest(), KIT_GUARD_SHA256)
+    def test_the_bundled_guard_is_the_reviewed_text(self):
+        self.assertEqual(hashlib.sha256((WORKER / "push_guard.py").read_bytes()).hexdigest(), REVIEWED_GUARD_SHA256)
 
     def test_the_image_installs_the_helper_and_a_read_only_guard(self):
         docker = (WORKER / "Dockerfile").read_text()

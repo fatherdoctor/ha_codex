@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import retention  # noqa: E402
+import retention
 
 NOW = datetime(2027, 3, 15, 12, tzinfo=timezone.utc)
 

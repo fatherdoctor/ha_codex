@@ -20,6 +20,16 @@ from worker_constants import ADMIN_CACHE_SECONDS
 from worker_state import WorkerState
 
 UNVERIFIED_ACCOUNT = "Home Assistant could not verify your account. Reopen Codex through Home Assistant, then try again."
+HOME_ASSISTANT_UNANSWERING = "Home Assistant does not answer."
+
+
+class HomeAssistantUnreachable(RuntimeError):
+    """Home Assistant gave no answer at all: it is restarting, it refused the connection, the session broke, or the
+    read ran out of time.
+
+    A RuntimeError of its own kind, so a caller that refuses every failed look-up goes on refusing. The page is told
+    that Home Assistant does not answer, and not that the account could not be verified.
+    """
 
 
 class RequestAccess:
@@ -75,18 +85,25 @@ class RequestAccess:
         return remote_addr == self.ingress_proxy_ip()
 
     def lookup_ha_users(self) -> list[dict[str, Any]]:
-        """Return Home Assistant's user list over its WebSocket API (config/auth/list); raise RuntimeError when it fails."""
+        """Return Home Assistant's user list over its WebSocket API (config/auth/list); raise RuntimeError when it fails.
+
+        A session that answers with a fault is a failed look-up. A session that gets no answer at all (Home Assistant
+        is restarting, the connection broke, or the read ran out of time) raises HomeAssistantUnreachable, so the page
+        hears that Home Assistant does not answer.
+        """
         token = self.ha_token()
         if not token:
             raise RuntimeError("no Home Assistant credential")
         try:
             users = ha_client.ws(token, [{"type": "config/auth/list"}], ha_client.WsLimits(timeout=10))[0]
         except ha_client.WsError as exc:
+            if exc.kind == "timeout":
+                raise HomeAssistantUnreachable("Home Assistant did not answer in time") from None
             if exc.kind == "auth":
                 raise RuntimeError("Home Assistant refused the credential") from None
             raise RuntimeError("Home Assistant did not return its user list") from None
-        except Exception as exc:
-            raise RuntimeError(str(exc)) from None
+        except Exception as exc:  # A session that got no answer is not a credential that was refused.
+            raise HomeAssistantUnreachable(f"Home Assistant did not answer: {exc}") from None
         if not isinstance(users, list):
             raise RuntimeError("Home Assistant did not return its user list")
         return users
@@ -114,6 +131,10 @@ class RequestAccess:
                 return dict(cached[1]), ""
         try:
             users = self.ha_users()
+        except HomeAssistantUnreachable as exc:
+            # Home Assistant gave no answer at all; the request is still refused, and the page is told so.
+            print(f"Could not check the Home Assistant user for a permission answer: {exc}", flush=True)
+            return None, HOME_ASSISTANT_UNANSWERING
         except RuntimeError as exc:
             print(f"Could not check the Home Assistant user for a permission answer: {exc}", flush=True)
             return None, UNVERIFIED_ACCOUNT

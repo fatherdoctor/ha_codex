@@ -127,13 +127,27 @@ function markdownCheckbox(token) {
   box.disabled = true;
   return box;
 }
+/** The words a link or an image writes for itself: the text of a link's label, an image's alt text. */
+function markdownLinkLabel(token) {
+  if (token.type === "image") return (token.text || "").trim();
+  let label = "";
+  for (const part of token.tokens || []) {
+    if (["text", "escape", "codespan", "inlineMath"].includes(part.type)) label += part.text ?? "";
+    // The only HTML token this parser accepts is a line break.
+    else if (part.type === "br" || part.type === "html") label += " ";
+    else if (part.tokens) label += markdownLinkLabel(part);
+  }
+  return label.trim();
+}
 /**
  * Return the download card for a link or image that points at a file the chat
- * offers, or null. `fileLink` comes from the page and knows the chat's files.
+ * offers, or null. `fileLink` comes from the page and knows the chat's files; it
+ * also receives the words the link writes for itself, so the card can keep them
+ * beside the name or path it shows.
  */
 function markdownFileCard(token, parent, fileLink) {
   if (!fileLink || !["link", "image"].includes(token.type)) return null;
-  return parent.closest("a") ? null : fileLink(token.href);
+  return parent.closest("a") ? null : fileLink(token.href, markdownLinkLabel(token));
 }
 /** Add the text-level parts of a block: emphasis, code, links, line breaks. */
 function markdownInline(tokens, parent, inCell = false, fileLink = null) {
@@ -260,7 +274,12 @@ function markdownCodeBlock(token) {
   const code = document.createElement("code");
   code.textContent = token.text;
   pre.append(code);
-  bar.append(markdownCopyButton(code));
+  // The hidden status is placed against the bar, so it scrolls with the message.
+  bar.style.position = "relative";
+  const status = document.createElement("span");
+  status.className = "sr-only";
+  status.setAttribute("role", "status");
+  bar.append(markdownCopyButton(code, status), status);
   const lang = (token.lang || "").trim().split(/\s+/)[0];
   if (lang) {
     const label = document.createElement("span");
@@ -273,8 +292,12 @@ function markdownCodeBlock(token) {
 }
 const COPY_LABEL = "Copy";
 const COPY_RESET_MS = 2000;
-/** A button that copies the text of `code`, then shows for a moment what it did. */
-function markdownCopyButton(code) {
+/**
+ * A button that copies the text of `code`, then shows for a moment what it did.
+ * Its accessible name stays "Copy code", so `status`, a live region, tells a
+ * screen reader the outcome.
+ */
+function markdownCopyButton(code, status) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "md-copy";
@@ -282,9 +305,16 @@ function markdownCopyButton(code) {
   button.setAttribute("aria-label", "Copy code");
   let reset = 0;
   button.addEventListener("click", async () => {
-    button.textContent = (await copyCodeText(code)) ? "Copied" : "Selected, copy it";
+    // Emptied first, so a second click with the same outcome is a change too.
+    status.textContent = "";
+    const copied = await copyCodeText(code);
+    button.textContent = copied ? "Copied" : "Selected, copy it";
+    status.textContent = copied ? "Code copied" : "Copy failed. The code is selected, copy it by hand.";
     clearTimeout(reset);
-    reset = setTimeout(() => { button.textContent = COPY_LABEL; }, COPY_RESET_MS);
+    reset = setTimeout(() => {
+      button.textContent = COPY_LABEL;
+      status.textContent = "";
+    }, COPY_RESET_MS);
   });
   return button;
 }

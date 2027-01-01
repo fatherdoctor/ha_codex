@@ -9,9 +9,11 @@ import os
 import tempfile
 import threading
 import time
+import uuid
 import zlib
 from pathlib import Path
 
+from app_server_fixture import SANDBOX_TYPES, StubAppServer
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
 from werkzeug.serving import run_simple
 from werkzeug.wrappers import Response
@@ -75,6 +77,94 @@ def preview_question(message):
         return {"mode": "url", "message": "Open this page to connect the lamp.", "elicitationId": "preview-link",
                 "url": "https://lamps.example.test/connect/start?step=1&lamp=kitchen%20ceiling#begin"}
     return None
+
+
+# The answer of every exchange that runs on a stand-in, and how long one waits for the check to end its turn.
+STAND_IN_ANSWER = "The invented garden lights are set. Nothing else was changed."
+STAND_IN_WAIT_SECONDS = 120
+
+
+def stand_in_text(params):
+    """Return the text of a turn/start or turn/steer request, as the worker sent it."""
+    return "\n".join(str(item.get("text") or "") for item in params.get("input") or []
+                     if isinstance(item, dict) and item.get("type") == "text")
+
+
+class HeldTurnStandIn(StubAppServer):
+    """The Codex program of one exchange in a browser check that runs whole exchanges: it holds its turn open.
+
+    The worker's own routes and runner run around it, so a waiting message can be promoted into the turn that
+    really runs. `requests` keeps every message the worker sent; `turns` and `steered` the texts of its turns and
+    of the texts added to the running one; `session_id` the thread it reports. With `holds` off the turn ends at
+    once. Everything here is the check's own invented text: no household data is read and nothing is sent outside.
+    """
+
+    def __init__(self, holds=True, answer=STAND_IN_ANSWER, sessions=None):
+        super().__init__(str(uuid.uuid4()), None)
+        self.holds, self.answer, self.sessions = holds, answer, sessions
+        self.turn_id = ""
+        self.turns, self.steered = [], []
+        self.open_turn = False
+
+    def note_thread(self, session_id):
+        """Take the thread this exchange runs on, and leave the rollout file Codex leaves for a new one."""
+        self.session_id = str(session_id or self.session_id)
+        if self.sessions is not None and not (self.sessions / f"rollout-{self.session_id}.jsonl").exists():
+            (self.sessions / f"rollout-{self.session_id}.jsonl").write_text("{}\n", encoding="utf-8")
+
+    def write(self, line):
+        """Answer one request of the worker; a held turn stays open until release_turn ends it."""
+        message = json.loads(line)
+        self.requests.append(message)
+        method, params = message.get("method"), message.get("params") or {}
+        if method == "initialize":
+            self.emit(id=message["id"], result={})
+        elif method in {"thread/start", "thread/resume"}:
+            # A resumed thread keeps the id the worker named, as Codex does.
+            self.note_thread(params.get("threadId") if method == "thread/resume" else "")
+            self.emit(id=message["id"], result={
+                "thread": {"id": self.session_id}, "approvalPolicy": "on-request", "approvalsReviewer": "user",
+                "sandbox": {"type": SANDBOX_TYPES[params.get("sandbox") or "workspace-write"]},
+            })
+        elif method == "turn/start":
+            self.start_turn_held(message, params)
+        elif method == "turn/steer":
+            self.steered.append(stand_in_text(params))
+            self.emit(id=message["id"], result={"turn": {"id": params.get("expectedTurnId") or self.turn_id}})
+        return len(line)
+
+    def start_turn_held(self, message, params):
+        """Answer turn/start; the turn waits for release_turn, or ends at once when this stand-in does not hold."""
+        self.turn_id = f"stand-turn-{len(self.turns)}"
+        self.turns.append(stand_in_text(params))
+        self.open_turn = True
+        turn = {"id": self.turn_id}
+        self.emit(id=message["id"], result={"turn": turn})
+        self.emit(method="turn/started", params={"threadId": self.session_id, "turn": turn})
+        if not self.holds:
+            self.release_turn()
+
+    def release_turn(self):
+        """End the open turn with the answer, as Codex ends a turn; False when no turn is open."""
+        if not self.open_turn:
+            return False
+        self.open_turn = False
+        self.emit(method="item/completed", params={
+            "threadId": self.session_id, "turnId": self.turn_id,
+            "item": {"id": "stand-answer", "type": "agentMessage", "phase": "final_answer", "text": self.answer},
+        })
+        self.emit(method="turn/completed", params={
+            "threadId": self.session_id, "turn": {"id": self.turn_id, "status": "completed"}})
+        return True
+
+    def readline(self):
+        """Return the next line for the worker, or "" once the stand-in is closed; a held turn waits longer."""
+        return self.messages.get(timeout=STAND_IN_WAIT_SECONDS)
+
+    def report(self):
+        """Return what this stand-in received, for the check to read."""
+        return {"thread_id": self.session_id, "turns": list(self.turns), "steered": list(self.steered),
+                "open_turn": self.open_turn}
 
 
 class TerminalStandIn:
@@ -219,6 +309,20 @@ def main():
                     f"Not offered: [secrets](/homeassistant/secrets.yaml), [hidden]({folder}/.notes.txt), "
                     f"[missing]({folder}/missing.xlsx) and [outside]({folder}/../task.json).")
 
+        def reports_answer(task_id):
+            """Save two invented reports that share one name in different year folders, beside a hidden file; answer
+            with a link to each, so the page has two file cards with one name to tell apart."""
+            folder = server.chat_files_dir(task_id)
+            for year, body in (("2024", b"PK\x03\x04 invented report for 2024"),
+                               ("2025", b"PK\x03\x04 invented report for 2025")):
+                (folder / year).mkdir(parents=True, exist_ok=True)
+                (folder / year / "park visits.xlsx").write_bytes(body)
+            (folder / ".notes.txt").write_text("hidden")
+            return (f"**Done.** [The 2024 report]({folder}/2024/park%20visits.xlsx) and "
+                    f"[The 2025 report]({folder}/2025/park%20visits.xlsx).\n\n"
+                    f"Not offered: [secrets](/homeassistant/secrets.yaml), [hidden]({folder}/.notes.txt), "
+                    f"[missing]({folder}/missing.xlsx) and [outside]({folder}/../task.json).")
+
         def finish(task_id, prompt, session_id=session_id, reply=None):
             """Simulate a run with recorded steps instead of launching Codex.
 
@@ -228,8 +332,10 @@ def main():
             messages behind it. A message that starts with "Ask me" is answered
             with a question and two choices. A message that starts with "Make a
             spreadsheet" saves an invented workbook in the chat's files folder and
-            links it, beside links the page must not offer. Every other chat
-            completes at once.
+            links it, beside links the page must not offer. A message that starts
+            with "Make two reports" saves two invented reports that share one name
+            in different year folders and links both, beside the same links the page
+            must not offer. Every other chat completes at once.
             """
             summary = "Preview response: " + (reply or prompt)
             live = task_id == "preview-00"
@@ -391,8 +497,10 @@ def main():
                         choices=["Go ahead", "Don't change anything"])
                 else:
                     spreadsheet = (reply or prompt).startswith("Make a spreadsheet")
+                    reports = (reply or prompt).startswith("Make two reports")
                     server.update_task(task_id, status="completed", session_id=session_id,
-                                       summary=spreadsheet_answer(task_id) if spreadsheet else summary,
+                                       summary=reports_answer(task_id) if reports
+                                       else spreadsheet_answer(task_id) if spreadsheet else summary,
                                        details="", question="", completed_at=server.utc_now())
                 server.finish_activity(task_id)
                 server.state.active_task_runners.discard(task_id)
@@ -416,8 +524,65 @@ def main():
             integration["state"] = str((server.request.get_json(silent=True) or {}).get("state") or "ok")
             return {"ok": True}
 
+        # The runner and the preflight as they are: a check that runs whole exchanges uses the real runner on its
+        # stand-ins, and the fixture comes back to its own simulated runner below when that check is done.
+        real_background_task, real_codex_process = server.start_background_task, server.start_codex_process
+        real_sandbox_readiness = server.sandbox_readiness
+        warm_start_default = server.state.default_options.get("warm_start")
         server.start_background_task = finish
         server.app.add_url_rule("/fixture/release", "fixture_release", release_held, methods=["POST"])
+
+        # A check of whole exchanges (browser_send_now.cjs) runs the real runner with a stand-in for the Codex
+        # program of each exchange, so the worker's own routes, queue and steer are the ones under test.
+        stands, hold_turns = [], True
+
+        def start_stand_in(task_id, args):
+            """Start one exchange on a stand-in instead of a Codex program, and register it as a running process."""
+            stand = HeldTurnStandIn(holds=hold_turns, sessions=server.paths.codex_home / "sessions")
+            with server.state.lock:
+                server.state.running_processes[task_id] = stand
+            stands.append(stand)
+            return stand
+
+        @server.app.post("/fixture/app-server")
+        def fixture_app_server():
+            """Run whole exchanges on a stand-in for the Codex program, or put the fixture back.
+
+            {"on": true} starts the stand-ins from the next exchange on, each holding its turn until
+            POST fixture/app-server/release ends it. {"on": false} restores the fixture.
+            """
+            nonlocal hold_turns
+            if not (server.request.get_json(silent=True) or {}).get("on"):
+                # The fixture runs the rest of the checks on its own simulated runner, not on the real one.
+                server.start_background_task = finish
+                server.start_codex_process = real_codex_process
+                server.sandbox_readiness = real_sandbox_readiness
+                server.state.default_options["warm_start"] = warm_start_default
+                stands.clear()
+                return server.jsonify({"ok": True, "stands": []})
+            stands.clear()
+            hold_turns = True
+            server.start_background_task = real_background_task
+            server.start_codex_process = start_stand_in
+            # The preflight probes a program this machine has none of; a stand-in runs no command at all.
+            server.sandbox_readiness = lambda: {"required": True, "ready": True, "state": "ready",
+                                                "message": "The stand-in runs no command."}
+            # One exchange owns its stand-in: the live process is not started beside it.
+            server.state.default_options["warm_start"] = False
+            return server.jsonify({"ok": True, "answer": STAND_IN_ANSWER})
+
+        @server.app.get("/fixture/app-server")
+        def fixture_app_server_report():
+            """Return what the stand-ins received: the thread of each, its turns, its added texts, and whether one waits."""
+            return server.jsonify({"holds": hold_turns, "stands": [stand.report() for stand in stands]})
+
+        @server.app.post("/fixture/app-server/release")
+        def fixture_app_server_release():
+            """End the reply a stand-in holds; every later exchange then finishes at once."""
+            nonlocal hold_turns
+            stand = next((item for item in stands if item.open_turn), None)
+            hold_turns = False
+            return server.jsonify({"released": bool(stand is not None and stand.release_turn())})
 
         def remove_uploads():
             """Delete the stored uploads, as the daily cleanup does after 7 days."""

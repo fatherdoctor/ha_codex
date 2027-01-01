@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import secrets
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -27,6 +28,7 @@ def command(item_id, cmd, output="", exit_code=0, status="completed"):
                      "aggregated_output": output, "exit_code": exit_code, "status": status}}
 
 
+MASKED_LABEL = "passphrase"  # A label whose value the masks hide, also a quoted one with spaces.
 FINAL_ANSWER = json.dumps({"status": "completed", "summary": "Done", "question": "", "details": ""})
 
 
@@ -395,6 +397,65 @@ class ActivityApiTests(unittest.TestCase):
         lines = reasoning_lines()
         self.assertEqual(len(lines), started + 1)
         self.assertEqual(sum(line.count("word") for line in lines), 100)
+
+    def test_the_read_carries_the_answer_that_is_being_written(self):
+        """The answer so far is in each read of the steps, also after a stop; it is not in codex.log, piece by piece."""
+        value = secrets.token_hex(16)
+        first, second = value[:16], value[16:]
+        full = "The porch light is on."
+        rows = (  # name, the pieces, what the read carries, the full answer, what the read carries after the end
+            ("a stop", ["The porch ", "light is on. "], "The porch light is on. ", "", "The porch light is on. "),
+            ("a full answer", ["The porch ", "light is on. "], "The porch light is on. ", full, None),
+            ("a quoted value with a space", [f'Use {MASKED_LABEL}: "{first} ', f'{second}" now. '],
+             f"Use {MASKED_LABEL}: [redacted] now. ", "", f"Use {MASKED_LABEL}: [redacted] now. "),
+            ("an open quoted value", [f'Use {MASKED_LABEL}: "{first} ', f"{second} "],
+             f"Use {MASKED_LABEL}: ", "", f"Use {MASKED_LABEL}: "),
+            ("no piece", [], None, full, None),
+        )
+        for name, pieces, partial, answer, kept in rows:
+            with self.subTest(name):
+                task_id = self.create()
+                turn_id = server.state.tasks[task_id]["current_turn_id"]
+                server.update_task(task_id, status="running")
+                server.start_activity(task_id, turn_id)
+                stdin = type("Transport", (io.StringIO,), {"close": lambda self: None})()
+                proc = type("Process", (), {"stdin": stdin, "poll": lambda _: None})()
+                final_file = self.root / f"{task_id}.json"
+                session = server.create_approval_session(
+                    task_id, proc, "Review", final_file, None, {}, server.state.default_options)
+                session.thread_id, session.turn_id = "thread", "turn"
+
+                def receive(method, **fields):
+                    session.receive({"method": method, "params": {"threadId": "thread", "turnId": "turn", **fields}})
+
+                def read(after=0):
+                    response = self.get(task_id, after=after)
+                    for part in (first, second):
+                        self.assertNotIn(part, response.get_data(as_text=True))
+                    return response.json
+
+                message = {"id": "answer", "type": "agentMessage", "phase": "final_answer"}
+                receive("item/started", item={**message, "text": ""})
+                for piece in pieces:
+                    receive("item/agentMessage/delta", itemId="answer", delta=piece)
+                    read()
+                live = read()
+                self.assertEqual((live["turn_id"], live["steps"], live.get("partial")), (turn_id, [], partial))
+                self.assertEqual(read(after=live["seq"]).get("partial"), partial)
+                log = (server.get_task_dir(task_id) / "codex.log").read_text(encoding="utf-8")
+                for words in ("The porch", first, second):
+                    self.assertNotIn(words, log)
+                if answer:
+                    receive("item/completed", item={**message, "text": answer})
+                receive("turn/completed", turn={"id": "turn", "status": "completed" if answer else "interrupted"})
+                self.assertEqual(final_file.read_text(encoding="utf-8") if final_file.exists() else "", answer)
+                server.update_task(task_id, status="completed" if answer else "cancelled", summary=answer or "Stopped",
+                                   session_id=self.session_id, completed_at=server.utc_now())
+                server.finish_activity(task_id)
+                server.state.active_task_runners.discard(task_id)
+                self.assertNotIn(task_id, server.state.task_activity)
+                saved = read(after=live["seq"])
+                self.assertEqual((saved["turn_id"], saved["running"], saved.get("partial")), (turn_id, False, kept))
 
     def test_deleting_a_chat_forgets_its_steps(self):
         """Deleting a chat also drops the steps held in memory for it."""

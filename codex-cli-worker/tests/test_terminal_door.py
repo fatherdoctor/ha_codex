@@ -21,7 +21,7 @@ from test_server import server  # First: it puts the worker's folder on sys.path
 
 # isort: split
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import terminal_door  # noqa: E402
+import terminal_door
 
 WORKER = Path(__file__).resolve().parents[1]
 ON = {"terminal": True}

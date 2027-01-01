@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from terminal_session import TerminalSession  # noqa: E402
+from terminal_session import TerminalSession
 
 FAKE_TTYD = """\
 import getopt, json, os, pty, socket, sys, threading, time

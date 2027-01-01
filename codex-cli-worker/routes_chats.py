@@ -18,10 +18,13 @@ import policy as protected_policy
 import remote_host
 import task_store
 import worker_constants
+from message_queue import (
+    STEER_ALREADY_DELIVERING, STEER_DELIVERED, STEER_RESERVED, STEER_UNCONFIRMED, STEER_UNCONFIRMED_EDIT,
+)
 from worker_constants import (
     ATTACHMENT_ID_RE, ATTACHMENT_REMOVED_MESSAGE, DEFAULT_CHAT_SETTINGS, DELETE_STATUS_CODES,
     IN_QUEUE_STATUS, LOG_TAIL_BYTES, MODE_NOT_APPLIED, MODE_WAITS_FOR_HOST, NOTHING_TO_SHORTEN,
-    QUEUED_MESSAGE_GONE, TASK_ID_RE, TASK_ORDERS, TASK_STATUSES,
+    TASK_ID_RE, TASK_ORDERS, TASK_STATUSES,
 )
 from worker_state import WorkerPaths, WorkerState
 
@@ -113,6 +116,7 @@ class ChatRoutes:
         utc_now: Callable[[], str],
         save_message_queue: Callable[[], None],
         discard_queued_files: Callable[[dict[str, Any]], None],
+        steer_submission: Callable[[str], Response],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._paths = paths
@@ -196,6 +200,7 @@ class ChatRoutes:
         self._utc_now = utc_now
         self._save_message_queue = save_message_queue
         self._discard_queued_files = discard_queued_files
+        self._steer_submission = steer_submission
 
     def register(self, app: Any) -> None:
         """Register the chat, task, file, share, helper-stop, approval, and queue routes on app."""
@@ -223,6 +228,7 @@ class ChatRoutes:
             ("/tasks/<task_id>/approvals/<approval_id>", "decide_approval", self.decide_approval, ["POST"]),
             ("/tasks/<task_id>/reply", "reply_task", self.reply_task, ["POST"]),
             ("/tasks/<task_id>/continue", "continue_task", self.continue_task, ["POST"]),
+            ("/tasks/<task_id>/steer", "steer_task", self.steer_task, ["POST"]),
             ("/queue", "list_queue", self.list_queue, ["GET"]),
             ("/queue/<queue_id>", "edit_queued_message", self.edit_queued_message, ["POST"]),
             ("/queue/<queue_id>", "delete_queued_message", self.delete_queued_message, ["DELETE"]),
@@ -268,7 +274,7 @@ class ChatRoutes:
             working = self._working_chats_locked()
             queue_error = {}
             try:
-                waiting = self._queue_payload_locked()
+                waiting = [self._with_chat_wait_locked(entry) for entry in self._queue_payload_locked()]
             except OSError as exc:
                 # The chats stay readable while the stored queue is not; the answer says why no message is listed.
                 waiting, queue_error = [], {"queue_error": str(exc)}
@@ -276,6 +282,17 @@ class ChatRoutes:
         return jsonify({"ok": True, "tasks": result, "total": len(ordered),
                         "next_offset": next_offset if next_offset < len(ordered) else None,
                         **working, "queue": waiting, **queue_error})
+
+    def _with_chat_wait_locked(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """Add the status and the permission wait of its chat to a queue entry, under the names a listed chat has.
+
+        The page of chats can leave that chat out. A new chat that waits for its first message has neither yet.
+        """
+        task = self._state.tasks.get(entry["task_id"])
+        if task is None:
+            return entry
+        chat = self._task_payload(task, summary=True)
+        return {**entry, "status": chat["status"], "permission_required": chat["permission_required"]}
 
     def chat_options(self) -> Response:
         """Return the models, defaults, and settings the web UI needs."""
@@ -671,6 +688,19 @@ class ChatRoutes:
                 stored = self._load_stored_activity(task_id, turn_id)
                 if stored is not None:
                     steps_by_turn[turn_id] = [step for step in stored["steps"] if isinstance(step, dict)]
+        # The text a steer added to the turn shows beneath the original message, in submission order; a text whose
+        # delivery did not settle as acceptance stays out of the transcript.
+        for turn in payload["turns"]:
+            turn_id = str(turn.get("turn_id") or "")
+            withheld = {f"steer:{record.get('submission_id')}" for record in task_store.steer_records(turn)
+                        if record.get("state") != STEER_DELIVERED}
+            if withheld and turn_id in steps_by_turn:
+                steps_by_turn[turn_id] = [step for step in steps_by_turn[turn_id] if step.get("id") not in withheld]
+            added = [str(record.get("text") or "").strip()
+                     for record in task_store.steer_records(turn) if record.get("state") == STEER_DELIVERED]
+            if any(added):
+                original = str(turn.get("message") or "").strip()
+                turn["message"] = "\n\n".join(part for part in [original, *added] if part)
         # The file is meant to be passed on, so it gets the codex.log mask and the Share rules on top.
         text = self._share_redact(self._share_transcript(str(payload.get("title") or ""), payload["turns"], steps_by_turn))
         if lines:
@@ -827,6 +857,15 @@ class ChatRoutes:
         """Send a new message to a chat as a new exchange; with `queue`, a chat that still works takes one to wait."""
         return self._continue_task_request(task_id, "message")
 
+    def steer_task(self, task_id: str) -> Response:
+        """Add one text to the turn that runs now, as a submission with its own id.
+
+        The delivery lives with the waiting queue (message_queue.py): under the lock it checks access and
+        eligibility, refuses a stale edit, and reserves the exact entry durably; it waits for the running exchange
+        outside the lock, keeps the outcome on the source turn, and consumes or puts back the reserved entry.
+        """
+        return self._steer_submission(task_id)
+
     def list_queue(self) -> Response:
         """Return the waiting messages, the oldest first, and the chats that work; an unread stored queue is an error."""
         with self._state.lock:
@@ -842,7 +881,7 @@ class ChatRoutes:
             self._queue_payload_locked()
         except OSError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 503
-        return jsonify({"ok": False, "error": QUEUED_MESSAGE_GONE}), 404
+        return jsonify({"ok": False, "error": worker_constants.QUEUED_MESSAGE_GONE}), 404
 
     def edit_queued_message(self, queue_id: str) -> Response:
         """Replace the text of a message that is still waiting in the queue."""
@@ -854,11 +893,17 @@ class ChatRoutes:
             entry = next((item for item in self._state.message_queue if item["queue_id"] == queue_id), None)
             if entry is None:
                 return self._queued_message_missing_locked()
+            marker = entry.get("steer")
+            if isinstance(marker, dict):
+                # A reservation is out of edit; an unconfirmed one is a person's to resolve by removing it.
+                if marker.get("state") == STEER_UNCONFIRMED:
+                    return jsonify({"ok": False, "error": STEER_UNCONFIRMED_EDIT}), 409
+                return jsonify({"ok": False, "error": STEER_ALREADY_DELIVERING}), 409
             previous = dict(entry)
             # A new chat is named after its message unless the request set a title.
             if entry.get("new_chat") and entry.get("title") == entry["message"][:80]:
                 entry["title"] = message[:80]
-            entry.update(message=message, updated_at=self._utc_now())
+            entry.update(message=message, revision=entry.get("revision", 0) + 1, updated_at=self._utc_now())
             if entry.get("command") and message.split()[0] != f"/{entry['command']}":
                 # The person took the command out, so the new text goes to Codex as a message.
                 del entry["command"]
@@ -877,7 +922,12 @@ class ChatRoutes:
             index = next((index for index, item in enumerate(self._state.message_queue) if item["queue_id"] == queue_id), None)
             if index is None:
                 return self._queued_message_missing_locked()
-            entry =self._state.message_queue.pop(index)
+            marker = self._state.message_queue[index].get("steer")
+            if isinstance(marker, dict) and marker.get("state") == STEER_RESERVED:
+                # A reservation is out of removal while its delivery is being settled.
+                return jsonify({"ok": False, "error": STEER_ALREADY_DELIVERING}), 409
+            # An unconfirmed reservation is the person's to resolve: removing the message ends its wait.
+            entry = self._state.message_queue.pop(index)
             try:
                 self._save_message_queue()
             except OSError:

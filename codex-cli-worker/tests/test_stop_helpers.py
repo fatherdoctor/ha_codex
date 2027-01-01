@@ -23,9 +23,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from approvals import AppServerSession  # noqa: E402
-from helper_activity import HelperRow  # noqa: E402
-from test_codex_host import HostTest, WAIT, spawn_item, wait_until  # noqa: E402
+from approvals import AppServerSession
+from helper_activity import HelperRow
+from test_codex_host import HostTest, WAIT, spawn_item, wait_until
 
 
 def spawn_line(sender: str, child: str) -> dict:

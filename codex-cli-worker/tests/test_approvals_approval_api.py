@@ -331,7 +331,9 @@ class ApprovalRunTests(unittest.TestCase):
         self.stack.enter_context(patch.object(server, "notify"))
         self.notified = self.stack.enter_context(patch.object(server, "notify_permission_async"))
         self.stack.enter_context(patch.object(server, "refresh_usage_status_async"))
+        # A chat whose thread is from 0.3.2 or earlier: the stand-in's answer is the JSON object of that time.
         server.state.tasks["task"] = {"task_id": "task", "status": "queued", "current_turn_id": "worker-turn",
+                                 "session_id": "019fc242-910a-7c92-a17d-54c014e19fc4",
                                  "turns": [{"turn_id": "worker-turn", "message": "Read history"}]}
         self.published = threading.Event()
         original_update = server.update_task

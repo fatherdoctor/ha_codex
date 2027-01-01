@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import retention  # noqa: E402
+import retention
 
 NOW = datetime(2026, 6, 20, 12, 0, tzinfo=timezone.utc)
 DAY = 86400

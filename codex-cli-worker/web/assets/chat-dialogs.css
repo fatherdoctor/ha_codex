@@ -325,6 +325,11 @@ dialog :is(h3, h4):has(> .settings-toggle) {
   padding: 6px;
   z-index: 15;
 }
+/* The absolute list measures 100% against the composer padding box, including attachments and the expanded field.
+ * Allow for the bottom inset, the composer border and the 8 px gap. Keep three 44 px rows plus padding and borders. */
+:root[data-keyboard="open"] .slash-popover {
+  max-height: min(320px, max(146px, var(--visible-height) - 100% - max(22px, env(safe-area-inset-bottom)) - 10px));
+}
 .slash-option {
   display: flex;
   flex-wrap: wrap;
@@ -690,6 +695,24 @@ dialog :is(h3, h4):has(> .settings-toggle) {
 :is(#settings, .studio-sheet) :is(input, select, textarea):not(#agents):focus-visible {
   outline: 0;
   border-bottom: 2px solid var(--accent);
+}
+/*
+ * A phone zooms the page into a field whose text is under 16 px, so none of these is smaller than 16 px on a touch
+ * screen or a narrow window, under the header chat.css already uses for a phone. A field at a larger text size keeps
+ * its own size; a field whose size today is under 16 px stays at 16 px at every size.
+ * The Instructions box keeps its own 12 px (the rule above it), and the shared-lines field takes the 12 px of the
+ * label it sits in (dialog label above, and chat.css lets a field take the font of its parent): both are under 16 px
+ * at every text size. #agents is kept out of the first rule, and #share-lines is in the Share window, which is
+ * neither of the two scopes. A wide window with a mouse keeps the sizes of the rules above.
+ */
+@media (pointer: coarse), (max-width: 700px) {
+  :is(#settings, .studio-sheet) :is(input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="file"]), select, textarea):not(#agents) {
+    font-size: max(16px, calc(var(--ha-font-size-m, 14px) * var(--text-scale)));
+  }
+  #agents,
+  #share-lines {
+    font-size: max(16px, calc(12px * var(--text-scale)));
+  }
 }
 /* The schedule editor: four round choices, then the day or date, the time and the next run in one row that wraps. */
 .schedule-approval {

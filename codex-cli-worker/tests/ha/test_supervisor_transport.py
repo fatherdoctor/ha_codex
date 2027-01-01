@@ -13,10 +13,10 @@ HA_TEST_STACK = (
 )
 
 if HA_TEST_STACK:
-    from aiohasupervisor.exceptions import SupervisorConnectionError  # noqa: E402
-    from homeassistant.config_entries import ConfigEntryState  # noqa: E402
-    from homeassistant.exceptions import ConfigEntryNotReady  # noqa: E402
-    from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service  # noqa: E402
+    from aiohasupervisor.exceptions import SupervisorConnectionError
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.exceptions import ConfigEntryNotReady
+    from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
 
 ROOT = Path(__file__).resolve().parents[3] / "custom_components" / "codex_cli"
 if HA_TEST_STACK:

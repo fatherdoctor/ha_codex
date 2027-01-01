@@ -93,7 +93,7 @@ class AgentsHome(unittest.TestCase):
         def call():
             try:
                 result.append(function())
-            except Exception as error:  # noqa: BLE001 - the test checks the type.
+            except Exception as error:  # the test checks the type.
                 result.append(error)
 
         thread = threading.Thread(target=call, daemon=True)

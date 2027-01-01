@@ -9,7 +9,7 @@ from pathlib import Path
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 
-import github_inspect  # noqa: E402
+import github_inspect
 
 
 class GitHubInspectBoolIdTests(unittest.TestCase):

@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from app_server_fixture import StubAppServer
 from test_server import server

@@ -13,13 +13,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import test_github_routes as routes  # noqa: E402  (as a module, so its tests do not run here again)
-from test_github_access import (  # noqa: E402  (it puts the worker folder on the path)
+import test_github_routes as routes  # as a module, so its tests do not run here again
+from test_github_access import (  # it puts the worker folder on the path
     APP_TOKEN, OTHER, PAT, REPO, THREAD, Response, ServiceCase, app_answers, repo_item, token_answers,
 )
 
-import github_access as gh  # noqa: E402
-import github_mcp  # noqa: E402
+import github_access as gh
+import github_mcp
 
 NAMES = ("pull_requests", "issues", "actions_read")
 # The operations each switch opens, and the ones that need none.

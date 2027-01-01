@@ -247,7 +247,7 @@ class ControlRoutes:
                 self._hold_for_remote_stop()
                 state = self._remote_control_supervisor().stop_keeping_choice()
                 self._finish_shared_host(state.get("state") == "off")
-        except Exception as exc:  # noqa: BLE001 - the sign-out matters more than the stop.
+        except Exception as exc:  # the sign-out matters more than the stop.
             self._finish_shared_host(False)
             print(f"Remote Control could not be stopped before the sign-out: {type(exc).__name__}", flush=True)
 
@@ -643,7 +643,7 @@ class ControlRoutes:
         self._close_shared_line()
         try:
             stopped = self._remote_control_supervisor().stop_keeping_choice().get("state") == "off"
-        except Exception as exc:  # noqa: BLE001 - a stop that broke is a stop that failed.
+        except Exception as exc:
             print(f"Remote Control could not be stopped for its restart: {type(exc).__name__}", flush=True)
             stopped = False
         if not stopped:

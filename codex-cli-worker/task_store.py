@@ -32,6 +32,11 @@ TURN_RESULT_FIELDS = (
 # Kept in task.json only: the task index leaves them out to stay small.
 INDEX_EXCLUDED_FIELDS = frozenset({"prompt", "reply_history", "turns"})
 
+# The delivery records a steer submission keeps on its source turn, in submission order (the message_queue module
+# holds the states themselves). The turn holds them so one record of the delivery survives a reload and a shared
+# transcript shows the accepted text beneath the original message.
+STEER_FIELD = "steered"
+
 
 class TurnResult(TypedDict, total=False):
     """The result of one exchange: the fields of TURN_RESULT_FIELDS."""
@@ -71,6 +76,7 @@ class Turn(TurnResult, total=False):
     prompt_attachments: list[dict[str, Any]]
     permission_mode: str
     execution_settings: dict[str, Any]
+    steered: list[dict[str, Any]]
 
 
 class Task(TurnResult, total=False):
@@ -141,6 +147,16 @@ def record_result(task: Task, result: TurnResult, updated_at: str) -> None:
             turn["completed_at"] = updated_at
         turn["updated_at"] = updated_at
     task.update(result)
+
+
+def steer_records(turn: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return a turn's delivery records in submission order; a turn that holds none has an empty list.
+
+    The records are the turn's own dicts, so the steer route and the queue load can settle them in place. A record
+    that is not a dict is skipped, and the list never grows from reading it.
+    """
+    records = turn.get(STEER_FIELD)
+    return [record for record in records if isinstance(record, dict)] if isinstance(records, list) else []
 
 
 class TaskStore:

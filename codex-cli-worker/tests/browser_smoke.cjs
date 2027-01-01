@@ -7,7 +7,6 @@ const fs = require("node:fs");
 const os = require("node:os");
 const zlib = require("node:zlib");
 const { isDeepStrictEqual } = require("node:util");
-
 /** Build a tiny valid PNG so the upload checks need no binary fixture. */
 function pngBuffer(width = 8, height = 6) {
   const table = [...Array(256)].map((_, n) => {
@@ -43,7 +42,6 @@ function pngBuffer(width = 8, height = 6) {
     chunk("IEND", Buffer.alloc(0)),
   ]);
 }
-
 /** Open the model panel from the chip. */
 async function openPicker(page) {
   await page.locator("#picker-button").click();
@@ -66,8 +64,7 @@ async function chooseModel(page, label) {
     (label) =>
       document.querySelector("#picker-model").textContent === label &&
       !document.querySelector("#picker-button").disabled,
-    label,
-  );
+    label, );
 }
 /** Wait until the chip shows the reasoning level label and the picker is ready again. */
 async function effortSaved(page, label) {
@@ -75,15 +72,13 @@ async function effortSaved(page, label) {
     (label) =>
       document.querySelector("#effort-label").textContent === label &&
       !document.querySelector("#picker-button").disabled,
-    label,
-  );
+    label, );
 }
 /** The settings that the worker has for a chat. */
 function workerSettings(page, id) {
   return page.evaluate(
     async (id) => (await (await fetch(`tasks/${id}`)).json()).task.chat_settings,
-    id,
-  );
+    id, );
 }
 /** Wait until the worker has these settings for a chat; a choice made while the chat works is saved when it ends. */
 async function settingsSaved(page, id, expected, label) {
@@ -94,7 +89,6 @@ async function settingsSaved(page, id, expected, label) {
   }
   assert.deepEqual(saved, expected, label);
 }
-
 const DEFAULT_SETTINGS = { model: null, reasoning_effort: null, fast: null };
 // A level and then a model, chosen quickly around the end of an answer. lateList: the answer has ended, but the page
 // has not read the list since, so it still takes the chat for working. refused: the worker cannot save the choice.
@@ -117,8 +111,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ chat_settings: settings }),
         }),
-      settings,
-    );
+      settings, );
   /** Let the held answer end, and wait until the page shows that. */
   const endAnswer = async () => {
     await page.evaluate(() => fetch("fixture/release", { method: "POST" }));
@@ -126,8 +119,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
   };
   await page.goto("http://127.0.0.1:9137/preview/");
   const before = await page.evaluate(
-    async () => (await (await fetch("chat-options")).json()).new_chat_settings,
-  );
+    async () => (await (await fetch("chat-options")).json()).new_chat_settings, );
   await startOn(DEFAULT_SETTINGS);
   await page.reload();
   await page.waitForFunction(() => !document.querySelector("#picker-button").disabled);
@@ -138,12 +130,10 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
   let holding = Boolean(lateList);
   const lists = [];
   await page.route(/\/tasks\?summary=true/, (route) =>
-    holding ? lists.push(route) : route.continue(),
-  );
+    holding ? lists.push(route) : route.continue(), );
   if (refused)
     await page.route(/\/tasks\/[^/]+\/settings$/, (route) =>
-      route.fulfill({ status: 500, json: { ok: false, error: "Could not save conversation settings. Try again." } }),
-    );
+      route.fulfill({ status: 500, json: { ok: false, error: "Could not save conversation settings. Try again." } }), );
   if (lateList) await endAnswer();
   await openPicker(page);
   await page.locator("#effort-slider").press("End");
@@ -163,12 +153,176 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
   assert.equal(
     await page.locator("#picker-model").textContent(),
     refused ? "GPT-6.2 Sol" : "GPT-6.1 Terra",
-    name,
-  );
+    name, );
   // The checks that run after this one find the choice for new chats as it was.
   await startOn(before || DEFAULT_SETTINGS);
   await context.close();
 }
+const PIN_MENU_CHAT = "preview-10";
+const PIN_MENU_CASES = [
+  { name: "pinned in the second tab", start: false },
+  { name: "unpinned in the second tab", start: true },
+];
+async function checkPinStays(browser, errors) {
+  const id = PIN_MENU_CHAT;
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => errors.push(error.message));
+  const second = await context.newPage();
+  await second.route("http://127.0.0.1:9137/preview/pin-second-tab", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Second tab</title>" }));
+  await second.goto("http://127.0.0.1:9137/preview/pin-second-tab");
+  const fromSecondTab = async (path, body) => {
+    const status = await second.evaluate(async ({ path, body }) =>
+      (await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).status,
+      { path, body });
+    assert.equal(status, 200, `the second tab's ${path} was refused`);
+  };
+  const pinBodies = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && /\/tasks\/[^/]+\/pin$/.test(new URL(request.url()).pathname)) pinBodies.push(request.postData());
+  });
+  const groupOfRow = () =>
+    page.evaluate((id) => {
+      let group = "";
+      for (const node of document.getElementById("chat-list").children) {
+        if (node.classList.contains("list-group")) group = node.textContent;
+        else if (node.querySelector(`[data-task-id="${CSS.escape(id)}"]`)) return group;
+      }
+      return `no row for ${id}`;
+    }, id);
+  const openMenu = async () => {
+    await page.locator(`.chat-row:has([data-task-id="${id}"])`).hover();
+    await page.locator(`[data-menu-for="${id}"]`).click();
+    await page.locator("#chat-menu").waitFor({ state: "visible" });
+  };
+  for (const { name, start } of PIN_MENU_CASES) {
+    await fromSecondTab(`tasks/${id}/pin`, { pinned: start });
+    await page.goto("http://127.0.0.1:9137/preview/");
+    await page.locator(".chat-row").first().waitFor();
+    await page.evaluate(async () => { while (state.next !== null) await loadList(true); });
+    await openMenu();
+    assert.equal(await page.locator('#chat-menu [data-action="pin"]').textContent(), start ? "Unpin chat" : "Pin chat", name);
+    const title = `Renamed in the second tab, ${start ? "first" : "second"} case`;
+    await fromSecondTab(`tasks/${id}/title`, { title });
+    await page.evaluate(() => loadList());
+    await page.waitForFunction(([id, title]) => document.querySelector(`[data-task-id="${CSS.escape(id)}"] .row-title`)?.textContent.trim() === title, [id, title]);
+    assert.equal(await page.locator("#chat-menu").isVisible(), true, `${name}: an update of the title closed the menu`);
+    const flipped = !start;
+    let resumeList;
+    const listPaused = new Promise((resolve) => { resumeList = resolve; });
+    const pauseList = async (route) => { await listPaused; await route.continue(); };
+    await page.route("**/tasks?summary=true**", pauseList);
+    await fromSecondTab(`tasks/${id}/pin`, { pinned: flipped });
+    // The open chat may learn the new state before the list refreshes.
+    await page.evaluate(([id, pinned]) => { chatOf(id).pinned = pinned; }, [id, flipped]);
+    pinBodies.length = 0;
+    await Promise.all([
+      page.waitForResponse((response) => response.request().method() === "POST" &&
+        new URL(response.url()).pathname.endsWith(`/tasks/${id}/pin`)),
+      page.locator('#chat-menu [data-action="pin"]').click(),
+    ]);
+    assert.deepEqual(pinBodies.map((body) => JSON.parse(body)), [{ pinned: flipped }], `${name}: stale action sent the wrong choice`);
+    assert.equal(await page.evaluate(async (id) => (await (await fetch(`tasks/${id}`)).json()).task.pinned, id), flipped,
+      `${name}: stale action changed the saved pin`);
+    await page.unroute("**/tasks?summary=true**", pauseList);
+    resumeList();
+    await openMenu();
+    await fromSecondTab(`tasks/${id}/pin`, { pinned: start });
+    await page.evaluate(() => loadList());
+    await page.locator("#chat-menu").waitFor({ state: "hidden" });
+    await openMenu();
+    await fromSecondTab(`tasks/${id}/pin`, { pinned: flipped });
+    await page.evaluate(() => loadList());
+    await page.locator("#chat-menu").waitFor({ state: "hidden" }); // The menu goes; its offered action is stale.
+    const workerPin = await page.evaluate(async (id) => (await (await fetch(`tasks/${id}`)).json()).task.pinned, id);
+    assert.equal(workerPin, flipped, `${name}: the change from the second tab was undone`);
+    assert.equal(await groupOfRow(), flipped ? "Pinned" : "Recent", name);
+    await openMenu();
+    assert.equal(await page.locator('#chat-menu [data-action="pin"]').textContent(), flipped ? "Unpin chat" : "Pin chat", name);
+    pinBodies.length = 0;
+    await page.locator('#chat-menu [data-action="pin"]').click();
+    const groupAtStart = start ? "Pinned" : "Recent";
+    let seen = "";
+    for (let wait = 0; wait < 100 && (seen = await groupOfRow()) !== groupAtStart; wait++) await page.waitForTimeout(100);
+    assert.equal(seen, groupAtStart, name);
+    assert.deepEqual(pinBodies.map((body) => JSON.parse(body)), [{ pinned: start }], `${name}: the click did not send the choice the menu offered`);
+    await page.reload();
+    await page.locator(".chat-row").first().waitFor();
+    await page.evaluate(async () => { while (state.next !== null) await loadList(true); });
+    assert.equal(await groupOfRow(), groupAtStart, `${name}: the group changed after reload`);
+  }
+  // Leave the fixture as it was: the chat unpinned and under its seeded title.
+  await fromSecondTab(`tasks/${id}/pin`, { pinned: false });
+  await fromSecondTab(`tasks/${id}/title`, { title: "Earlier chat 10" });
+  // A restored chat can have a title menu before its row reaches the first page.
+  await page.reload();
+  await page.locator(".chat-row").first().waitFor();
+  const older = await page.evaluate(async () => {
+    const response = await fetch("tasks?summary=true&order=pinned_first&archived=false&limit=1&offset=20");
+    const [chat] = (await response.json()).tasks;
+    await selectChat(chat.task_id);
+    return chat.task_id;
+  });
+  await page.locator("#title-menu").click();
+  await page.getByRole("menuitem", { name: "Pin chat", exact: true }).waitFor();
+  await fromSecondTab(`tasks/${older}/pin`, { pinned: true });
+  await page.evaluate(() => loadList());
+  assert.equal(await page.locator("#chat-menu").isVisible(), false, "stale title menu");
+  await fromSecondTab(`tasks/${older}/pin`, { pinned: false });
+  await context.close();
+}
+
+const PLAIN_FAILURES = [
+  {
+    name: "another device deleted the chat",
+    async check(page, id) {
+      await page.route(`**/preview/tasks/${id}/continue`, (route) =>
+        route.fulfill({ status: 404, json: { error: "gone" } }));
+      await page.locator("#send").click();
+      await page.locator("#notice").filter({ hasText: /chat was deleted/i }).waitFor();
+    },
+  },
+  {
+    name: "the ChatGPT sign-in expired",
+    async check(page) {
+      const auth = { status: "idle", pending: false, codex_login: {
+        status_ok: false, has_auth_file: true, server_check: "rejected",
+      } };
+      await page.route("**/auth/status", (route) => route.fulfill({ json: { ok: true, auth } }));
+      const disabled = await page.evaluate(async () => {
+        await loadLogin();
+        return document.querySelector("#send").disabled;
+      });
+      assert.equal(disabled, true, "Send is off as soon as the expired sign-in is shown");
+    },
+  },
+];
+
+async function checkPlainFailures(browser, errors) {
+  const text = "Which invented lights are on the porch?";
+  for (const { name, check } of PLAIN_FAILURES) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    try {
+      const page = await context.newPage();
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto("http://127.0.0.1:9137/preview/");
+      await page.locator(".chat-row").first().waitFor();
+      const id = await page.evaluate(async () =>
+        (await api("tasks", { prompt: "List the invented hall lights.", queue: true })).task_id);
+      await page.waitForFunction((chat) =>
+        api(`tasks/${encodeURIComponent(chat)}`).then((data) => data.task.status === "completed"), id);
+      await page.evaluate((chat) => selectChat(chat), id);
+      await page.locator("#message").fill(text);
+      await page.waitForFunction(() => !document.querySelector("#send").disabled);
+      await check(page, id);
+      assert.equal(await page.locator("#message").inputValue(), text, `${name}: the typed text stays in the box`);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 
 (async () => {
   const output =
@@ -197,12 +351,10 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     assert.ok(composerHeight < 120, `empty composer is ${composerHeight} px high`);
     await page.getByRole("button", { name: "Load older chats" }).click();
     await page.waitForFunction(
-      () => document.querySelectorAll(".chat-row").length === 25,
-    );
+      () => document.querySelectorAll(".chat-row").length === 25, );
     // The quota left is a bar next to its figure: green, and red below 5%.
     await page.waitForFunction(
-      () => document.querySelector("#usage-weekly").textContent === "3% left",
-    );
+      () => document.querySelector("#usage-weekly").textContent === "3% left", );
     assert.deepEqual(
       await page.evaluate(() =>
         ["usage-five-hour", "usage-weekly"].map((id) => {
@@ -225,39 +377,54 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
           "rgb(208, 59, 59)",
           "Resets 12:00 on 8 Oct",
         ],
-      ],
-    );
-    // An account can lack either limit, or both. In a good read, a limit the
-    // account does not report reads Unknown; a bad value or a failed read reads
-    // Unavailable. Both show an empty outline, and the other limit keeps its bar.
+      ], );
+    // An account can lack either limit, or both. A good read hides the whole row
+    // of a limit the account does not report, until a later read shows it again.
+    // A bad value or a failed or deferred read without a value keeps the row: it
+    // reads Unavailable with an empty outline.
     /**
      * Render a quota payload in the page and return, for each limit, the text
-     * shown, the bar width, and the bar's classes.
+     * shown, the bar width, and the bar's classes, or "hidden" when the label,
+     * the bar and the figure are all hidden. A row hidden in part is an error.
      */
     const quotaRows = (usage) =>
       page.evaluate((value) => {
         renderUsage(value);
-        return ["usage-five-hour", "usage-weekly"].map((id) => {
+        return [["5h", "usage-five-hour"], ["7d", "usage-weekly"]].map(([name, id]) => {
           const fill = document.getElementById(`${id}-bar`);
-          return [
-            document.getElementById(id).textContent,
-            fill.style.width,
-            fill.parentElement.className,
-          ];
+          const figure = document.getElementById(id);
+          const label = [...document.getElementById("usage").children].find(
+            (node) => node.textContent.trim() === name, );
+          const hidden = [label, fill.parentElement, figure].filter(
+            (node) => getComputedStyle(node).display === "none", ).length;
+          if (hidden === 3) return "hidden";
+          if (hidden) throw new Error(`the ${name} row is hidden only in part`);
+          return [figure.textContent, fill.style.width, fill.parentElement.className];
         });
       }, usage);
     const missing = ["Unavailable", "0px", "usage-bar unknown"];
-    const unreported = ["Unknown", "0px", "usage-bar unknown"];
-    assert.deepEqual(await quotaRows({ status: "ok", weekly_percent: "87" }), [
-      unreported,
+    const note = page.locator("#usage-note");
+    const weeklyOnly = [
+      "hidden",
       ["87% left", "87%", "usage-bar"],
-    ]);
-    assert.equal(await page.locator("#usage-note").isHidden(), true);
+    ];
+    // In this order, each window goes away and comes back.
+    for (const [usage, rows] of [
+      [{ status: "ok", weekly_percent: "87" }, weeklyOnly],
+      [{ status: "ok", five_hour_percent: "2", weekly_percent: "" }, [["2% left", "2%", "usage-bar low"], "hidden"]],
+      [{ status: "ok", five_hour_percent: "", weekly_percent: "87" }, weeklyOnly],
+      [{ status: "ok", five_hour_percent: 0, weekly_percent: 87 }, [["0% left", "0%", "usage-bar low"], weeklyOnly[1]]],
+      [{ status: "ok", five_hour_percent: "", weekly_percent: "" }, ["hidden", "hidden"]],
+    ]) {
+      assert.deepEqual(await quotaRows(usage), rows, JSON.stringify(usage));
+      assert.equal(await note.isHidden(), true);
+    }
+    // A deferred read keeps both rows and says that the quota is the last known.
     assert.deepEqual(
-      await quotaRows({ status: "ok", five_hour_percent: "2", weekly_percent: "" }),
-      [["2% left", "2%", "usage-bar low"], unreported],
-    );
-    // Neither limit, values that are not percentages, and no quota data at all.
+      await quotaRows({ status: "deferred", five_hour_percent: "", weekly_percent: "87" }),
+      [missing, weeklyOnly[1]], );
+    assert.match(await note.textContent(), /last known/i);
+    // No quota data, values that are not percentages, and a window not reported.
     for (const usage of [
       {},
       { status: "error", five_hour_percent: "n/a", weekly_percent: 140 },
@@ -265,29 +432,24 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       null,
     ]) {
       assert.deepEqual(await quotaRows(usage), [
-        usage?.status === "ok" ? unreported : missing,
+        usage?.status === "ok" ? "hidden" : missing,
         missing,
       ]);
-      assert.equal(
-        await page.locator("#usage-note").textContent(),
-        usage?.status === "ok" ? "" : "Quota is currently unavailable.",
-      );
+      assert.match(await note.textContent(), usage?.status === "ok" ? /^$/ : /^Quota is currently unavailable\. .*few minutes/);
     }
     // A failed read shows the worker's reason in place of the general note.
     const reason = "Codex usage is unavailable. Codex is not signed in.";
     assert.deepEqual(await quotaRows({ status: "unavailable", error: reason }), [missing, missing]);
-    assert.equal(await page.locator("#usage-note").textContent(), reason);
+    assert.equal(await note.textContent(), reason);
     await page.evaluate(() => loadUsage());
     await page.waitForFunction(
-      () => document.querySelector("#usage-weekly").textContent === "3% left",
-    );
+      () => document.querySelector("#usage-weekly").textContent === "3% left", );
     // The line about the Codex integration is hidden while the integration is
     // connected, and guides in every other state.
     const notice = page.locator("#integration-notice");
     assert.equal(await notice.isHidden(), true);
     const minimum = await page.evaluate(
-      async () => (await api("status")).integration.minimum_version,
-    );
+      async () => (await api("status")).integration.minimum_version, );
     assert.match(minimum, /^\d+(\.\d+)+$/);
     /**
      * Have the fixture report the given state of the integration, read the
@@ -332,8 +494,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       // Only a missing integration gets the link to the installation steps.
       assert.equal(
         await notice.locator("a").count(),
-        state === "not_installed" ? 1 : 0,
-      );
+        state === "not_installed" ? 1 : 0, );
       // The line is a notice, not a dialog: no close button, and no new kind built for it.
       assert.equal(await notice.locator("button").count(), 0, `${state}: a button shows`);
     }
@@ -352,8 +513,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
         "https://github.com/fatherdoctor/ha_codex#installation",
         "_blank",
         "noreferrer noopener",
-      ],
-    );
+      ], );
     // The same state read again leaves the line, and its link, as they are.
     assert.equal(
       await page.evaluate((version) => {
@@ -362,8 +522,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
         renderIntegration({ state: "not_installed", minimum_version: version });
         return line.querySelector("a") === link;
       }, minimum),
-      true,
-    );
+      true, );
     /**
      * Scroll the messages to the end and check that the line still fills the
      * row between the chat header and the messages, without widening the page.
@@ -412,8 +571,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
         await loadChatOptions(true);
         return kept;
       }),
-      "newer",
-    );
+      "newer", );
     // Chat actions: hovering a row reveals its menu button; pin, rename, delete.
     await page.locator('.chat-row:has([data-task-id="preview-05"])').hover();
     await page.locator('[data-menu-for="preview-05"]').click();
@@ -837,6 +995,8 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
       integrationLines,
       integrationLineStaysOnTop,
     });
+    // The two flows of a text a chat sends while it works, on the worker's own routes and a held reply.
+    await require("./browser_send_now.cjs")(browser, errors);
     await require("./browser_approvals.cjs")(browser, output, errors);
     await require("./browser_text_size.cjs")(browser, output, errors);
     await require("./browser_slash.cjs")(browser, errors);
@@ -844,6 +1004,8 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     await require("./browser_app_save.cjs")(browser, output, errors);
     await require("./browser_answer_bleed.cjs")(browser, output, errors);
     await require("./browser_thinking.cjs")(browser, output, errors);
+    // browser_live_words.cjs covers the words of an answer while Codex writes it, and after a stop.
+    await require("./browser_live_words.cjs")(browser, errors);
     await require("./browser_reply_layout.cjs")(browser, output, errors);
     await require("./browser_picture_place.cjs")(browser, output, errors);
     await require("./browser_poll.cjs")(browser, output, errors);
@@ -866,6 +1028,9 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     await require("./browser_http_upload.cjs")(browser, errors);
     await require("./browser_dropped_file.cjs")(browser, output, errors);
     for (const item of CHOICE_CASES) await checkQuickChoices(browser, errors, item);
+    await checkPinStays(browser, errors);
+    // The plain failures of the page: a chat deleted on another device, and the ChatGPT sign-in that has ended.
+    await checkPlainFailures(browser, errors);
     // In Home Assistant's light theme a fill that is too light for white text is darkened; the dark theme keeps it.
     for (const [darkMode, color, fill, text] of [
       [false, "#009ac7", "#00708f", "#ffffff"],
@@ -896,7 +1061,7 @@ async function checkQuickChoices(browser, errors, { name, lateList, refused }) {
     }
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, the unsent text staying when the app closes and across windows and devices, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), question cards of a tool (a form, a link, what was typed kept across a redraw, answered, declined and expired), questions of Codex in a card (a choice taken, a typed answer, not answered) and the frame of the answer buttons, selected text that stays selected while Codex works, resize, mobile and dark mode, a route that never answers ending after the 15-second limit (the typed text kept, the page free, nothing sent again), the send that carries attached files and the share-sheet download waiting past that limit and still arriving, and a signal of the caller ending the request with its own error. Screenshots: " +
+      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), sending now (a waiting message promoted into the running turn, the same delivery submitted again, a correction of a sent message, and a reload), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press, the pin menu that closes when another tab changes the pin), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, the unsent text staying when the app closes and across windows and devices, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), the answer word by word (pieces in order, the whole answer once, another chat's words kept out, selection and scroll kept, a stopped answer's words after a reload), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), question cards of a tool (a form, a link, what was typed kept across a redraw, answered, declined and expired), questions of Codex in a card (a choice taken, a typed answer, not answered) and the frame of the answer buttons, selected text that stays selected while Codex works, resize, mobile and dark mode, a route that never answers ending after the 15-second limit (the typed text kept, the page free, nothing sent again), the send that carries attached files and the share-sheet download waiting past that limit and still arriving, and a signal of the caller ending the request with its own error. Screenshots: " +
         output,
     );
   } finally {

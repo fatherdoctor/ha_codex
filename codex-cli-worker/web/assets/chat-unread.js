@@ -59,6 +59,15 @@ function chatEndInView() {
   if (!area.clientHeight || getComputedStyle(area).visibility !== "visible") return false;
   return area.scrollHeight - area.scrollTop - area.clientHeight <= END_SLACK_PX;
 }
+let messagesHeight = $("messages").clientHeight;
+/** Keep the end of the chat in view when the message box below it grows. A user who scrolled up stays where they are. */
+new ResizeObserver(() => {
+  const area = $("messages");
+  const before = messagesHeight;
+  messagesHeight = area.clientHeight;
+  const wasAtEnd = area.scrollHeight - area.scrollTop - before <= END_SLACK_PX;
+  if (messagesHeight && messagesHeight < before && wasAtEnd) area.scrollTop = area.scrollHeight;
+}).observe($("messages"));
 /** The time of the newest answer in a full chat record, or 0. A running or stopped exchange can follow that answer. */
 function answerTime(task) {
   if (ANSWERED.has(task.status)) return Date.parse(task.updated_at) || 0;
@@ -192,6 +201,11 @@ function carryIntoBox(id, text) {
 }
 // The chats this window is deleting now. Their text goes with them, also when a refresh finds them gone first.
 const deletingHere = new Set();
+// The one sentence a press that met a deleted chat shows: the text stays in the box, and the next Send starts a chat.
+const DELETED_CHAT_NOTICE =
+  "The chat was deleted on another device; your message stays in the box, and Send starts a new chat.";
+// True while the box holds text that a press carried out of a chat another device deleted; controls() reads it.
+let deletedChatCarried = false;
 /**
  * The worker says that the open chat is gone: open a new chat and move the text there. Nothing happens when another
  * chat is open by now, or while this window deletes chats itself, which takes the text away with the chat.
@@ -204,6 +218,7 @@ function leaveGoneChat(id, { pressedSend = false, keepSidebar = false } = {}) {
   carryIntoBox(id, text);
   if (pressedSend && text.trim()) {
     state.drafts.warn(null);
+    deletedChatCarried = true; // The notice then says that the chat was deleted, not that it changed.
     controls();
   }
 }
@@ -246,10 +261,13 @@ function controls() {
   // A message that a question holds back does not stop the answer to that question.
   const held = heldByQuestion(task);
   const waiting = Boolean(task?.queued_message) && !held;
+  const delivery = steerPending.get(state.id);
   // While this chat works, or no more chats can, a message sent here waits in the queue instead.
   const queueing = working || state.full;
   // An answer waits until the page reads the chat again: the card may be out of date.
   const lost = connectionLost();
+  // The ChatGPT sign-in has ended: nothing can be sent until a new sign-in, and the text in the box stays for it.
+  const ended = chatgptAccount.signedIn === false;
   drawConnection();
   // What stops any message to this chat, whether typed or picked from choices.
   const blocked =
@@ -265,7 +283,7 @@ function controls() {
   // A prepared file goes out without a text too. The browser itself refuses an empty box that is required.
   $("message").required = !state.files.length;
   $("send").disabled =
-    blocked || preparingCount(state.files) > 0 || (!$("message").value.trim() && !state.files.length);
+    blocked || ended || Boolean(delivery) || preparingCount(state.files) > 0 || (!$("message").value.trim() && !state.files.length);
   for (const button of document.querySelectorAll("#messages .choice"))
     button.disabled = lost || blocked || working;
   for (const button of document.querySelectorAll("#messages .permission-action"))
@@ -282,21 +300,29 @@ function controls() {
   $("send").classList.toggle("queueing", queueing);
   placeStop();
   $("new-chat").disabled = state.busy || state.settingsBusy || chatBatch.busy;
+  if (titleMenus.includes(menu.trigger)) dismissStalePinMenu();
   // A chat that is still waiting for its first message has nothing to pin or rename yet, as in the list.
   for (const button of titleMenus)
     button.hidden = !chatOf(state.id) || task?.status === "in_queue";
-  $("message").readOnly = state.busy;
+  $("message").readOnly = state.busy || Boolean(delivery?.text);
   $("attach").disabled =
     state.busy ||
     state.files.length + preparingCount(state.files) >= UPLOADS_PER_MESSAGE;
   let notice = "";
-  if (state.drafts.warned.has(state.id) && $("message").value.trim())
+  const warned = state.drafts.warned.has(state.id);
+  // The sentence of a deleted chat stands only as long as the warning of the text that was carried out of it.
+  if (!warned) deletedChatCarried = false;
+  if (warned && $("message").value.trim())
     // The chat changed while this text waited in the box; the first Send kept it and warned, the next sends it.
-    notice = CHANGED_CHAT_NOTICE;
+    notice = deletedChatCarried ? DELETED_CHAT_NOTICE : CHANGED_CHAT_NOTICE;
   else if (task?.permission_required)
     notice = `Review the permission request above to continue, or stop the task. ${nextChoiceNote()}`.trim();
   else if (held)
     notice = "Answer the question above first. Your waiting message is sent after that.";
+  else if (delivery || task?.queued_message?.steer?.state === "reserved")
+    notice = "Wait for the current delivery before queueing another message.";
+  else if (task?.queued_message?.steer?.state === "unconfirmed")
+    notice = "Resolve the unconfirmed delivery above before queueing another message.";
   else if (waiting)
     notice =
       "This chat's message is waiting in the queue and has not been sent yet. You can edit or remove it above.";
@@ -314,6 +340,18 @@ function controls() {
         ? `and the ${state.queue.length === 1 ? "message" : `${state.queue.length} messages`} already in the queue finish`
         : "finishes"
     }.`;
+  if (queueing && $("send").disabled) {
+    const noSession = Boolean(task && !taskActive() && !task.can_continue);
+    const preparing = "Wait for the attachment to finish preparing.";
+    const reason = noSession ? notice
+      : blocked && !waiting ? "Wait for the current action to finish."
+      : preparingCount(state.files) ? preparing
+      : (waiting || delivery) ? notice : "Type a message or attach a file to queue it.";
+    $("send").title = reason;
+    $("send").setAttribute("aria-description", reason);
+    // An empty box and a short busy moment stay on the button: a working chat keeps its notice line empty.
+    if (reason === preparing) notice = `${notice} Queue: ${reason}`.trim();
+  } else $("send").removeAttribute("aria-description");
   const words = stopWords();
   if (words) notice = words === STOPPING ? words : `${words} ${notice}`.trim();
   $("notice").textContent = notice;
@@ -330,6 +368,12 @@ function chatById(id) {
 /** The chat of a menu: from the sidebar, or the open chat itself when the loaded list does not hold it. */
 function chatOf(id) {
   return chatById(id) || (id && id === state.id ? state.task : null);
+}
+/** A title menu can open before its row loads. Check the offered choice against either source. */
+function dismissStalePinMenu() {
+  if (!menu.id) return;
+  const chat = chatOf(menu.id);
+  if (!chat || Boolean(chat.pinned) === menu.pinChoice) closeChatMenu();
 }
 /** The buttons with three dots that open the open chat's menu, in the title row and in a phone's title row. */
 const titleMenus = [$("title-menu"), $("phone-title-menu")];
@@ -349,6 +393,8 @@ function chatOrder(a, b) {
  * goes first.
  */
 function queueWords(chat, queued) {
+  if (queued.steer?.state === "reserved") return "Delivering…";
+  if (queued.steer?.state === "unconfirmed") return "Delivery unconfirmed";
   if (chat.permission_required) return "Permission needed";
   if (queued.sent_during_turn_id && chat.status === "waiting_for_input") {
     const answered = state.queue.some(
@@ -427,6 +473,7 @@ function renderRow(chat, queued = null) {
   main.onclick = () => selectChat(chat.task_id, false, true);
   row.append(main);
   if (selectingChats()) return pickRow(row, main, title);
+  if (titleMenus.includes(menu.trigger)) dismissStalePinMenu();
   // A chat that is still waiting for its first message has nothing to pin or rename yet.
   if (!chatById(chat.task_id)) return row;
   const actions = textNode("button", "⋯", "row-menu");
@@ -444,17 +491,22 @@ function renderRow(chat, queued = null) {
 }
 /**
  * Redraw the sidebar chat list, under Pinned and Recent headings when any chat
- * is pinned. Does nothing when the list is unchanged; otherwise keeps the
+ * is pinned. Leaves the rows alone when they are unchanged; otherwise keeps the
  * focus and an open chat actions menu on the rows that replace the old ones.
+ * The queue stays away until the list that shows now has loaded.
  */
 function renderList() {
+  dismissStalePinMenu();
   syncPicks();
+  const queue = chatBatch.listPending ? [] : state.queue;
+  // The number of chats can change while the loaded rows stay the same.
+  $("load-more").hidden = state.next === null;
   const signature = JSON.stringify([
     state.chats,
     state.chats.map(chatUnread),
     state.id,
     menu.id,
-    state.queue,
+    queue,
     [...state.activeIds],
     pickSignature(),
   ]);
@@ -466,22 +518,24 @@ function renderList() {
   const focusMenu = Boolean(focused?.dataset.menuFor);
   list.replaceChildren();
   // Chats with a waiting message are listed once, in the order they will start.
-  const waiting = new Set(state.queue.map((entry) => entry.task_id));
+  const waiting = new Set(queue.map((entry) => entry.task_id));
   const chats = state.chats.filter((chat) => !waiting.has(chat.task_id));
   const pinned = chats.filter((chat) => chat.pinned);
-  if (state.queue.length) list.append(textNode("p", "In queue", "list-group"));
-  for (const entry of state.queue)
+  if (queue.length) list.append(textNode("p", "In queue", "list-group"));
+  for (const entry of queue)
     list.append(
       renderRow(
         chatById(entry.task_id) || {
           task_id: entry.task_id,
           title: entry.title,
+          status: entry.status,
+          permission_required: entry.permission_required,
         },
         entry,
       ),
     );
   const groups =
-    pinned.length || state.queue.length
+    pinned.length || queue.length
       ? [
           ["Pinned", pinned],
           ["Recent", chats.filter((chat) => !chat.pinned)],
@@ -509,15 +563,27 @@ function renderList() {
       if (!$("chat-menu").classList.contains("sheet")) positionChatMenu();
     } else closeChatMenu();
   }
-  $("list-empty").hidden = state.chats.length + state.queue.length > 0;
-  $("load-more").hidden = state.next === null;
+  $("list-empty").hidden = state.chats.length + queue.length > 0;
+}
+/**
+ * The worker confirmed that one chat was archived or restored: take its row out of the list it left. A refresh of more
+ * than 500 loaded chats keeps the rows it does not cover, so the row would stay. A list answer asked for before this
+ * moment may still hold the chat in its old place, so it is not used. The user can have switched to the other list
+ * meanwhile; the chat belongs there, and its row stays.
+ */
+function dropMovedChat(id, archived) {
+  chatBatch.mark += 1;
+  if (Boolean(state.archived) === archived) return;
+  state.chats = state.chats.filter((chat) => chat.task_id !== id);
+  renderList();
 }
 /**
  * Fetch the chat list from the worker: a refresh of the chats already loaded,
  * or the next 20 when older is set. Updates state.chats and the chats that work,
  * redraws the list, and opens a new chat when the open one is gone. While a
  * batch runs only its own closing read is sent, and an answer from before a
- * batch or a list switch is dropped; both return null, else the answer.
+ * batch, a confirmed move or a list switch is dropped; both return null, else
+ * the answer.
  */
 async function loadList(older = false, closing = false) {
   if (chatBatch.busy && !closing) return null;

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import os
 import stat
 import tarfile
@@ -165,9 +166,52 @@ class TaskRecords:
         """Write every task, without its prompt, reply history, and turns, to the task index file."""
         self._store().save_index()
 
-    def load_task_index(self) -> None:
-        """Load the saved tasks into memory at startup, marking any that were still active as failed."""
-        self._store().load(self.restore_saved_task, self.stored_secret_diff, self._redact_fn())
+    def load_task_index(self) -> list[str]:
+        """Load the saved tasks into memory at startup, marking any that were still active as failed.
+
+        Returns the ids of the tasks that this start marked as failed and saved so, for their result events.
+        """
+        interrupted: list[str] = []
+
+        def restore(task_id: str, task: dict[str, Any]) -> bool:
+            """Restore one task, and note it when the restart cut it off."""
+            active = task.get("status") in {"queued", "running"}
+            secrets_forgotten = self.restore_saved_task(task_id, task)
+            if active:
+                interrupted.append(task_id)
+            return secrets_forgotten
+
+        self._store().load(restore, self.stored_secret_diff, self._redact_fn())
+        return self._save_interrupted_tasks(list(dict.fromkeys(interrupted)))
+
+    def _save_interrupted_tasks(self, task_ids: list[str]) -> list[str]:
+        """Save the tasks a restart cut off, so the next start does not find them active; return the saved ones.
+
+        A task whose save fails is left out: the next start finds it active again and reports it then.
+        """
+        if not task_ids:
+            return []
+        store = self._store()
+        saved: list[str] = []
+        index_only: list[str] = []
+        for task_id in task_ids:
+            try:
+                json.loads((store.task_dir(task_id) / "task.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                # This task came from the index, which has no turns: it must not replace a task.json we cannot read.
+                index_only.append(task_id)
+                continue
+            try:
+                store.write_task(task_id, store.tasks[task_id])
+                saved.append(task_id)
+            except OSError as exc:
+                print(f"Could not save interrupted task {task_id}: {self._redact(str(exc))}", flush=True)
+        try:
+            store.save_index()
+            saved.extend(index_only)
+        except OSError as exc:
+            print(f"Could not save the task index: {self._redact(str(exc))}", flush=True)
+        return saved
 
     def restore_saved_task(self, task_id: str, task: dict[str, Any]) -> bool:
         """Restore a saved task after a restart: its prompts expire and a task that was active has failed.

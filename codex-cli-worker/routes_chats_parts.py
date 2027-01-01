@@ -21,6 +21,7 @@ import policy as protected_policy
 import remote_host
 import task_store
 from approvals import COMPACT_REQUEST
+from message_queue import CORRECTION_STALE_TURN, STEER_DELIVERED, correction_input, correction_stale
 from message_run import EXCHANGE_FAILED, EXCHANGE_UNCERTAIN
 from message_session import input_signature
 from worker_constants import (
@@ -192,14 +193,28 @@ class ChatRoutesParts:
         return f"{min(100, round(100 * used / window))}% full ({used:,} of {window:,} tokens)"
 
     def plan_usage_text(self) -> str:
-        """Say what is left of the plan, with each reset, from the last usage read; without figures, the reason."""
+        """Say what is left of the plan, with each reset, from the last usage read; without figures, the reason.
+
+        Figures kept from before a running task (status "deferred") are marked as the last known ones.
+        """
         usage = self._usage_status_payload()
         parts = []
         for key, name in USAGE_WINDOW_NAMES:
             if usage.get(f"{key}_percent"):
-                reset = usage.get(f"{key}_reset")
+                reset = self.reset_text(usage.get(f"{key}_reset_at")) or usage.get(f"{key}_reset")
                 parts.append(f"{name} {usage[f'{key}_percent']}% left" + (f", resets {reset}" if reset else ""))
-        return " · ".join(parts) or str(usage.get("error") or self._usage_unavailable())
+        if not parts:
+            return str(usage.get("error") or self._usage_unavailable())
+        return ("Last known: " if usage.get("status") == "deferred" else "") + " · ".join(parts)
+
+    @staticmethod
+    def reset_text(reset_at: Any) -> str:
+        """Return an ISO instant as "17:22 on 15 Nov 2026 UTC+02:00", or "" when it is missing or names no zone."""
+        try:
+            when = datetime.fromisoformat(str(reset_at or ""))
+        except ValueError:
+            return ""
+        return f"{when:%H:%M} on {when.day} {when:%b %Y} {when:%Z}" if when.tzinfo else ""
 
     def model_rows(self, task: dict[str, Any], options: dict[str, Any]) -> list[tuple[str, str]]:
         """Return the card's rows on the model, the level and Fast that the chat's next message runs with."""
@@ -231,15 +246,22 @@ class ChatRoutesParts:
         return rows
 
     def stored_activity_payload(self, task_id: str, turn_id: str, after: int) -> dict[str, Any]:
-        """The saved steps of a finished exchange after a sequence number, or an empty list when none were saved."""
+        """The saved steps of a finished exchange after a sequence number, or an empty list when none were saved.
+
+        "partial" holds the last words of an answer that was stopped before it was complete; without them it is absent.
+        """
         stored = self._load_stored_activity(task_id, turn_id)
         if stored is None:
             return {"ok": True, "turn_id": turn_id, "seq": 0, "running": False, "total": 0, "steps": []}
         steps = [step for step in stored["steps"] if isinstance(step, dict) and int(step.get("seq") or 0) > after]
-        return {
+        payload = {
             "ok": True, "turn_id": str(stored.get("turn_id") or turn_id), "seq": int(stored.get("seq") or 0),
             "running": False, "total": len(stored["steps"]), "steps": steps,
         }
+        partial = stored.get("partial")
+        if isinstance(partial, str) and partial:
+            payload["partial"] = partial
+        return payload
 
     def child_turn_now(self, connection: Any, chat_id: str, child_id: str) -> str:
         """The turn this helper runs now, from the child map of the connection that owns it, or "" when it holds none.
@@ -299,6 +321,8 @@ class ChatRoutesParts:
         typed text may come without it, as before. `command` ("compact" or "review")
         runs Codex's own command as the exchange; the text is what the person typed.
         The text may be empty when at least one valid file comes with it.
+        `corrects_turn_id` marks the exchange as a correction of that message in this chat; the request is refused
+        when the message is not in the chat.
         """
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
@@ -319,12 +343,17 @@ class ChatRoutesParts:
             command = self._parse_command(payload)
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
+        corrects = payload.get("corrects_turn_id")
+        if corrects is not None and (command is not None or choice is not None):
+            return jsonify({"ok": False, "error": "A correction is sent as text, not as a command or a choice."}), 400
         message = "" if choice is not None else payload[field].strip()
         self._check_host_restart()
         with self._state.lock:
             task = self._state.tasks.get(task_id)
             if not task:
                 return jsonify({"ok": False, "error": "task not found"}), 404
+            if correction_stale(task, corrects):
+                return jsonify({"ok": False, "error": CORRECTION_STALE_TURN}), 409
             waiting = task.get("status") == "waiting_for_input"
             if turn_id and (not waiting or task.get("current_turn_id") != turn_id):
                 return jsonify({"ok": False, "error": QUESTION_NOT_WAITING}), 409
@@ -370,12 +399,16 @@ class ChatRoutesParts:
                     task_id, str(task.get("title") or ""), message, settings, uploads,
                     new_chat=False, answers_turn_id=turn_id or "", permission_mode=permission_mode,
                     sent_during_turn_id=str(task.get("current_turn_id") or "") if working else "", command=command,
+                    corrects_turn_id=corrects or "",
                 )
             turn = self._new_turn(message)
             turn["permission_mode"] = permission_mode
             turn["execution_settings"] = execution
             if command:
                 turn["command"] = command
+            if corrects:
+                # The new exchange is marked as the correction of that message; the original stays in the history.
+                turn["corrects_turn_id"] = corrects
             self._state.active_task_runners.add(task_id)
             try:
                 turn["prompt_attachments"] = self._store_uploads(task_id, turn["turn_id"], uploads)
@@ -394,7 +427,8 @@ class ChatRoutesParts:
                 self._start_next_queued()  # The question no longer holds the chat's older message.
                 return jsonify({"ok": False, "task_id": task_id, "error": "Could not save the new message"}), 500
         try:
-            self._start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=message)
+            reply = correction_input(task.get("turns"), corrects, message)
+            self._start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=reply)
         except Exception as exc:
             self._record_background_start_failure(task_id, exc)
             self._start_next_queued()
@@ -841,6 +875,18 @@ class SharedChatTurns:
                     if current is owned:
                         break
                 if not owned.get("joined_remote_turn"):
+                    steered_texts = [self.redact(correction_input(page, r.get("corrects_turn_id"),
+                                                                  str(r.get("text") or "")).strip())
+                                     for r in task_store.steer_records(owned) if r.get("state") == STEER_DELIVERED]
+                    if steered_texts:
+                        filtered = []
+                        for item in inputs:
+                            text = item["text"].strip()
+                            if text in steered_texts:
+                                steered_texts.remove(text)
+                            else:
+                                filtered.append(item)
+                        inputs = filtered
                     owned["shared_inputs"] = inputs
                     if answers and row["status"] == "completed" and owned.get("status") == "failed" and (
                         owned.get("summary") in LOST_TURN_SUMMARIES

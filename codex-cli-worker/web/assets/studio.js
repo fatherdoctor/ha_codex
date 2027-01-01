@@ -368,9 +368,33 @@ loadAgentsHint();
 document.addEventListener("thread-action", async event => {
   const {action, id} = event.detail;
   if (action === "archive" && !chatBatch.busy) {
+    const archived = !chatOf(id)?.archived;
     try {
-      const chat = chatById(id) || (id === state.id ? state.task : null);
-      await api(`tasks/${encodeURIComponent(id)}/archive`, {archived: !chat?.archived});
+      await api(`tasks/${encodeURIComponent(id)}/archive`, {archived});
+    } catch (error) {
+      // The chat stays where it is, and the worker's own words stay in the notice. A save failure, and not
+      // the busy wait, also asks for a refresh and a look at the list, because the choice may not have saved.
+      // The notice shows where the list is: in it while the list is in view, and under the chat when the list
+      // is out of reach. The side bar is inert exactly when the list is out of reach, the same test the pin makes.
+      const waiting = error.status === 409;
+      const failure = new Error(
+        String(error.message || error) +
+          (waiting ? "" : " Refresh the page and check the list before retrying."),
+      );
+      failure.status = error.status;
+      failure.answered = error.answered;
+      const showFailure = $("sidebar").inert ? showError : sidebarError;
+      showFailure(failure);
+      return;
+    }
+    // The move worked: clear an earlier notice, and take the chat out of the list it left.
+    showError(null);
+    sidebarError(null);
+    dropMovedChat(id, archived);
+    // The list read is its own: a failure to refresh is a connection matter, not a move that must be done again.
+    try {
+      // The row is gone, so the list read no longer closes the open chat: wait until the page can close it here.
+      await openChatSettled(id);
       if (id === state.id) await selectChat(null);
       await loadList();
     } catch (error) { showError(error); }
@@ -382,6 +406,7 @@ $("archive-list").onclick = async () => {
   state.archived = !state.archived;
   state.chats = []; state.next = null;
   $("archive-list").textContent = state.archived ? "Recent chats" : "Archived chats";
+  renderList(); // The old rows go now: the read of the other list can take long or fail.
   // A failure that comes after another switch or a batch is not about the list that shows now.
   try { await loadList(); } catch (error) { if (mark === chatBatch.mark) sidebarError(error); }
 };
