@@ -231,18 +231,30 @@ function fillWords(box, words = "") {
   box.hidden = !words;
   if (follow) area.scrollTop = area.scrollHeight;
 }
-/** Leave out a bold or code mark of the last line that is not closed yet, so a growing answer shows no raw signs. */
+/** Leave out an open bold or code mark in the last block while the answer grows. */
 function withoutOpenMark(words) {
-  if (words.split("```").length % 2 === 0) return words; // Inside a block of code each sign is text.
-  const start = words.lastIndexOf("\n") + 1;
-  let line = words.slice(start);
-  for (const mark of ["**", "__", "`"]) {
-    const parts = line.split(mark);
-    if (parts.length % 2 === 0) line = parts.slice(0, -1).join(mark) + parts.at(-1);
+  const block = markdownTokens(words)?.at(-1);
+  if (!block || block.type === "code" || !words.endsWith(block.raw)) return words;
+  // Let the renderer recognize code spans and escapes before looking for unfinished marks.
+  let visible = block.raw;
+  let offset = 0;
+  markdownParser.walkTokens([block], token => {
+    if (!["codespan", "escape", "code"].includes(token.type)) return;
+    const start = visible.indexOf(token.raw, offset);
+    if (start < 0) return;
+    offset = start + token.raw.length;
+    visible = visible.slice(0, start) + " ".repeat(token.raw.length) + visible.slice(offset);
+  });
+  let tail = block.raw;
+  for (const pattern of [/\*\*/g, /__/g, /(?<!`)`(?!`)/g]) {
+    const marks = [...visible.matchAll(pattern)];
+    if (marks.length % 2 === 0) continue;
+    const {index, 0: mark} = marks.at(-1);
+    tail = tail.slice(0, index) + tail.slice(index + mark.length);
+    visible = visible.slice(0, index) + visible.slice(index + mark.length);
   }
-  // Only an unmatched trailing * can be the first half of a bold mark; a closed *italic* keeps its end.
-  if ((line.match(/\*/g) || []).length % 2 === 1) line = line.replace(/(^|[^*])\*$/, "$1");
-  return words.slice(0, start) + line;
+  if (visible.endsWith("*") && (visible.match(/\*/g) || []).length % 2 === 1) tail = tail.slice(0, -1);
+  return words.slice(0, words.length - block.raw.length) + tail;
 }
 /** Draw the words of the latest exchange, when it has a box for them. */
 function drawWords() {

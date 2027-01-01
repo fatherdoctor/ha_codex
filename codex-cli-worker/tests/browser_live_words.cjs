@@ -103,7 +103,7 @@ async function until(page, check, label) {
 /** The words in the place of the answer that is not complete; empty when the page shows none. */
 const shownWords = (page) => page.evaluate(() => {
   const box = document.getElementById("answer-words");
-  return box && !box.hidden ? box.textContent.trim() : "";
+  return box && !box.hidden ? box.innerText.trim() : "";
 });
 
 /** The worker has written this much; wait until the page shows exactly that. */
@@ -228,10 +228,26 @@ const ROWS = [
     await page.reload();
     await aboveStopLine(page, words, `${label}: after a later message`);
   } },
+  { name: "failure after some words", async check(page, worker, label) {
+    const words = PIECES[0];
+    const summary = "Could not finish the request.";
+    await write(page, worker, words, label);
+    Object.assign(worker.live, { status: "failed", summary, completed_at: TIME });
+    await until(page, () => page.evaluate(({ words, summary }) => {
+      const answer = document.querySelectorAll("#messages .exchange")[1]?.querySelector(".answer");
+      const box = answer?.querySelector(".answer-words:not([hidden])");
+      const error = answer?.querySelector(".answer-words + .message");
+      const line = answer?.querySelector(".turn-meta");
+      return box?.textContent.trim() === words && error?.textContent.trim() === summary &&
+        line?.textContent.startsWith("Failed · ") &&
+        box.getBoundingClientRect().bottom <= error.getBoundingClientRect().top;
+    }, { words: words.trim(), summary }), label);
+  } },
   { name: "a mark that is not closed yet", async check(page, worker, label) {
     for (const [written, shown] of [["The **por", "The por"], ["The **porch*", "The porch"], ["The **porch** is `o", "The porch is o"],
       ["The **porch** is `on`", "The porch is on"], ["The light is *on*", "The light is on"], ["The *", "The"],
-      ["Two * three", "Two * three"]]) {
+      ["Two * three", "Two * three"], ["The **porch\nlight", "The porch\nlight"],
+      ["The **porch\nlight**", "The porch\nlight"], ["Try `**` now", "Try ** now"]]) {
       worker.live.partial = written;
       await until(page, async () => await shownWords(page) === shown, `${label}: "${written}"`);
     }
