@@ -1,0 +1,1 @@
+**The Load older chats button appears and disappears as soon as the list learns that the number of chats changed.** Before, the button kept its old state while the loaded rows stayed the same. A chat restored on another device could then be out of reach, or the button stayed with nothing left to load.

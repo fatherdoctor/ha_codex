@@ -491,12 +491,14 @@ function renderRow(chat, queued = null) {
 }
 /**
  * Redraw the sidebar chat list, under Pinned and Recent headings when any chat
- * is pinned. Does nothing when the list is unchanged; otherwise keeps the
+ * is pinned. Leaves the rows alone when they are unchanged; otherwise keeps the
  * focus and an open chat actions menu on the rows that replace the old ones.
  */
 function renderList() {
   dismissStalePinMenu();
   syncPicks();
+  // The number of chats can change while the loaded rows stay the same.
+  $("load-more").hidden = state.next === null;
   const signature = JSON.stringify([
     state.chats,
     state.chats.map(chatUnread),
@@ -558,7 +560,6 @@ function renderList() {
     } else closeChatMenu();
   }
   $("list-empty").hidden = state.chats.length + state.queue.length > 0;
-  $("load-more").hidden = state.next === null;
 }
 /**
  * The worker confirmed that one chat was archived or restored: take its row out of the list it left. A refresh of more
