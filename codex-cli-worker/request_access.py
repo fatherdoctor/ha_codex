@@ -97,6 +97,8 @@ class RequestAccess:
         try:
             users = ha_client.ws(token, [{"type": "config/auth/list"}], ha_client.WsLimits(timeout=10))[0]
         except ha_client.WsError as exc:
+            if exc.kind == "timeout":
+                raise HomeAssistantUnreachable("Home Assistant did not answer in time") from None
             if exc.kind == "auth":
                 raise RuntimeError("Home Assistant refused the credential") from None
             raise RuntimeError("Home Assistant did not return its user list") from None
