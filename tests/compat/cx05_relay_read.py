@@ -43,8 +43,8 @@ def restore(lab: compat.Lab, entity_id: str, state: str) -> bool:
     try:
         set_state(lab, entity_id, state)
         return True
-    except Exception as exc:  # noqa: BLE001 - the step keeps its own reason; the log keeps this one
-        print(f"could not restore {entity_id} to {state!r}: {type(exc).__name__}: {exc}")  # noqa: T201
+    except Exception as exc:  # the step keeps its own reason; the log keeps this one
+        print(f"could not restore {entity_id} to {state!r}: {type(exc).__name__}: {exc}")
         return False
 
 

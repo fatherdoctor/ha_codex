@@ -17,10 +17,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
-from app_folders import isolated_app_folders  # noqa: E402
-from chat_stores import own_runners  # noqa: E402
-import message_stop  # noqa: E402
-import task_records  # noqa: E402
+from app_folders import isolated_app_folders
+from chat_stores import own_runners
+import message_stop
+import task_records
 
 WORKER = Path(__file__).resolve().parents[1]
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e19fc4"

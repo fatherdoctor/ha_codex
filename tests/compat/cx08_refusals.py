@@ -102,8 +102,8 @@ def remove_fixtures(lab: compat.Lab) -> bool:
     try:
         lab.sh(f"rm -f {LAB_CONFIG}/{OPEN_FILE} {LAB_CONFIG}/{CLOSED_FILE}")
         return True
-    except Exception as exc:  # noqa: BLE001 - the step keeps its own reason; the log keeps this one
-        print(f"could not remove the scratch files: {type(exc).__name__}: {exc}")  # noqa: T201
+    except Exception as exc:  # the step keeps its own reason; the log keeps this one
+        print(f"could not remove the scratch files: {type(exc).__name__}: {exc}")
         return False
 
 

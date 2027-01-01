@@ -96,7 +96,7 @@ def restart_core(lab: compat.Lab) -> None:
     except compat.CONNECTION_ERRORS as exc:
         # The connection that asked for the restart usually closes with it; the wait below is the check.
         reason = f"the restart call ended with {type(exc).__name__}"
-        print(f"{reason}; waiting for Home Assistant")  # noqa: T201
+        print(f"{reason}; waiting for Home Assistant")
     time.sleep(10)
     if not compat.wait_for(lab.is_up, RESTART_TIMEOUT):
         raise compat.failed(
@@ -171,7 +171,7 @@ def step(lab: compat.Lab, args: argparse.Namespace) -> str:
     core_errors = integration_errors(lab)
     if app_errors or core_errors:
         for line in (app_errors + core_errors)[:20]:
-            print(line)  # noqa: T201 - the runner keeps stdout as the step's log
+            print(line)  # the runner keeps stdout as the step's log
         raise compat.failed(
             f"{len(app_errors)} ERROR line(s) from the app, {len(core_errors)} from the integration"
         )

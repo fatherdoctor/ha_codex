@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import update_status as status  # noqa: E402
+import update_status as status
 
 
 def manifest(version="1.2.3"):

@@ -15,8 +15,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app_folders import isolated_app_folders  # noqa: E402
-from test_server import server  # noqa: E402
+from app_folders import isolated_app_folders
+from test_server import server
 
 WORKER = Path(__file__).resolve().parents[1]
 

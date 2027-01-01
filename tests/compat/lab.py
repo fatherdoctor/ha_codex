@@ -89,10 +89,10 @@ def run_step(name: str, step: Callable[[Lab, argparse.Namespace], str]) -> None:
     except StepResult as result:
         code, why = result.code, result.why
     # A crash in a driver is a FAIL with its type, never a PASS.
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         code, why = FAIL, f"the driver stopped: {type(exc).__name__}: {exc}"
     label = {PASS: "PASS", NOT_RUN: "NOT RUN"}.get(code, "FAIL")
-    print(f"{label}: {why}", flush=True)  # noqa: T201 - the runner reads the result from stdout
+    print(f"{label}: {why}", flush=True)  # the runner reads the result from stdout
     sys.exit(code)
 
 

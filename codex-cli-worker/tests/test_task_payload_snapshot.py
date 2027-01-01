@@ -27,7 +27,7 @@ from unittest.mock import patch
 
 from app_server_fixture import StubAppServer
 from test_server import server
-from approvals import COMMAND_APPROVAL  # noqa: E402 - test_server puts the worker folder on the path
+from approvals import COMMAND_APPROVAL  # test_server puts the worker folder on the path
 
 SNAPSHOT = Path(__file__).resolve().parent / "fixtures" / "task_payload_snapshot.json"
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e19fc4"

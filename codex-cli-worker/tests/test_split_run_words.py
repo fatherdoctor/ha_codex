@@ -13,9 +13,9 @@ from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
-import media_files  # noqa: E402
-import task_records  # noqa: E402
-import uploads  # noqa: E402
+import media_files
+import task_records
+import uploads
 
 WORKER = Path(__file__).resolve().parents[1]
 
