@@ -53,6 +53,7 @@ loadAssets(ctx, inputs.assets);
 ctx.snapshots = inputs.snapshots;
 const rendered = vm.runInContext(`
   function renderedWait(listing) {
+    chatBatch.listPending = false; // The list has loaded; before that the page shows no queue.
     state.chats = listing.tasks;
     state.queue = listing.queue;
     renderList();
