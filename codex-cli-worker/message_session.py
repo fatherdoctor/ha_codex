@@ -797,16 +797,19 @@ class MessageSession:
             return None
 
     def fresh_shared_line(self, host: remote_host.SharedHost, task_id: str, line: int) -> bool:
-        """After a load failed before turn/start: wait for a new line to the same host, and say whether one is up.
-
-        `line` is the number of the line the load began on. False when that line still stands: the failure was then
-        not the line's (a tool program, a full host, a load the host still works on), and a second load would meet
-        it again. When the line is gone, this waits as a first message does (live_host_for), which refuses the message
-        when no line comes back. Only the same host counts: a message never moves to another process here.
-        """
+        """Wait for a new connection to the same shared host after the old line goes away."""
         if line != -1 and host.generation == line:
             return False
-        return self.live_host_for(task_id) is host
+        time_mod = self._time()
+        deadline = time_mod.monotonic() + worker_constants.SHARED_JOIN_SECONDS
+        while self._state.live_codex is host:
+            if host.join():
+                return self._state.live_codex is host and host.generation not in (-1, line)
+            self._checkpoint(task_id)
+            if time_mod.monotonic() >= deadline:
+                break
+            time_mod.sleep(0.2)
+        return False
 
     def release_live_chat(self, task_id: str) -> None:
         """Release an idle thread for Remote Control and recover from a failed unsubscribe."""

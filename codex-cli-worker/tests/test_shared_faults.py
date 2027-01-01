@@ -10,6 +10,7 @@ from test_live_exchange import LiveCodex, LiveExchangeCase, server
 from test_codex_host import FakeSession
 from test_shared_host import PAGE_TURN, THREAD, LockedConnection, SocketPeer, build_host
 import remote_host_parts
+import worker_constants
 
 
 class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
@@ -121,6 +122,27 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
                 self.assertEqual(task["status"], "failed")
                 self.assertIn("history", task["summary"].lower())
 
+    def test_a_failed_reconnect_refuses_the_message_without_reviving_the_host(self):
+        peer = SocketPeer()
+        peer.silent = {"thread/resume", "thread/loaded/list"}
+        self.addCleanup(peer.stop)
+
+        def connector(_path):
+            if peer.connection.closed:
+                raise OSError("the socket stopped accepting connections")
+            return peer.line
+
+        host = build_host(connector, reply_timeout=0.1)
+        self.addCleanup(host.close)
+        with patch.object(server.state, "live_codex", host), \
+                patch.object(worker_constants, "SHARED_JOIN_SECONDS", 0), \
+                patch.object(server.message_session_engine, "revive_gone_host", return_value="error") as revive:
+            task = self.message(THREAD)
+        self.assertEqual(task["status"], "failed")
+        self.assertIn("message was not sent", task["summary"])
+        self.assertFalse(self.started_alone)
+        revive.assert_not_called()
+
     def test_a_load_on_a_silent_line_is_tried_once_more_and_a_turn_starts_at_most_once(self):
         """Each line waits as the WebSocket library does, so a close of a silent one must not wait for the host."""
         def join_shared_threads():
@@ -146,8 +168,9 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
                         peer.stop()
                         peer.connection.shutdown(0)
 
-                def connector(_path, peers=peers, silent=silent, lost=lost):
+                def connector(_path, peers=peers, saved=saved, silent=silent, lost=lost):
                     peer = SocketPeer(LockedConnection())
+                    peer.thread_id = saved or str(uuid.uuid4())
                     if len(peers) < silent:
                         peer.silent = {"thread/start", "thread/resume", "thread/loaded/list"}
                     answer = peer._answer
@@ -183,9 +206,13 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
                 task = ended[0]
                 self.assertEqual(task["status"], status, task.get("error"))
                 served = [message for peer in peers for message in peer.served]
-                self.assertEqual(len([m for m in served if m.get("method") in ("thread/start", "thread/resume")]), loads)
+                load_requests = [m for m in served if m.get("method") in ("thread/start", "thread/resume")]
+                self.assertEqual(len(load_requests), loads)
+                self.assertEqual([m["params"].get("threadId") for m in load_requests], [saved] * loads)
                 turns = [m["params"]["threadId"] for m in served if m.get("method") == "turn/start"]
-                self.assertEqual(turns, [THREAD] * starts, "one turn at most, on the chat the load returned")
+                successful_peer = peers[silent] if starts else None
+                self.assertEqual(turns, [successful_peer.thread_id] if successful_peer else [],
+                                 "one turn at most, on the chat the load returned")
                 self.assertEqual(self.started_alone, [], "no process beside the host")
                 if not starts:
                     self.assertEqual(task["summary"], server.SHARED_NOT_READY)
