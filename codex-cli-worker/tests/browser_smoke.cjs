@@ -273,6 +273,56 @@ async function checkPinStays(browser, errors) {
   await context.close();
 }
 
+// The text a plain-failure case types, and the one sentence a chat deleted on another device shows.
+const PLAIN_TEXT = "Which invented lights are on the porch?";
+const DELETED_SENTENCE =
+  "The chat was deleted on another device; your message stays in the box, and Send starts a new chat.";
+// A page of its own for one plain-failure case, on the worker's own routes, with a chat made for that case alone so
+// no other suite's state decides it. The chat is finished, so Send is on.
+async function plainFailurePage(browser, errors) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("http://127.0.0.1:9137/preview/");
+  await page.locator(".chat-row").first().waitFor();
+  const id = await page.evaluate(async () =>
+    (await api("tasks", { prompt: "List the invented hall lights.", queue: true })).task_id);
+  await page.waitForFunction((chat) => api(`tasks/${encodeURIComponent(chat)}`).then((data) => data.task.status === "completed"), id);
+  return { context, page, id };
+}
+// A message sent to a chat that another device deleted stays in the box, with one sentence that the chat was deleted.
+// The worker answers the continue of that chat with 404, which is what it answers once another device has deleted it.
+async function checkGoneChatSend(browser, errors) {
+  const { context, page, id } = await plainFailurePage(browser, errors);
+  await page.route(`**/preview/tasks/${id}/continue`, (route) => route.fulfill({ status: 404, json: { error: "gone" } }));
+  await page.evaluate((chat) => selectChat(chat), id);
+  await page.waitForFunction((chat) => state.id === chat && !state.loading, id);
+  await page.locator("#message").fill(PLAIN_TEXT);
+  await page.waitForFunction(() => !document.querySelector("#send").disabled);
+  await page.locator("#send").click();
+  await page.waitForFunction(() => !state.busy);
+  assert.equal(await page.evaluate(() => state.id), null, "the deleted chat leaves the view");
+  assert.equal(await page.locator("#message").inputValue(), PLAIN_TEXT, "the text of the deleted chat stays in the box");
+  assert.equal(await page.locator("#notice").textContent(), DELETED_SENTENCE, "one sentence that the chat was deleted");
+  await context.close();
+}
+// When the ChatGPT sign-in has ended, Send is off and the text that was typed stays in the box.
+async function checkSendOffWhenSignedOut(browser, errors) {
+  const { context, page, id } = await plainFailurePage(browser, errors);
+  await page.evaluate((chat) => selectChat(chat), id);
+  await page.waitForFunction((chat) => state.id === chat && !state.loading, id);
+  await page.locator("#message").fill(PLAIN_TEXT);
+  await page.waitForFunction(() => !document.querySelector("#send").disabled);
+  // The sign-in ends; the list refresh that follows draws the controls again.
+  const signedOut = { status: "idle", pending: false, codex_login: { status_ok: false, has_auth_file: false, message: "" } };
+  await page.route("**/auth/status", (route) => route.fulfill({ json: { ok: true, auth: signedOut } }));
+  await page.evaluate(async () => { await loadLogin(); await loadList(); });
+  assert.equal(await page.evaluate(() => chatgptAccount.signedIn), false, "the sign-in ended");
+  assert.equal(await page.locator("#send").isDisabled(), true, "Send is off while the sign-in has ended");
+  assert.equal(await page.locator("#message").inputValue(), PLAIN_TEXT, "the typed text stays in the box");
+  await context.close();
+}
+
 (async () => {
   const output =
     process.env.CODEX_CHAT_QA_DIR || path.join(os.tmpdir(), "codex-chat-qa");
@@ -960,6 +1010,9 @@ async function checkPinStays(browser, errors) {
     await require("./browser_dropped_file.cjs")(browser, output, errors);
     for (const item of CHOICE_CASES) await checkQuickChoices(browser, errors, item);
     await checkPinStays(browser, errors);
+    // The plain failures of the page: a chat deleted on another device, and the ChatGPT sign-in that has ended.
+    await checkGoneChatSend(browser, errors);
+    await checkSendOffWhenSignedOut(browser, errors);
     // In Home Assistant's light theme a fill that is too light for white text is darkened; the dark theme keeps it.
     for (const [darkMode, color, fill, text] of [
       [false, "#009ac7", "#00708f", "#ffffff"],
