@@ -166,6 +166,8 @@ class RunTaskExitTests(unittest.TestCase):
             ("bare question, new thread", new, asks, [], ("completed", asks, "", "")),
             ("fenced, new thread", new, fenced, [], ("completed", fenced, "", "")),
             ("bare, resumed thread", started, job, [], ("completed", job, "", "")),
+            ("rules recorded", {"session_id": SESSION, "told_rules": "current"}, job, [],
+             ("completed", job, "", "")),
             ("fenced, resumed thread", started, fenced, [], ("completed", fenced, "", "")),
             ("reported failure", started, job, [report], ("failed", job, reason, reason)),
             ("legacy reply", old, job, [], ("failed", "Nightly copy", "Disk full", "Nightly copy")),

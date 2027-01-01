@@ -28,10 +28,10 @@ def answers_in_old_style(task: dict[str, Any]) -> bool:
     """Return whether the chat's thread may still answer with the JSON object of version 0.3.2 or earlier.
 
     Read the record before the exchange starts. page_instructions is set when the page starts a thread with the
-    plain-text rules, so a chat that already has a thread and no such mark is from before those rules. A chat with no
-    thread yet starts a new one.
+    plain-text rules. told_rules also records that a resumed thread received rules. A chat with no thread yet
+    starts a new one.
     """
-    return bool(task.get("session_id")) and not task.get("page_instructions")
+    return bool(task.get("session_id")) and not (task.get("page_instructions") or task.get("told_rules"))
 
 
 def old_style_answer(text: str) -> dict[str, Any] | None:
