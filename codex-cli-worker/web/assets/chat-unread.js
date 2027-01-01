@@ -321,7 +321,9 @@ function controls() {
         : "finishes"
     }.`;
   if (queueing && $("send").disabled) {
-    const reason = blocked && !waiting ? "Wait for the current action to finish."
+    const noSession = Boolean(task && !taskActive() && !task.can_continue);
+    const reason = noSession ? notice
+      : blocked && !waiting ? "Wait for the current action to finish."
       : preparingCount(state.files) ? "Wait for the attachment to finish preparing."
       : (waiting || delivery) ? notice : "Type a message or attach a file to queue it.";
     $("send").title = reason;

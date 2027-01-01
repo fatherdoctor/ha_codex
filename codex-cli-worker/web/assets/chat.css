@@ -634,6 +634,17 @@ h1 {
   flex-shrink: 0;
   white-space: nowrap;
 }
+@media (max-width: 700px) {
+  .compose-bottom:has(> .steer-send:not([hidden])) {
+    flex-wrap: wrap;
+  }
+  .compose-bottom:has(> .steer-send:not([hidden])) > .compose-tools {
+    flex: 1 1 100%;
+  }
+  .compose-bottom:has(> .steer-send:not([hidden])) > .steer-send {
+    margin-left: auto;
+  }
+}
 .queued-actions .danger {
   color: var(--error);
 }

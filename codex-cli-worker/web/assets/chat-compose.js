@@ -822,7 +822,7 @@ function pruneSteerSubmissions(task) {
   if (changed) saveSteerSubmissions();
 }
 /** Submit text or a queued entry to the running turn, retaining submission_id across reconnects until settled. */
-async function submitSteer(taskId, turnId, fields) {
+async function submitSteer(taskId, turnId, fields, onOutcome) {
   if (state.busy || steerPending.has(taskId) || !taskId || !turnId) return null;
   const slot = steerSubmissionSlot(taskId, turnId, fields);
   const submissionId = getSteerSubmissionId(slot);
@@ -837,6 +837,7 @@ async function submitSteer(taskId, turnId, fields) {
       { limitMs: STEER_REQUEST_TIMEOUT_MS },
     );
     if (data.state !== "reserved") clearSteerSubmissionId(slot);
+    onOutcome?.(data);
     return data;
   } catch (error) {
     if (error.status >= 400 && error.status < 500) {
@@ -899,22 +900,23 @@ async function submitComposerSteer() {
     controls();
     return;
   }
-  const data = await submitSteer(id, turn.turn_id, { text: draft.trim() });
-  if (data?.state === "delivered to the running turn" || data?.state === "unconfirmed") {
-    const open = state.id === id;
-    if ((open ? $("message").value : state.drafts.get(id)) === draft) {
-      state.drafts.discardDraft(id);
-      if (open) {
-        $("message").value = "";
-        setTallBox(false);
-        renderSlash();
-        resizeInput();
-        controls();
+  await submitSteer(id, turn.turn_id, { text: draft.trim() }, (data) => {
+    if (data?.state === "delivered to the running turn" || data?.state === "unconfirmed") {
+      const open = state.id === id;
+      if ((open ? $("message").value : state.drafts.get(id)) === draft) {
+        state.drafts.discardDraft(id);
+        if (open) {
+          $("message").value = "";
+          setTallBox(false);
+          renderSlash();
+          resizeInput();
+          controls();
+        }
       }
+    } else if (data?.state === "refused" && state.id === id) {
+      showError("Your text was not delivered. Try Send now again or use Queue.");
     }
-  } else if (data?.state === "refused" && state.id === id) {
-    showError("Your text was not delivered. Try Send now again or use Queue.");
-  }
+  });
 }
 async function refreshAfterSteer(id) {
   await Promise.allSettled([loadList()]);
