@@ -696,53 +696,13 @@ class MessageSession:
         a failed start or wake); run_task then starts a process for this exchange, as before. On the shared host the same
         failure raises LaunchRefused instead, so that no second process works beside the host. The chat stays live after
         the exchange unless Remote Control is on. A timeout, a stall or a cancel interrupts only this chat's turn.
-
-        On the shared host, a load that lost its line is tried once more on a new line to the same host, before
-        anything of the turn is sent (fresh_shared_line). The turn runs on the thread that the load which succeeded
-        returned; for a new chat, the first load may leave an empty chat behind on the host.
         """
         host = self.live_host_for(task_id)
         if host is None:
             return None
         shared = isinstance(host, remote_host.SharedHost)
-        line = host.generation if shared else -1
-
-        def open_thread(params: dict[str, Any]) -> tuple[str, Any]:
-            thread_id, process = self._live_thread(task_id, params, host=host)
-            if shared and session_id and thread_id != session_id:
-                raise codex_host.HostError("the load returned another chat than the saved one")
-            return thread_id, process
-
-        def load() -> Any:
-            # After a failed wake, or a cancel while a new chat loaded, the host may hold a thread that is not this
-            # chat's conversation: it lets that thread go, so this message resumes the chat's own.
-            host.follow(task_id, session_id)
-            session = self._create_approval_session(
-                task_id, None, prompt, final_file, session_id, session_holder, options, status_calls,
-                open_thread=open_thread)
-            host.attach(task_id, session)
-            return session
-
-        try:
-            try:
-                session = load()
-            except codex_host.HostError as exc:
-                if not shared or PHONE_THREAD_HELD in str(exc) or not self.fresh_shared_line(host, task_id, line):
-                    raise
-                self._write_task_log(task_id, "worker", "The shared connection was lost before the message was sent; "
-                                                        "loading the chat once more on a new connection.")
-                session = load()
-        except codex_host.HostError as exc:
-            if PHONE_THREAD_HELD in str(exc):
-                # The phone holds this chat's thread: a process of its own cannot load it either. run_task records the
-                # sentence for the page; the raw error goes to the task log only.
-                raise self._phone_holds_exc()(exc) from exc
-            if isinstance(exc, codex_host.ThreadLoadTimeout) and not shared:
-                raise self._launch_refused_exc()(exc, "The Codex exchange could not finish.") from exc
-            if shared:
-                raise self._launch_refused_exc()(exc, SHARED_NOT_READY) from exc
-            self._write_task_log(task_id, "worker", f"The live Codex process could not take this message ({exc}); "
-                                                    "starting Codex for it.")
+        session = self.load_live_chat(host, task_id, prompt, final_file, session_id, session_holder, options, status_calls)
+        if session is None:
             return None
         with self._state.lock:
             self._state.approval_sessions[task_id] = session
@@ -783,6 +743,58 @@ class MessageSession:
                 sessions = self._state.approval_sessions
                 if sessions.get(task_id) is session:
                     sessions.pop(task_id, None)
+
+    def load_live_chat(
+        self, host: codex_host.CodexHost, task_id: str, prompt: str, final_file: Path, session_id: str | None,
+        session_holder: dict[str, str], options: dict[str, Any], status_calls: list[dict[str, Any]],
+    ) -> Any:
+        """Load the chat's thread in the live process and attach a session to it; nothing of the turn is sent yet.
+
+        Return None when the worker's own live process cannot load it: the message then gets a process of its own. On
+        the shared host the same failure raises LaunchRefused, and a load that lost its line is first tried once more on
+        a new line to the same host (fresh_shared_line). The turn runs on the thread that the load which succeeded
+        returned; for a new chat, the first load may leave an empty chat behind on the host.
+        """
+        shared = isinstance(host, remote_host.SharedHost)
+        line = host.generation if shared else -1
+
+        def open_thread(params: dict[str, Any]) -> tuple[str, Any]:
+            thread_id, process = self._live_thread(task_id, params, host=host)
+            if shared and session_id and thread_id != session_id:
+                raise codex_host.HostError("the load returned another chat than the saved one")
+            return thread_id, process
+
+        def load() -> Any:
+            # After a failed wake, or a cancel while a new chat loaded, the host may hold a thread that is not this
+            # chat's conversation: it lets that thread go, so this message resumes the chat's own.
+            host.follow(task_id, session_id)
+            session = self._create_approval_session(
+                task_id, None, prompt, final_file, session_id, session_holder, options, status_calls,
+                open_thread=open_thread)
+            host.attach(task_id, session)
+            return session
+
+        try:
+            try:
+                return load()
+            except codex_host.HostError as exc:
+                if not shared or PHONE_THREAD_HELD in str(exc) or not self.fresh_shared_line(host, task_id, line):
+                    raise
+                self._write_task_log(task_id, "worker", "The shared connection was lost before the message was sent; "
+                                                        "loading the chat once more on a new connection.")
+                return load()
+        except codex_host.HostError as exc:
+            if PHONE_THREAD_HELD in str(exc):
+                # The phone holds this chat's thread: a process of its own cannot load it either. run_task records the
+                # sentence for the page; the raw error goes to the task log only.
+                raise self._phone_holds_exc()(exc) from exc
+            if isinstance(exc, codex_host.ThreadLoadTimeout) and not shared:
+                raise self._launch_refused_exc()(exc, "The Codex exchange could not finish.") from exc
+            if shared:
+                raise self._launch_refused_exc()(exc, SHARED_NOT_READY) from exc
+            self._write_task_log(task_id, "worker", f"The live Codex process could not take this message ({exc}); "
+                                                    "starting Codex for it.")
+            return None
 
     def fresh_shared_line(self, host: remote_host.SharedHost, task_id: str, line: int) -> bool:
         """After a load failed before turn/start: wait for a new line to the same host, and say whether one is up.
