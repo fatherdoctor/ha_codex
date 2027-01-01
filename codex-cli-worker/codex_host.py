@@ -24,6 +24,8 @@ What the host does:
   for the other chats.
 - A crash (the end of the output, or an unresponsive host) fails every running exchange and starts a
   new process. After `CRASH_LIMIT` crashes in `CRASH_WINDOW` seconds the host starts none for `CRASH_PAUSE` seconds.
+- A load of a chat that gets no answer writes one log line first: how long ago the last line came and where the two
+  reader threads stand (`_log_silent_load`). Then a short read-only request decides whether the process still answers.
 - A process that fails before it is ready counts as one crash, and no new one starts by itself: the first message
   after `START_PAUSE` seconds tries again.
 - Before a turn, the host compares the chat's session file with what it recorded at the end of the last exchange.
@@ -51,8 +53,8 @@ from auto_review import AUTO_REVIEW_RATIONALE_LIMIT  # noqa: F401  (the tests re
 # before the split, whether its own code uses it or a caller imports it from here.
 from codex_host_parts import (AllChatsBusy, CRASH_LIMIT, CRASH_PAUSE, CRASH_WINDOW, ENDED_POLL, HostChats,  # noqa: F401
                               HostError, HostReader, INTERRUPT_TIMEOUT, LIVE_CHATS_MAX, REPLY_TIMEOUT, READY_TIMEOUT,
-                              START_PAUSE, STDERR_LINES, THREAD_JOIN_TIMEOUT, UNLOAD_ARGS, Chat, UNSUPPORTED, _Taken, _thread_of,
-                              changed_rows, file_signature, fingerprint, spawned_threads)
+                              START_PAUSE, STDERR_LINES, THREAD_JOIN_TIMEOUT, UNLOAD_ARGS, Chat, UNSUPPORTED, _Taken,
+                              _thread_of, changed_rows, file_signature, fingerprint, spawned_threads, standing)
 from helper_activity import STOP_REQUEST, HelperTracker
 
 
@@ -132,6 +134,7 @@ class CodexHost(HostChats, HostReader):
         self._tool_status: dict[tuple[str | None, str], str] = {}
         self._closed_threads: set[str] = set()
         self._readers: list[threading.Thread] = []  # The two reader threads of the current process.
+        self._last_output = time.monotonic()  # When the reader last took a line, or when the process started.
         self._restart_thread: threading.Thread | None = None
         self._closed = False  # Set by close(): no process starts again.
         self.stop_due = ""  # The reason of a stop that waits for the running exchanges (switch off, sign-out).
@@ -224,6 +227,7 @@ class CodexHost(HostChats, HostReader):
             self.writer = process.stdin
             self._fingerprint = new_fingerprint
             self.restart_due = False
+            self._last_output = time.monotonic()
             self._readers = [
                 threading.Thread(target=self._read, args=(process.stdout, generation), daemon=True,
                                  name="codex-host-reader"),
@@ -409,13 +413,36 @@ class CodexHost(HostChats, HostReader):
             replies = self._reply_count
         reply = self._request(method, params, generation, self.reply_timeout)
         if reply is None:
-            if method in ("thread/start", "thread/resume") and self._responding(generation, replies):
+            load = method in ("thread/start", "thread/resume")
+            if load:
+                self._log_silent_load(method, generation)
+            if load and self._responding(generation, replies):
                 raise ThreadLoadTimeout(f"{method}: no reply")
             self._crash(generation, f"no reply to {method}")
             raise HostError(f"{method}: no reply")
         if reply.get("error"):
             raise HostError(f"{method}: {self.redact(str(reply['error'].get('message') or 'failed'))}")
         return reply.get("result") or {}
+
+    def _line_facts(self) -> tuple[float, list[tuple[str, Any]]]:
+        """The time since the process's last line, and its two reader threads with a name for each. Lock held."""
+        readers = [*self._readers, None, None]
+        return time.monotonic() - self._last_output, [("output reader", readers[0]), ("error reader", readers[1])]
+
+    def _log_silent_load(self, method: str, generation: int) -> None:
+        """Write one log line about the connection when a load got no answer, before the probe and the crash.
+
+        It says how long ago the last frame came, whether each of the two reader threads is alive, and the function
+        in which each stands: a reader that waits for a lock and a host that sends nothing look the same from the
+        caller. The line holds the method and these facts only: no content of a request and no id of a chat.
+        """
+        with self.lock:
+            if generation != self._generation or self.process is None:
+                return
+            quiet, readers = self._line_facts()
+        threads = "; ".join(f"the {name} is {standing(thread)}" for name, thread in readers)
+        self.log(f"Codex host: no answer to {method} in {self.reply_timeout:.0f} seconds; the last frame came "
+                 f"{quiet:.0f} seconds ago; {threads}.")
 
     def _responding(self, generation: int, replies: int) -> bool:
         """Any reply counts, including a refusal of the read-only probe. A process that is gone answers nothing."""

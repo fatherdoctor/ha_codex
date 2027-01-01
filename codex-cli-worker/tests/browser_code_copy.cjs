@@ -4,6 +4,7 @@
 //    keyboard and named "Copy code"; it sits at the left of the bar above the code and covers none of the code.
 // 2. With a clipboard, a click puts exactly the code on the clipboard, shows "Copied", then shows "Copy" again.
 // 3. Where the clipboard is missing or refuses, the code is selected instead and the button says to copy it by hand.
+//    In both cases a live status beside the button says which of the two happened, and the button keeps the focus.
 // 4. The chat list preview and the code's own text do not include the button's label.
 // 5. An answer that starts with indented code copies with the nesting of its lines.
 const {chromium} = require('playwright');
@@ -66,8 +67,13 @@ async function checkPlacement(page, label) {
       const button = sent.locator('.md-copy');
       await button.focus();
       assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Copy code');
+      // The status is there, and empty, before the click: a screen reader announces only a change to it.
+      const status = sent.getByRole('status');
+      assert.equal(await status.textContent(), '', `${label}: nothing is announced before a copy`);
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.querySelector('#messages .message.user .md-copy').textContent === 'Copied');
+      assert.match(await status.textContent(), /copied/i, `${label}: the status says that the copy worked`);
+      assert.ok(await button.evaluate(el => el === document.activeElement), `${label}: the button keeps the focus`);
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'trigger:\n  - platform: sun\n    event: sunset');
       // The label returns after a short time (2 seconds).
       await page.waitForFunction(
@@ -108,11 +114,25 @@ async function checkPlacement(page, label) {
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
       await openMarkdownChat(page);
-      await page.locator('#messages .message.user .md-copy').click();
+      const sent = page.locator('#messages .message.user .md-code');
+      const button = sent.locator('.md-copy');
+      await button.focus();
+      await page.keyboard.press('Enter');
       await page.waitForFunction(
         () => document.querySelector('#messages .message.user .md-copy').textContent === 'Selected, copy it');
-      assert.equal(await page.evaluate(() => window.getSelection().toString()),
-        'trigger:\n  - platform: sun\n    event: sunset', `clipboard ${refuse}: the code is selected`);
+      const said = await sent.getByRole('status').textContent();
+      assert.match(said, /selected/i, `clipboard ${refuse}: the status says that the code is selected`);
+      assert.doesNotMatch(said, /copied/i, `clipboard ${refuse}: the status does not claim a copy`);
+      const checkKept = async when => {
+        assert.equal(await page.evaluate(() => window.getSelection().toString()),
+          'trigger:\n  - platform: sun\n    event: sunset', `clipboard ${refuse}: the code is selected ${when}`);
+        assert.ok(await button.evaluate(el => el === document.activeElement),
+          `clipboard ${refuse}: the button has the focus ${when}`);
+      };
+      await checkKept('after the refusal');
+      await page.waitForFunction(
+        () => document.querySelector('#messages .message.user .md-copy')?.textContent === 'Copy', null, {timeout: 5000});
+      await checkKept('after the label returns');
       assert.deepEqual(errors, [], `clipboard ${refuse}: no page errors`);
       await context.close();
     }
