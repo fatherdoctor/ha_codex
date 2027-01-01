@@ -670,6 +670,7 @@ function forgetAccountOnChange(signedIn) {
 /** Put the sign-in state on the page; see loadLogin. */
 function renderLogin(auth) {
   const signedIn = Boolean(auth.codex_login?.status_ok);
+  const signInChanged = signedIn !== chatgptAccount.signedIn;
   const pending = Boolean(auth.pending);
   // The worker reports "rejected" when OpenAI refused the saved sign-in (expired or revoked),
   // although the local sign-in file is still there.
@@ -710,4 +711,5 @@ function renderLogin(auth) {
   keepOnDevice(SIGNED_IN_MARK, signedIn ? "1" : "");
   renderSigninPage();
   showChatColumn();
+  if (signInChanged) controls();
 }

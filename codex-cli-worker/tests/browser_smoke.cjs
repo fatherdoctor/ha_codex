@@ -273,6 +273,57 @@ async function checkPinStays(browser, errors) {
   await context.close();
 }
 
+const PLAIN_FAILURES = [
+  {
+    name: "another device deleted the chat",
+    async check(page, id) {
+      await page.route(`**/preview/tasks/${id}/continue`, (route) =>
+        route.fulfill({ status: 404, json: { error: "gone" } }));
+      await page.locator("#send").click();
+      await page.locator("#notice").filter({ hasText: /chat was deleted/i }).waitFor();
+    },
+  },
+  {
+    name: "the ChatGPT sign-in expired",
+    async check(page) {
+      const auth = { status: "idle", pending: false, codex_login: {
+        status_ok: false, has_auth_file: true, server_check: "rejected",
+      } };
+      await page.route("**/auth/status", (route) => route.fulfill({ json: { ok: true, auth } }));
+      const disabled = await page.evaluate(async () => {
+        await loadLogin();
+        return document.querySelector("#send").disabled;
+      });
+      assert.equal(disabled, true, "Send is off as soon as the expired sign-in is shown");
+    },
+  },
+];
+
+async function checkPlainFailures(browser, errors) {
+  const text = "Which invented lights are on the porch?";
+  for (const { name, check } of PLAIN_FAILURES) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    try {
+      const page = await context.newPage();
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto("http://127.0.0.1:9137/preview/");
+      await page.locator(".chat-row").first().waitFor();
+      const id = await page.evaluate(async () =>
+        (await api("tasks", { prompt: "List the invented hall lights.", queue: true })).task_id);
+      await page.waitForFunction((chat) =>
+        api(`tasks/${encodeURIComponent(chat)}`).then((data) => data.task.status === "completed"), id);
+      await page.evaluate((chat) => selectChat(chat), id);
+      await page.locator("#message").fill(text);
+      await page.waitForFunction(() => !document.querySelector("#send").disabled);
+      await check(page, id);
+      assert.equal(await page.locator("#message").inputValue(), text, `${name}: the typed text stays in the box`);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+
 (async () => {
   const output =
     process.env.CODEX_CHAT_QA_DIR || path.join(os.tmpdir(), "codex-chat-qa");
@@ -960,6 +1011,8 @@ async function checkPinStays(browser, errors) {
     await require("./browser_dropped_file.cjs")(browser, output, errors);
     for (const item of CHOICE_CASES) await checkQuickChoices(browser, errors, item);
     await checkPinStays(browser, errors);
+    // The plain failures of the page: a chat deleted on another device, and the ChatGPT sign-in that has ended.
+    await checkPlainFailures(browser, errors);
     // In Home Assistant's light theme a fill that is too light for white text is darkened; the dark theme keeps it.
     for (const [darkMode, color, fill, text] of [
       [false, "#009ac7", "#00708f", "#ffffff"],

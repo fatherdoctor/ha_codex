@@ -71,7 +71,8 @@ from worker_signin import (CLEARED_SIGN_IN_CODE, SIGN_IN_EXPIRED_MESSAGE, SIGN_I
 from masking import (SENSITIVE_REPLACEMENTS, SHARE_DOUBLE_QUOTED, SHARE_MAX_LINES, SHARE_QUOTED_BODY,  # noqa: F401
                      SHARE_SECRET_KEY, SHARE_SECRET_REPLACEMENTS, SHARE_SECRET_SEPARATOR, SHARE_SINGLE_QUOTED,
                      SHARE_STEP_MARKS, Masking)
-from request_access import UNVERIFIED_ACCOUNT, RequestAccess  # noqa: F401 (the tests read UNVERIFIED_ACCOUNT here)
+# The two sentences a refusal at the door carries; the tests read them here, as they read every moved name.
+from request_access import HOME_ASSISTANT_UNANSWERING, UNVERIFIED_ACCOUNT, RequestAccess  # noqa: F401
 import safety_block
 import media_files
 from uploads import Uploads

@@ -201,6 +201,11 @@ function carryIntoBox(id, text) {
 }
 // The chats this window is deleting now. Their text goes with them, also when a refresh finds them gone first.
 const deletingHere = new Set();
+// The one sentence a press that met a deleted chat shows: the text stays in the box, and the next Send starts a chat.
+const DELETED_CHAT_NOTICE =
+  "The chat was deleted on another device; your message stays in the box, and Send starts a new chat.";
+// True while the box holds text that a press carried out of a chat another device deleted; controls() reads it.
+let deletedChatCarried = false;
 /**
  * The worker says that the open chat is gone: open a new chat and move the text there. Nothing happens when another
  * chat is open by now, or while this window deletes chats itself, which takes the text away with the chat.
@@ -213,6 +218,7 @@ function leaveGoneChat(id, { pressedSend = false, keepSidebar = false } = {}) {
   carryIntoBox(id, text);
   if (pressedSend && text.trim()) {
     state.drafts.warn(null);
+    deletedChatCarried = true; // The notice then says that the chat was deleted, not that it changed.
     controls();
   }
 }
@@ -260,6 +266,8 @@ function controls() {
   const queueing = working || state.full;
   // An answer waits until the page reads the chat again: the card may be out of date.
   const lost = connectionLost();
+  // The ChatGPT sign-in has ended: nothing can be sent until a new sign-in, and the text in the box stays for it.
+  const ended = chatgptAccount.signedIn === false;
   drawConnection();
   // What stops any message to this chat, whether typed or picked from choices.
   const blocked =
@@ -275,7 +283,7 @@ function controls() {
   // A prepared file goes out without a text too. The browser itself refuses an empty box that is required.
   $("message").required = !state.files.length;
   $("send").disabled =
-    blocked || Boolean(delivery) || preparingCount(state.files) > 0 || (!$("message").value.trim() && !state.files.length);
+    blocked || ended || Boolean(delivery) || preparingCount(state.files) > 0 || (!$("message").value.trim() && !state.files.length);
   for (const button of document.querySelectorAll("#messages .choice"))
     button.disabled = lost || blocked || working;
   for (const button of document.querySelectorAll("#messages .permission-action"))
@@ -301,9 +309,12 @@ function controls() {
     state.busy ||
     state.files.length + preparingCount(state.files) >= UPLOADS_PER_MESSAGE;
   let notice = "";
-  if (state.drafts.warned.has(state.id) && $("message").value.trim())
+  const warned = state.drafts.warned.has(state.id);
+  // The sentence of a deleted chat stands only as long as the warning of the text that was carried out of it.
+  if (!warned) deletedChatCarried = false;
+  if (warned && $("message").value.trim())
     // The chat changed while this text waited in the box; the first Send kept it and warned, the next sends it.
-    notice = CHANGED_CHAT_NOTICE;
+    notice = deletedChatCarried ? DELETED_CHAT_NOTICE : CHANGED_CHAT_NOTICE;
   else if (task?.permission_required)
     notice = `Review the permission request above to continue, or stop the task. ${nextChoiceNote()}`.trim();
   else if (held)
