@@ -59,6 +59,8 @@ const UPLOAD_MAX_EDGE = 2048;
 const DRAFT_PREFIX = "codex-draft-record:";
 // Where an older page keeps a draft as plain text, and shows whatever is there as text. Nothing new is stored here.
 const OLD_DRAFT_PREFIX = "codex-draft:";
+// The form of a write identifier, as DraftMap.nextWrite() makes it.
+const WRITE_ID = /^[0-9a-z]+-[0-9a-z]+-[0-9a-z]*$/;
 const CHANGED_CHAT_NOTICE = "The chat changed while you were typing, so press Send again to send this draft.";
 /**
  * The typed text of each chat by its id, null for a new chat. Every edit is written to two places: the tab's
@@ -99,20 +101,44 @@ class DraftMap extends Map {
   }
   takeOldSlot(storage, key, shared) {
     const id = key.slice(OLD_DRAFT_PREFIX.length) || null;
-    let record = null;
     try {
-      const old = DraftMap.parse(storage.getItem(key));
-      if (!old) return;
-      record = DraftMap.join(old, DraftMap.parse(storage.getItem(this.slot(id))));
+      let record = this.readBoth(storage, id);
+      if (!record) return;
       const unshared = Boolean(record.text) && !record.write;
       if (unshared) record = { ...record, write: this.nextWrite() };
-      if (record.text || !shared) storage.setItem(this.slot(id), JSON.stringify(record));
-      storage.removeItem(key); // Only after the new slot holds the text.
+      if (record.text || !shared) this.store(storage, id, record);
+      else storage.removeItem(key);
       if (!shared && record.text) this.shareTaken(id, record, unshared);
     } catch (_) {
-      // Storage may be full: the old slot keeps the text for the next load, and this page shows it now.
-      if (record && !shared) this.adopt(id, record);
+      /* Storage may be full: the old slot keeps the text, readBoth() still finds it, and the next load tries again. */
     }
+  }
+  /** Read a chat's draft in one storage, with what is still in the slot of an older page because its move failed. */
+  readBoth(storage, id) {
+    const now = DraftMap.parse(storage.getItem(this.slot(id)));
+    const old = DraftMap.parseOld(storage.getItem(OLD_DRAFT_PREFIX + (id || "")));
+    return old ? DraftMap.join(old, now) : now;
+  }
+  /**
+   * Store a chat's record in one storage. It replaces what a failed move left in the slot of an older page: a text there
+   * goes only after the new slot holds the record, and at once when the box was emptied or sent.
+   */
+  store(storage, id, record) {
+    const old = OLD_DRAFT_PREFIX + (id || "");
+    if (!record.text) storage.removeItem(old);
+    storage.setItem(this.slot(id), JSON.stringify(record));
+    storage.removeItem(old);
+  }
+  /**
+   * Read the slot of an older page. It is a record only when it is, byte for byte, what an earlier build of this code
+   * wrote, with that build's form of write identifier. Anything else is the person's own text and stays as typed, also
+   * text that happens to be JSON with the same field names.
+   */
+  static parseOld(raw) {
+    const record = DraftMap.parse(raw);
+    if (!record) return null;
+    const known = typeof record.revision === "string" && (record.write === null || WRITE_ID.test(record.write));
+    return known && JSON.stringify(record) === raw ? record : { text: raw, revision: "", write: null };
   }
   /** Join the draft of an older page with the one in the new slot: two different texts both stay, the old page's first. */
   static join(old, now) {
@@ -125,7 +151,7 @@ class DraftMap extends Map {
     const shared = this.readShared(id);
     if (unshared ? shared?.text : shared?.write !== record.write) return;
     try {
-      localStorage.setItem(this.slot(id), JSON.stringify({ ...record, warned: false }));
+      this.store(localStorage, id, { ...record, warned: false });
     } catch (_) {
       /* Storage may be full or disabled. */
     }
@@ -150,14 +176,14 @@ class DraftMap extends Map {
   }
   readWindow(id) {
     try {
-      return DraftMap.parse(sessionStorage.getItem(this.slot(id)));
+      return this.readBoth(sessionStorage, id);
     } catch (_) {
       return null;
     }
   }
   readShared(id) {
     try {
-      return DraftMap.parse(localStorage.getItem(this.slot(id)));
+      return this.readBoth(localStorage, id);
     } catch (_) {
       return null;
     }
@@ -195,7 +221,7 @@ class DraftMap extends Map {
   }
   writeWindow(id, record) {
     try {
-      sessionStorage.setItem(this.slot(id), JSON.stringify(record));
+      this.store(sessionStorage, id, record);
     } catch (_) {
       /* Storage may be full or disabled. */
     }
@@ -237,7 +263,7 @@ class DraftMap extends Map {
     this.writeWindow(id, { ...record, warned: this.warned.has(id) });
     if (text) {
       try {
-        localStorage.setItem(this.slot(id), JSON.stringify(record));
+        this.store(localStorage, id, record);
       } catch (_) {
         /* Storage may be full or disabled. */
       }
@@ -259,7 +285,7 @@ class DraftMap extends Map {
     this.writeWindow(id, { ...record, warned: this.warned.has(id) });
     if (!own.write || this.readShared(id)?.write !== own.write) return;
     try {
-      localStorage.setItem(this.slot(id), JSON.stringify(record));
+      this.store(localStorage, id, record);
     } catch (_) {
       /* Storage may be full or disabled. */
     }
@@ -299,16 +325,11 @@ class DraftMap extends Map {
    * without it, always, and no other window puts its text back (keepOwn).
    */
   clearShared(id, owned) {
-    let shared = null;
-    try {
-      const raw = localStorage.getItem(this.slot(id));
-      if (raw !== null) shared = DraftMap.parse(raw);
-    } catch (_) {
-      return;
-    }
+    const shared = this.readShared(id);
     if (!shared) return;
     if (owned !== undefined && shared.write !== owned) return; // A later write from another window survives.
     DraftMap.removeShared(this.slot(id), owned === undefined);
+    DraftMap.removeShared(OLD_DRAFT_PREFIX + (id || ""), false); // Left there when its move failed.
   }
   /** Remove one shared draft. With `final` it is emptied first, which tells the other windows to put nothing back. */
   static removeShared(key, final) {

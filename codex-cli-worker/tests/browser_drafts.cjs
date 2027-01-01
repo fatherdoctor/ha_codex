@@ -38,6 +38,10 @@ const seedOld = (page, id, text, shared = false) => page.evaluate(([key, value, 
   if (both) localStorage.setItem(key, value);
 }, [`codex-draft:${id || ""}`, text, shared]);
 
+// A stored record as an earlier build wrote it, and a person's own text with the same field names.
+const RECORD = JSON.stringify({ text: TEXT, revision: "", write: "m1-1-abc" });
+const LOOKALIKE = JSON.stringify({ text: "An invented lamp", write: "soon" });
+
 // Where a draft was made, and what the box shows after a reload and after the app closes. The slot of an older page
 // stays free in every row, so that page never shows a stored record as text.
 const OLD_PAGE = [
@@ -45,8 +49,9 @@ const OLD_PAGE = [
   { name: "typed on this page", make: (page) => box(page).fill(TEXT), typedHere: true, left: TEXT },
   { name: "an empty box", make: async () => {}, typedHere: true, left: "" },
   { name: "a record that an earlier build left in the old slot",
-    make: (page, id) => seedOld(page, id, JSON.stringify({ text: TEXT, revision: "", write: "invented-write" }), true),
-    left: TEXT },
+    make: (page, id) => seedOld(page, id, RECORD, true), left: TEXT },
+  { name: "a text typed on the old page that only looks like a record",
+    make: (page, id) => seedOld(page, id, LOOKALIKE), left: LOOKALIKE },
   { name: "an empty record that an earlier build left in the old slot",
     make: (page, id) => seedOld(page, id, JSON.stringify({ text: "", revision: "", write: null })), left: "" },
   { name: "typed on this page, then another on the old page", make: async (page, id) => {
@@ -54,6 +59,20 @@ const OLD_PAGE = [
     await seedOld(page, id, OTHER_TEXT);
   }, left: `${OTHER_TEXT}\n\n${TEXT}` },
 ];
+
+// A draft in the slot of an older page that cannot move, because that storage has no room for the new slot.
+const NO_ROOM = [
+  { name: "no room for this window's own draft", where: "sessionStorage", value: TEXT },
+  { name: "no room for the shared draft", where: "localStorage", value: RECORD },
+];
+/** Refuse every new draft slot in one storage, before the page loads. */
+const refuseDrafts = (where) => ({ content: `{
+  const setItem = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    if (this === window.${where} && key.startsWith("codex-draft-record:")) throw new DOMException("full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  };
+}` });
 
 // Storage that refuses to work, set up before the page loads.
 const REFUSALS = [
@@ -118,6 +137,20 @@ async function testDrafts(browser, errors) {
       assert.deepEqual(await oldSlot(again, chat), [null, null], `${label}: the old slot is free in a new window`);
       await context.close();
     }
+  }
+  for (const { name, where, value } of NO_ROOM) {
+    const { context, page } = await openPage(browser, errors, refuseDrafts(where));
+    await page.evaluate(([storage, key, text]) => window[storage].setItem(key, text), [where, `codex-draft:${CHAT}`, value]);
+    await page.reload();
+    await page.waitForFunction(() => state.catalog && state.chats.length);
+    await open(page, CHAT);
+    assert.equal(await box(page).inputValue(), TEXT, `${name}: the text still shows`);
+    await box(page).fill("");
+    assert.deepEqual(await oldSlot(page, CHAT), [null, null], `${name}: an emptied box frees the old slot`);
+    await page.reload();
+    await page.waitForFunction((id) => state.id === id && !state.loading, CHAT);
+    assert.equal(await box(page).inputValue(), "", `${name}: an emptied text does not come back`);
+    await context.close();
   }
   for (const { name, setup } of REFUSALS) {
     const { context, page } = await openPage(browser, errors, setup);
