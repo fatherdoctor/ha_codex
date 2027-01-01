@@ -4,8 +4,10 @@ The code standard behind these checks has five rules: delete before you move; no
 without a listed exemption; no special case bolted into a busy function; no helper that hands out any module
 global by name; one model for each concept. Two of them can be checked by a machine, and this script checks them:
 
-1. Size. No source file (Python, JavaScript, CSS, shell, HTML) is longer than 1,000 lines, unless SIZE_EXEMPT
-   lists it. A listed file that is no longer too long, or no longer exists, also fails: remove it from the list.
+1. Size. No source file (Python, JavaScript, CSS, shell, HTML) has more than 1,000 counted lines, unless
+   SIZE_EXEMPT lists it. Blank lines, comments and docstrings do not count: what explains the code is never a
+   reason to split a file, and deleting it never makes one fit. A listed file that is no longer too long, or no
+   longer exists, also fails: remove it from the list.
 2. Globals by name. No Python code reads or writes a module global through a name it computes:
    `globals()[name]`, `globals().get(name)`, `vars()[name]`, `getattr(sys.modules[__name__], name)` and the
    same through a variable that holds `globals()`. Such a helper hides which names a caller uses, so a reader
@@ -24,9 +26,11 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import os
 import re
 import sys
+import tokenize
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,13 +66,49 @@ def source_files(root: Path):
                 yield path.relative_to(root).as_posix(), path
 
 
+def _python_notes(text: str) -> set[int]:
+    """The numbers of the lines that are only a comment or part of a docstring. Raises when text is not Python."""
+    notes = set()
+    for node in ast.walk(ast.parse(text)):
+        if (isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and ast.get_docstring(node, clean=False) is not None):
+            notes.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
+    for token in tokenize.generate_tokens(io.StringIO(text).readline):
+        if token.type == tokenize.COMMENT and not token.line[:token.start[1]].strip():
+            notes.add(token.start[0])
+    return notes
+
+
+def _other_notes(lines: list[str], suffix: str) -> set[int]:
+    """The same for the other languages, from how each line starts and where a block comment ends."""
+    line_mark = {".sh": "#", ".css": None, ".html": None}.get(suffix, "//")
+    opening, closing = {".sh": (None, None), ".html": ("<!--", "-->")}.get(suffix, ("/*", "*/"))
+    notes, inside = set(), False
+    for number, line in enumerate(lines, 1):
+        rest = line.strip()
+        if not inside and line_mark and rest.startswith(line_mark):
+            notes.add(number)
+            continue
+        while inside or opening and rest.startswith(opening):
+            _, end, rest = rest[0 if inside else len(opening):].partition(closing)
+            inside, rest = not end, rest.strip()
+            if inside:
+                break
+        if not rest:
+            notes.add(number)
+    return notes
+
+
 def line_count(path: Path) -> int:
-    """The number of lines as `wc -l` would count them, plus one for a last line with no newline."""
-    data = path.read_bytes()
-    count = data.count(b"\n")
-    if data and not data.endswith(b"\n"):
-        count += 1
-    return count
+    """The number of lines that are not blank, not only a comment and not part of a docstring."""
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    lines = text.split("\n")
+    suffix = path.suffix.lower()
+    try:
+        notes = _python_notes(text) if suffix == ".py" else _other_notes(lines, suffix)
+    except (SyntaxError, ValueError, tokenize.TokenError):
+        notes = set()  # The globals check reports a Python file that does not parse.
+    return sum(bool(line.strip()) and number not in notes for number, line in enumerate(lines, 1))
 
 
 def check_sizes(root: Path, exempt: dict[str, str | int] | None = None) -> list[str]:
