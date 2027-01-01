@@ -69,7 +69,7 @@ Actions that take `task_id` reject IDs that don't match the app's format (letter
 
 If a user triggers an action, that user must be an active Home Assistant administrator. Calls with no user (such as an automation triggered on its own) are allowed so automations can run while nobody is there. Tasks still ask for permission in the chat, and no action can approve a permission card.
 
-Actions don't queue messages. Calling `start_task` or `continue_task` when all active chat slots are full, or when that chat already has a running task or queued message, returns an error. Use the app's chat page when you want to queue messages.
+Actions don't queue messages. Calling `start_task`, `continue_task`, or `reply_task` when all active chat slots are full returns an error, and so does `continue_task` when that chat already has a running task or queued message. The answer buttons of a notification do wait: a tapped answer stays in the queue until a slot is free, while a `reply_task` call that was refused must be made again. Use the app's chat page when you want to queue messages.
 
 Example automation action:
 
@@ -124,17 +124,34 @@ response_variable: continued_chat
 
 Answer a waiting question. `reply` is free text, or you can send one of the options from the event's `choices` list. Passing `turn_id` rejects a late reply if a newer question has already replaced it.
 
+The `codex_cli_task_result` event comes for every chat, including chats on the app's page and scheduled runs, so an automation that answers must choose its chats. This example answers only the task it started, and stops if that task ends without a question or the wait times out.
+
 ```yaml
-action: codex_cli.reply_task
-data:
-  task_id: "{{ trigger.event.data.task_id }}"
-  turn_id: "{{ trigger.event.data.turn_id }}"
-  reply: "Don't change anything"
+- action: codex_cli.start_task
+  data:
+    prompt: Check my Home dashboard and ask me before you change anything.
+  response_variable: started_task
+- wait_for_trigger:
+    - trigger: event
+      event_type: codex_cli_task_result
+      event_data:
+        task_id: "{{ started_task.task_id }}"
+  timeout: "00:05:00"
+  continue_on_timeout: false
+- condition: template
+  value_template: "{{ wait.trigger.event.data.status == 'waiting_for_input' }}"
+- action: codex_cli.reply_task
+  data:
+    task_id: "{{ wait.trigger.event.data.task_id }}"
+    turn_id: "{{ wait.trigger.event.data.turn_id }}"
+    reply: "Don't change anything"
 ```
 
 ## Events
 
 When a task completes, fails, is cancelled, or needs input, the app fires the `codex_cli_task_result` event (in addition to any notification). In an automation, `trigger.event.data` includes `task_id`, `turn_id`, `status`, `summary`, `question`, `choices`, `details`, `attachments`, and the nested `response` object. A task cut off by a restart of the app is reported as `failed` once the app runs again, but after a start of the whole box that event can be lost, because Home Assistant may not be ready for it yet.
+
+A task that waits on a permission card sends no event for that wait. The event comes only when the task goes on and ends or asks a question after someone answers the card on the app's page, when the task is cancelled, or when its time limit (**Time limit for a task**, one hour by default) ends it as `failed`. Until then, the signs are the app's **Codex needs permission** notification and the **Permission prompts** sensor, which counts every request the latest conversation raised, also the answered ones.
 
 When Codex blocks a turn for safety, the app fires `codex_cli_safety_blocked` with `task_id` and `turn_id`.
 
