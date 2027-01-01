@@ -266,7 +266,8 @@ function renderTask(force = false) {
   const task = state.task;
   if (!task) return;
   const queued = task.queued_message || null;
-  if (state.edit && (state.edit.id !== queued?.queue_id || queued?.steer)) state.edit = null;
+  if (state.edit && !state.edit.saving && (state.edit.id !== queued?.queue_id || queued?.steer))
+    recoverQueuedEdit(state.edit);
   $("chat-title").textContent = task.title || "Untitled chat";
   showRetentionWarning(task.deletion_warning);
   $("chat-status").textContent = task.status === "in_queue"
@@ -276,7 +277,7 @@ function renderTask(force = false) {
     task.turns, task.task_source, task.history_incomplete, task.shared_history_gap, task.status, task.phone_holds_chat,
     task.chat_files?.complete,
     queued && [queued.queue_id, queued.message, queued.prompt_attachments, queued.revision, queued.steer],
-    state.edit?.id, state.catalog?.backup_retention_days, chatWorks(task.task_id),
+    task.current_turn_id, state.edit?.id, state.catalog?.backup_retention_days, chatWorks(task.task_id),
   ]);
   // Keep the old signature while a selection holds the draw, but refresh controls and polling.
   if (!force && (signature === state.signature || holdDrawing())) {
@@ -856,6 +857,7 @@ function renderQueued(area, taskId, entry) {
   const button = (text, className, onclick) => {
     const node = pushButton(text, className, onclick);
     node.disabled = Boolean(edit?.saving);
+    if (edit?.saving) node.title = "Wait for the edit to save.";
     actions.append(node);
     return node;
   };
@@ -869,7 +871,7 @@ function renderQueued(area, taskId, entry) {
     };
     input.addEventListener("input", () => {
       edit.text = input.value;
-      save.disabled = !input.value.trim();
+      updateSave();
       resize();
     });
     input.addEventListener("keydown", (event) => {
@@ -886,7 +888,16 @@ function renderQueued(area, taskId, entry) {
     button("Cancel", "subtle", cancelEdit);
     const save = button("Save", "", saveEdit);
     save.id = "queued-save";
-    save.disabled = Boolean(edit.saving) || !edit.text.trim();
+    const help = textNode("span", "", "queued-note");
+    help.id = "queued-edit-help";
+    save.setAttribute("aria-describedby", help.id);
+    actions.append(help);
+    const updateSave = () => {
+      help.textContent = edit.saving ? "Wait for the edit to save." : input.value.trim() ? "" : "Type text to save this edit.";
+      save.disabled = Boolean(help.textContent);
+      help.hidden = !save.disabled;
+    };
+    updateSave();
     // Set the caret before the user can select or replace the text.
     resize();
     input.focus();
@@ -904,28 +915,19 @@ function renderQueued(area, taskId, entry) {
       button("Move to box", "subtle", () => moveUnconfirmedToBox(entry)).id = "queued-move-box";
       button("Remove", "subtle danger", () => removeQueued(entry)).id = "queued-remove";
     } else if (steerState !== "reserved") {
-      if (canSteerQueued(state.task, entry))
-        button("Add to running turn", "subtle", () => steerQueued(taskId, entry)).id = "queued-steer";
+      if (state.task.status === "running") {
+        const send = button("Send now", "subtle", () => steerQueued(taskId, entry));
+        send.id = "queued-steer";
+        send.dataset.queueId = entry.queue_id;
+        send.setAttribute("aria-describedby", "queued-steer-help");
+        const help = textNode("span", "", "queued-note");
+        help.id = "queued-steer-help";
+        actions.append(help);
+      }
       button("Edit", "subtle", () => startEdit(entry)).id = "queued-edit-button";
       button("Remove", "subtle danger", () => removeQueued(entry)).id = "queued-remove";
     }
   }
-}
-function canSteerQueued(task, entry) {
-  const turn = currentPageTurn();
-  if (!task || task.status !== "running" || !turn || turn.command || entry.steer) return false;
-  if (!entry.message?.trim() || entry.prompt_attachments?.length || entry.command || entry.answers_turn_id) return false;
-  const turnMode = turn.permission_mode || task.permission_mode || "default";
-  if ((entry.permission_mode || turnMode) !== turnMode) return false;
-  const a = task.chat_settings || NO_SELECTION, b = entry.chat_settings || NO_SELECTION;
-  return ["model", "reasoning_effort", "fast"].every((field) => (a[field] ?? null) === (b[field] ?? null));
-}
-async function steerQueued(taskId, entry) {
-  const turn = currentPageTurn();
-  if (!turn?.turn_id || state.busy) return;
-  const data = await submitSteer(taskId, turn.turn_id, { queue_id: entry.queue_id, revision: entry.revision ?? 0 });
-  if (data?.state === "refused") showError("Could not deliver the message to the running turn; it is back in the queue.");
-  await reloadQueue();
 }
 async function moveUnconfirmedToBox(entry) {
   if (removing) return;
@@ -943,12 +945,14 @@ async function moveUnconfirmedToBox(entry) {
 }
 /** Open the editor for a waiting message, starting from its current text. */
 function startEdit(entry) {
-  state.edit = { id: entry.queue_id, text: entry.message, saving: false };
+  const text = entry.message || "";
+  state.edit = { id: entry.queue_id, taskId: state.id, text, original: text, saving: false };
   showError(null);
   renderTask(true);
 }
 /** Close the editor and keep the waiting message as it was. */
 function cancelEdit() {
+  if (state.edit?.saving) return;
   state.edit = null;
   renderTask(true);
 }
@@ -970,12 +974,10 @@ async function saveEdit() {
     await api(`queue/${encodeURIComponent(edit.id)}`, { message });
     if (state.edit === edit) state.edit = null;
   } catch (error) {
-    showError(error);
     edit.saving = false;
-    // A 404 means it started while it was being edited, so there is nothing left to edit.
-    if (error.status === 404 && state.edit === edit) state.edit = null;
-    // Unlock the editor even if the refresh below cannot reach the worker.
-    renderTask(true);
+    if (error.status === 404) recoverQueuedEdit(edit);
+    else if (state.id === edit.taskId) showError(error);
+    if (state.id === edit.taskId) renderTask(true);
   }
   await reloadQueue();
 }

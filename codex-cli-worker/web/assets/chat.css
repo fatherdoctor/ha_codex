@@ -630,6 +630,10 @@ h1 {
   font-size: calc(12px * var(--text-scale));
   border-radius: 8px;
 }
+.steer-send {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .queued-actions .danger {
   color: var(--error);
 }

@@ -391,14 +391,14 @@ function slashMatches(value) {
  * or null for plain text. Text after the command makes the message plain text,
  * unless the command takes text.
  */
-function slashCommand(value) {
+function slashCommand(value, { includeUnavailable = false } = {}) {
   const typed = /^\/(\S+)(?:\s+([\s\S]+))?$/.exec(value.trim());
   if (!typed) return null;
   const word = typed[1].toLowerCase();
   const text = typed[2] || "";
   const command = SLASH_COMMANDS.find(
     ({ name, aliases = [], takesText, available }) =>
-      [name, ...aliases].includes(word) && (!text || takesText) && available(),
+      [name, ...aliases].includes(word) && (!text || takesText) && (includeUnavailable || available()),
   );
   // The worker reads the command word in small letters.
   return command ? { command, message: `/${command.name}${text && ` ${text}`}` } : null;
