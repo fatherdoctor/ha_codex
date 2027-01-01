@@ -1,1 +1,0 @@
-**A failed move of a chat shows its notice in the list, or under the chat when the list is shut.** A save that fails asks for a refresh and a look at the list before retrying, and a move that works clears the notice.

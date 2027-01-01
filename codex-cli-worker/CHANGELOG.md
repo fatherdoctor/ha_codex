@@ -1,44 +1,45 @@
 # Changelog
 
-## 0.8.0-beta.1 - 2026-12-31
+## 0.8.0-beta.2 - 2027-01-01
 
-A test build of 0.8 for the maintainer. The changes since 0.7.1 are listed here.
+A test build of 0.8 for the maintainer. The changes since 0.8.0-beta.1 are listed here.
 
 ### Before you update
 
 - **Turn on the backup option in the update window**, so you can go back if you need to.
 - **Restart Home Assistant once after the update.**
+- **Coming from 0.7?** Please also read [the notes of 0.8.0-beta.1](https://github.com/fatherdoctor/ha_codex/releases/tag/v0.8.0-beta.1).
 - Stored data: 0.7.1 can read what this version saves, with two exceptions. It drops a waiting message that has only files, and it does not show messages from your phone. To go back for sure, restore the backup.
 
 ### New
 
-- **Messages from your phone show up on the Codex page.** With Remote Control on, an open chat shows its messages, steps and replies as they happen, and they are still there after a reload.
-- **A new sensor shows how much disk space the add-on uses.**
-- **In Full access, a tool that needs an answer now asks you.** Before, it got a "no" that you never gave.
-- **A queued message says when it waits for your answer or your permission.**
-- **The app now runs Codex 0.180.0.**
+- **The answer appears word by word while Codex writes it.** When you stop an answer, the words that were there stay.
+- **You can edit a message you sent.** **Edit** stands under the message. The first version stays in the chat, and work that is already done stands.
+- **Send now stands beside Queue** while Codex works.
 
-### Repaired: messages and files
+### Repaired: lost connection
 
-- **Text you did not send stays when the app closes.**
-- **You can drop a file on the message box, and send files without a text.**
-- **A message whose files were removed says so** and asks you to attach them again.
-- **Waiting messages are kept** when the saved list can't be read at the start.
-- **Your saved chats open even when the disk is full.**
-- **A stopped chat says Stopping until its work has really ended.**
-- **The chat stays at the end of an answer when more helpers start,** and it says when a picture or a file is left out.
-- **An answer that did not arrive is no longer shown as given.** An approval card that you open again shows what you chose.
+- **A message or a scheduled task no longer fails when the shared connection stops answering.** The app notices it after about a minute, connects again and sends the message once. We tried this by stopping the connection on purpose. We do not know yet why the connection stopped answering in beta 1. If it happens again, the app log now shows where it got stuck.
+- **A message that the network drops says so in plain words.**
+- **Typed text is not lost when something fails.**
+- **An automation that waits for a task also hears when a restart cut the task off.**
 
-### Repaired: schedules, sign-in and settings
+### Repaired: chats and answers
 
-- **An old schedule window no longer overwrites a newer change,** and it says when a run opens a new chat.
-- **A scheduled run that waits for a busy chat survives a change of the time zone.**
-- **A sign-in check that did not finish no longer says you are signed out.**
-- **Changing the permission mode in an older chat leaves the model for new chats alone.**
-- **The page shows the right thinking level for a model without "medium".**
-- **Text you type after pressing Save name stays in the field.**
-- **The app recognizes a password also in the line of a helper.**
-- **If an update of the integration fails, the old one is kept,** and the notice goes away once it works.
-- **The starter script in `examples/scripts.yaml` works.**
+- **The end of a chat stays in view** when the space around it changes.
+- **Recent and archived chats switch at once,** and **Load older chats** shows when there is something to load.
+- **A chat that you archive, restore or pin stays right,** also in a long list and with two tabs open. A failed move says so.
+- **An answer that is only a JSON example stays whole,** and indented code keeps its indentation.
+- **Two files with one name can be told apart.**
+- **A queued message says what its chat waits for,** also when that chat is not in the loaded list.
+- **The permission notification stays right with two requests waiting.**
+
+### Repaired: phone, sign-in and usage
+
+- **On a phone, no text field makes the page zoom in,** and the list of slash commands fits above the keyboard.
+- **A sign-out that fails says so and keeps Remote Control on.** After a sign-out, Remote Control says at once that you are signed out.
+- **The usage bars start empty,** and a line says when the usage could not be read. `/status` names the day of each reset.
+- **A screen reader hears whether Copy worked.**
+- **The guide has a complete example of an automation that answers a question from Codex.**
 
 [Earlier versions](https://github.com/fatherdoctor/ha_codex/releases)

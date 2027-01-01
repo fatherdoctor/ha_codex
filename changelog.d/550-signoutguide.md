@@ -1,1 +1,0 @@
-**The guide now says that signing out of ChatGPT stops Remote Control, and how to start it again.** After you sign in again, turn Remote Control off and on. It stays on across restarts of the app only while Codex is signed in.

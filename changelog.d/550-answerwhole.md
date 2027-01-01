@@ -1,1 +1,0 @@
-**An answer that is only a JSON example, such as a job record with a status, stays whole and no longer changes the state of the chat.** Only a chat from version 0.3.2 or earlier still has its JSON replies read as a status with a text.

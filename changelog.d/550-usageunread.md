@@ -1,1 +1,0 @@
-**When the sign-in check does not finish, the usage line says that the usage could not be read, not that Codex is signed out.** While a task runs and no quota figure is known yet, the note says that the quota is read after the task finishes.

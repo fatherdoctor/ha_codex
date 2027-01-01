@@ -1,6 +1,6 @@
 name: Codex for Home Assistant
 description: Chat with Codex in Home Assistant to explain your setup or update your configuration.
-version: "0.8.0-beta.1"
+version: "0.8.0-beta.2"
 slug: codex_cli_worker
 url: https://github.com/fatherdoctor/ha_codex
 image: ghcr.io/fatherdoctor/codex-cli-worker

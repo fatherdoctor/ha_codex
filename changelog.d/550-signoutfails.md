@@ -1,1 +1,0 @@
-**A sign-out from ChatGPT that fails says so and keeps Remote Control running.** Before, Remote Control stopped first, and a sign-out that failed could still read as "Codex signed out". Now Remote Control stops only after the sign-out is done. A sign-out that takes too long asks you to try again, and a working chat asks you to wait for it.
