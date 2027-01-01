@@ -488,12 +488,15 @@ integration. The new **Disk space used** sensor on the **Codex** device appears 
 leaves it alone: update it there to the app's version, then restart Home Assistant.
 
 **Going back with the backup:** Restore the app's backup under **Settings** > **System** > **Backups**, then restart Home
-Assistant when the app asks. If you installed the integration yourself, put back its matching version too. These do not
-come back:
+Assistant when the app asks. If you installed the integration yourself, put back its matching version too. Backups made
+on 0.8 leave out the GitHub sign-in and SSH folder. We do not know whether backups made on 0.7 include them, so check both
+connections after a restore:
 
-- **The GitHub sign-in:** the card says you are not connected. [Connect GitHub](#connect-github) again.
-- **The SSH folder** (`/data/.ssh`), with its keys and settings: SSH connections that Codex had set up fail. Set them up
-  again with new keys, and remove the old public keys from the other machines.
+- **The GitHub sign-in:** if the card says you are not connected, [connect GitHub](#connect-github) again.
+- **The SSH folder** (`/data/.ssh`), with its keys and settings: if it is missing, set up the SSH connections again with
+  new keys, and remove the old public keys from the other machines.
+
+These do not come back:
 - **Files attached to messages.**
 - **What you did after the backup was made,** such as new chats and schedules.
 
