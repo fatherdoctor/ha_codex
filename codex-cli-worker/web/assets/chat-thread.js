@@ -425,9 +425,10 @@ function renderTask(force = false) {
   if (typing?.isConnected) typing.focus({preventScroll: true});
   // The end of the chat shows a waiting card, unless a partial answer follows it: then scroll to the card itself, once.
   const toEnd = force || (!waitsAboveAnswer && (nearBottom || newCard));
+  // Before the scroll too: the note above the message box can make the chat area lower.
+  controls();
   area.scrollTop = toEnd ? area.scrollHeight : oldScroll;
   if (newCard && waitsAboveAnswer) newCard.scrollIntoView({block: "nearest"});
-  controls();
   ensureActivity();
 }
 // The table of /status under the open chat, or null. It is no message: only this page holds it. `known` has the ids of

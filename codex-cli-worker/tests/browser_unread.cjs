@@ -187,6 +187,14 @@ async function checkGrowingBox(browser, errors) {
   await grow("40px");
   await page.evaluate(() => { $("messages").scrollTop = 200; });
   assert.deepEqual(await grow("170px"), { end: false, top: 200 }, "a place further up stays");
+  const drawn = await page.evaluate(() => {
+    const height = $("messages").clientHeight;
+    state.full = true; // The note about the queue comes with this drawing.
+    state.signature = "";
+    renderTask(true);
+    return { lower: $("messages").clientHeight < height, end: chatEndInView() };
+  });
+  assert.deepEqual(drawn, { lower: true, end: true }, "a note that comes with the chat does not cover its end");
   await context.close();
 }
 
