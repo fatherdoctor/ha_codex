@@ -11,13 +11,10 @@ async function open(context, status) {
  const page = await context.newPage();
  const errors = []; page.on('pageerror', e => errors.push(e.message));
  await page.route('**/update-status', route => route.fulfill({json: {ok: true, ...status}}));
+ // The banner script asks once at load. Its answer is in when the script has kept it (updateStatus).
  await page.goto(base);
  await page.locator('.chat-row').first().waitFor();
- // The banner script asks once at load. Both banners start hidden and #restart-banner-text carries the page's own
- // words from the start, so this wait cannot tell whether the script answered; a row that expects a banner waits
- // for that banner instead (waitFor below), which is the wait that makes its words real.
- await page.waitForFunction(() => document.getElementById('update-banner-open').hasAttribute('href')
-   || document.getElementById('update-banner').hidden === document.getElementById('restart-banner').hidden);
+ await page.waitForFunction(() => updateStatus !== null);
  return {page, errors};
 }
 
