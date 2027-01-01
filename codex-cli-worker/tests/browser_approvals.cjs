@@ -47,9 +47,7 @@ async function testApprovals(browser, output, errors) {
   assert.equal(await approvalPage.evaluate(() => document.querySelectorAll(".permission-card").length), 1);
   // The chat scrolls to a request once. A later redraw of the same request leaves the owner's place alone.
   await approvalPage.setViewportSize({width: 1440, height: 420});
-  const overflow = await approvalPage.evaluate(async () => {
-    // The page first brings the end of the chat back into view in the lower window.
-    for (let frame = 0; frame < 3; frame += 1) await new Promise(requestAnimationFrame);
+  const overflow = await approvalPage.evaluate(() => {
     const area = document.getElementById("messages");
     area.scrollTop = 0;
     return area.scrollHeight - area.clientHeight;
