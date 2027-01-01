@@ -19,7 +19,7 @@ A test build of 0.8 for the maintainer. The changes since 0.8.0-beta.1 are liste
 
 ### Repaired: lost connection
 
-- **A message or a scheduled task no longer fails when the shared connection stops answering.** The app notices it after about a minute, connects again and sends the message once. We tried this by stopping the connection on purpose. We do not know yet why the connection stopped answering in beta 1. If it happens again, the app log now shows where it got stuck.
+- **With Remote Control on, a message or a scheduled task survives a shared connection that stopped answering.** When the chat can't be opened over that connection, the app connects again and then sends the message once. That can take about a minute. We tried it by stopping the connection on purpose. We do not know yet why it stopped answering in beta 1. If it happens again, the app log shows where it got stuck. A connection that stops in the middle of an answer still ends that answer.
 - **A message that the network drops says so in plain words.**
 - **Typed text is not lost when something fails.**
 - **An automation that waits for a task also hears when a restart cut the task off.**
@@ -37,7 +37,7 @@ A test build of 0.8 for the maintainer. The changes since 0.8.0-beta.1 are liste
 ### Repaired: phone, sign-in and usage
 
 - **On a phone, no text field makes the page zoom in,** and the list of slash commands fits above the keyboard.
-- **A sign-out that fails says so and keeps Remote Control on.** After a sign-out, Remote Control says at once that you are signed out.
+- **A sign-out that fails says so and keeps Remote Control on.** After a sign-out, Remote Control says at once that you are signed out. After you sign in again, turn Remote Control off and on once.
 - **The usage bars start empty,** and a line says when the usage could not be read. `/status` names the day of each reset.
 - **A screen reader hears whether Copy worked.**
 - **The guide has a complete example of an automation that answers a question from Codex.**
