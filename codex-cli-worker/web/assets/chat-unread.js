@@ -328,9 +328,7 @@ function controls() {
       : (waiting || delivery) ? notice : "Type a message or attach a file to queue it.";
     $("send").title = reason;
     $("send").setAttribute("aria-description", reason);
-    // An empty box needs no line of its own: the button carries that reason.
-    const empty = !$("message").value.trim() && !state.files.length && !blocked && !waiting && !delivery;
-    if (!empty && !notice.includes(reason)) notice = `${notice} Queue: ${reason}`.trim();
+    if (!notice.includes(reason)) notice = `${notice} Queue: ${reason}`.trim();
   } else $("send").removeAttribute("aria-description");
   const words = stopWords();
   if (words) notice = words === STOPPING ? words : `${words} ${notice}`.trim();

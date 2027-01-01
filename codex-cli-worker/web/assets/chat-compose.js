@@ -869,10 +869,13 @@ function steerBlockReason() {
   return "";
 }
 function composerSteerReason() {
+  const queueAction = state.task?.queued_message
+    ? "Handle the waiting message before using Queue."
+    : "Use Queue instead.";
   return steerBlockReason() ||
-    (state.files.length || preparingCount(state.files) ? "Remove attachments or use Queue." : "") ||
+    (state.files.length || preparingCount(state.files) ? `Remove attachments. ${queueAction}` : "") ||
     (slashCommand($("message").value, { includeUnavailable: true }) ? "Clear the command to send plain text." : "") ||
-    (nextChoiceNote({ includeQueued: true }) ? "Use Queue to send with the settings you chose." : "") ||
+    (nextChoiceNote({ includeQueued: true }) ? `Change the settings to match the current answer. ${queueAction}` : "") ||
     (!$("message").value.trim() ? "Type text to add to the current answer." : "");
 }
 const steerButton = pushButton("Send now", "subtle steer-send", submitComposerSteer);
