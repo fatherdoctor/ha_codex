@@ -90,7 +90,8 @@ _QUOTED = r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\x60(?:\\.|[^\x60\\])*\x60"""
 _COMMENT_STARTS = {
     ".html": re.compile(r"<!--"),
     ".css": re.compile(_QUOTED + r"|/\*"),
-    ".js": re.compile(_QUOTED + r"|//|/\*"),
+    # An escaped character and a regex that opens with a class are code: /\/*$/ and /[/*]/ start no comment.
+    ".js": re.compile(_QUOTED + r"|\\.|/\[(?:\\.|[^\]\\])*\]|//|/\*"),
 }
 
 

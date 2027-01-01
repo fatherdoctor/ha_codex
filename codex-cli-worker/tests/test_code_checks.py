@@ -135,6 +135,7 @@ class TreeTests(unittest.TestCase):
             ("broken.py", "# one\ndef broken(:\n", 2),
             ("a.js", "// one\n\n/* two\n   three */\nx; // four\n/* five */ y;\n/* six */ /* seven */\n", 2),
             ("b.js", "/**\n * one\n */\nconst a = 1;\nconst b = '/*';\nconst c = 2;\n", 3),
+            ("c.js", 's.replace(/\\/*$/, "");\nx = /[/*]/;\ny;\n// why\n', 3),
             ("a.css", "/* one */\na {\n}\n/*\n\n*/ b {}\n", 3),
             ("a.sh", "#!/bin/sh\n# one\necho '#'\n", 1),
             ("a.html", "<!-- one\n two -->\n<p>\n<!-- three --></p>\n", 2),
