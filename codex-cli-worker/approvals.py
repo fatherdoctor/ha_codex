@@ -623,7 +623,10 @@ class AppServerSession(SessionCards):
         result = message.get("result") or {}
         if method == "initialize":
             self._write({"method": "initialized"})
-            self._request("thread/resume" if self.thread_params.get("threadId") else "thread/start", self.thread_params)
+            if self.thread_params.get("threadId"):  # Without the turns, as in CodexHost._call.
+                self._request("thread/resume", {**self.thread_params, "excludeTurns": True})
+            else:
+                self._request("thread/start", self.thread_params)
         elif method in {"thread/start", "thread/resume"}:
             self.thread_id = result["thread"]["id"]
             expected = self.thread_params.get("threadId")

@@ -73,7 +73,7 @@ class OtherClientsThreadTests(shared.SharedHostBase):
                 sent = [message for message in peer.served if (message.get("params") or {}).get("threadId") == THREAD]
                 self.assertEqual([message["method"] for message in sent], steps)
                 if not loaded:
-                    self.assertEqual(sent[0]["params"], {**LOAD, "threadId": THREAD})
+                    self.assertEqual(sent[0]["params"], {**LOAD, "threadId": THREAD, "excludeTurns": True})
 
     def test_the_settings_reach_the_host_after_the_line_broke(self) -> None:
         self.connect()
