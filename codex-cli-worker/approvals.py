@@ -66,7 +66,7 @@ STEER_NO_ANSWER = "No answer to the added text arrived."
 WORD_CHARACTERS = "".join(map(chr, range(0x21, 0x7F)))
 # A quoted value after a password label whose closing quote has not arrived; it can hold spaces (TEXT_PASSWORD_RE).
 OPEN_QUOTED_VALUE = re.compile(
-    rf'''\b{PASSWORD_LABELS}\b["']?\s*(?:[:=]\s*|\s+)("[^"\r\n]*|'[^'\r\n]*)\Z''', re.IGNORECASE)
+    rf'''\b{PASSWORD_LABELS}\b["']?(?:\s*+[:=]\s*+|\s++)("[^"\r\n]*|'[^'\r\n]*)\Z''', re.IGNORECASE)
 
 
 def settled_text(text: str) -> str:
@@ -720,7 +720,7 @@ class AppServerSession(SessionCards):
         a step of its own, and its words must not show twice.
         """
         item_id, text = item.get("id"), str(item.get("text") or "")
-        if not isinstance(item_id, str):
+        if not isinstance(item_id, str) or not self.turn_id:
             return
         if method == "item/started":
             if item.get("phase") != "commentary" and len(self._answers) < REQUEST_LIMIT:
