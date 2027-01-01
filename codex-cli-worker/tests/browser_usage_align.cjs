@@ -22,7 +22,16 @@ const FAILURES = [
   ['signed out', failed('signed_out', 'Codex is not signed in.'), /not signed in/i, false],
 ];
 
-/** After a good read, each failure clears the figures and gives fitting guidance; the next good read replaces it. */
+// A read deferred by a running task: its name, the weekly figure kept, and what the note says and does not say.
+const DEFERRED = [
+  ['deferred with figures', '37', /last known/i, /is read after/i],
+  ['deferred without figures', '', /is read after the task/i, /last known/i],
+];
+
+/**
+ * After a good read, each failure clears the figures and gives fitting guidance; the next good read replaces it. A
+ * deferred read names a last known quota only when it has a figure.
+ */
 async function checkFailures(page, name) {
   let usage;
   await page.route('**/preview/status', async route => {
@@ -61,6 +70,13 @@ async function checkFailures(page, name) {
     for (const part of [/automatic/i, /idle/i, /few minutes/i])
       assert.equal(part.test(shown.note), wait, `${label}: guidance ${part} in "${shown.note}"`);
     checkGood(await read(good('58', '31')), '58', '31', `${label}, after`);
+  }
+  for (const [deferred, week, says, saysNot] of DEFERRED) {
+    const label = `${name}, ${deferred}`;
+    const shown = await read({...good('', week), status: 'deferred', error: 'A Codex task is running.'});
+    assert.equal(/\d/.test(shown.figures[1]), Boolean(week), `${label}: the weekly figure`);
+    assert.match(shown.note, says, `${label}: the note`);
+    assert.doesNotMatch(shown.note, saysNot, `${label}: the note of the other case`);
   }
 }
 

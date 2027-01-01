@@ -203,7 +203,7 @@ class ScheduleStoreTests(unittest.TestCase):
                 self.assertEqual([(run['status'], run['due']) for run in store.runs()], expected_runs)
 
     def test_crash_between_reservation_and_task_save_is_not_retried(self):
-        value = self.save(); claim = self.store.reserve(NOW + 3600, value['id'])
+        value = self.save(); self.store.reserve(NOW + 3600, value['id'])
         self.engine = scheduling.Engine(scheduling.Store(self.path), self.worker)
         self.engine.tick(NOW + 3601)
         self.assertEqual(self.store.runs()[0]['status'], 'interrupted')

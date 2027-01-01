@@ -28,11 +28,13 @@ const detailNodes = (rows) => rows.flatMap(([term, value]) => [textNode("dt", te
 function renderUsage(usage, planType) {
   // An account can lack either limit, and the worker may have no quota data at all.
   usage = usage || {};
+  let anyFigure = false;
   // The worker's percentages already represent quota left, not quota used.
   for (const [id, key] of [["usage-five-hour", "five_hour"], ["usage-weekly", "weekly"]]) {
     const raw = usage[`${key}_percent`];
     const percent = typeof raw === "number" || (typeof raw === "string" && raw.trim()) ? Number(raw) : NaN;
     const valid = Number.isFinite(percent) && percent >= 0 && percent <= 100;
+    anyFigure = anyFigure || valid;
     // An empty field in a good read means the account has no such window.
     const unreported = usage.status === "ok" && (raw === undefined || raw === null || raw === "");
     $(id).textContent = valid ? `${percent}% left` : "Unavailable";
@@ -47,7 +49,10 @@ function renderUsage(usage, planType) {
     const reset = dateLabel(usage[`${key}_reset_at`], true) || usage[`${key}_reset`];
     $(id).title = bar.parentElement.title = valid && reset ? `Resets ${reset}` : "";
   }
-  showTextOrHide("usage-note", usage.status === "deferred" ? "Last known quota; refreshes after the task finishes."
+  // A task can start before the first good read, or after a failed one: then there is no last known quota to name.
+  const deferredNote = anyFigure ? "Last known quota; refreshes after the task finishes."
+    : "Quota is read after the task finishes.";
+  showTextOrHide("usage-note", usage.status === "deferred" ? deferredNote
     : usage.status === "ok" ? "" : usageFailureNote(usage));
   $("usage-plan").textContent = planLine(usage, planType);
 }

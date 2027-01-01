@@ -1,10 +1,8 @@
 """Model choice, runtime config, health route, background start failure, and task cancellation."""
 from __future__ import annotations
 
-import copy
 import importlib.util
 import os
-import subprocess
 import sys
 import tempfile
 import types
@@ -12,7 +10,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app_folders import isolated_app_folders
 from app_server_fixture import StubAppServer
 
 

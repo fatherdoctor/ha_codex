@@ -11,7 +11,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_server import server
 import worker_constants
@@ -120,11 +120,12 @@ class ReadRateLimitsTests(unittest.TestCase):
 class FetchCodexUsageTests(unittest.TestCase):
     """The account's read is the only source: a failure leaves usage unavailable with the reason."""
 
-    def fetch(self, read=None, active=None, codex=server.CODEX_BINARY, signed_in=True):
-        """Run fetch_codex_usage with stand-ins for the CLI, its sign-in and the read; no process may start."""
+    def fetch(self, read=None, active=None, codex=server.CODEX_BINARY, signed_in=True, finished=True):
+        """Run fetch_codex_usage with stand-ins for the CLI, its sign-in check and the read; no process may start."""
         with (patch.object(server, "active_task_id", return_value=active),
               patch.object(server, "codex_binary_path", return_value=codex),
-              patch.object(server, "codex_login_status", return_value={"status_ok": signed_in}),
+              patch.object(server, "codex_login_status",
+                           return_value={"status_ok": signed_in, "status_known": finished}),
               patch.object(server, "read_codex_rate_limits", **(read or {"return_value": CAPTURED["result"]})),
               patch.object(server.subprocess, "Popen") as popen):
             usage = server.fetch_codex_usage()
@@ -157,12 +158,30 @@ class FetchCodexUsageTests(unittest.TestCase):
             with self.subTest(category=category):
                 self.assert_unavailable(self.fetch(read=read), category)
 
-    def test_a_missing_or_signed_out_cli_says_so(self) -> None:
-        """With no CLI, or no sign-in, the read is not made and the reason says which."""
-        with patch.object(server, "read_codex_rate_limits") as read:
-            self.assert_unavailable(self.fetch(codex=""), "no_codex")
-            self.assert_unavailable(self.fetch(signed_in=False), "signed_out")
-            read.assert_not_called()
+    def test_a_missing_cli_says_so(self) -> None:
+        """With no CLI the read is not made and the reason says so."""
+        read = Mock()
+        self.assert_unavailable(self.fetch(read={"new": read}, codex=""), "no_codex")
+        read.assert_not_called()
+
+    def test_each_end_of_the_sign_in_check_gives_its_own_reason(self) -> None:
+        """Only a check that finished with no reads as signed out; the quota is read only after a yes."""
+        cases = (
+            # label, signed in, the check finished, the reason ("" for a good read)
+            ("finished with yes", True, True, ""),
+            ("finished with no", False, True, "signed_out"),
+            ("did not finish", False, False, "unavailable"),
+        )
+        for label, signed_in, finished, category in cases:
+            with self.subTest(case=label):
+                read = Mock(return_value=CAPTURED["result"])
+                usage = self.fetch(read={"new": read}, signed_in=signed_in, finished=finished)
+                if category:
+                    self.assert_unavailable(usage, category)
+                    read.assert_not_called()
+                else:
+                    self.assertEqual((usage["status"], usage["rate_limits_error_category"]), ("ok", ""))
+                    read.assert_called_once()
 
     def test_the_payload_keeps_only_the_fixed_reasons(self) -> None:
         """The state the page and the sensors read carries the fixed reason text, never other error text."""

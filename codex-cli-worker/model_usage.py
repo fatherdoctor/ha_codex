@@ -31,6 +31,7 @@ from worker_constants import (
     MODEL_LIST_TIMEOUT_SECONDS, MODEL_LIST_TTL_SECONDS, RETIRED_CHAT_MODELS, RETIRED_MODELS,
     USAGE_REFRESH_INTERVAL_SECONDS,
 )
+from worker_signin import sign_in_unknown
 from worker_state import WorkerState
 
 
@@ -296,7 +297,7 @@ def refresh_models(worker: WorkerNames) -> None:
             entries = worker.read_codex_models(codex)
             models = parse_codex_models(worker, entries) or None
             default = parse_codex_default(entries, models or ())
-    except Exception as exc:  # noqa: BLE001 - any failure leaves the built-in or last good list in use
+    except Exception as exc:  # any failure leaves the built-in or last good list in use
         print(f"Could not read the model list from Codex: {worker.diagnostic_error(exc)}", flush=True)
     with worker.state.model_list_lock:
         model_list_state = worker.state.model_list_state
@@ -455,8 +456,10 @@ def fetch_codex_usage(worker: WorkerNames) -> dict[str, Any]:
     codex = worker.codex_binary_path()
     if not codex:
         return usage_unavailable("no_codex")
-    if not worker.codex_login_status().get("status_ok"):
-        return usage_unavailable("signed_out")
+    login = worker.codex_login_status()
+    if not login.get("status_ok"):
+        # A check that did not finish says nothing about the sign-in, so it must not read as signed out.
+        return usage_unavailable("unavailable" if sign_in_unknown(login) else "signed_out")
     # The sign-in the read is made with; an answer is dropped if auth.json changes before it comes.
     signature = worker.auth_signature()
     try:
@@ -469,7 +472,7 @@ def fetch_codex_usage(worker: WorkerNames) -> dict[str, Any]:
             return {"status": "ok", "error": "", **usage, "source": "rate_limits", "note": "", "rate_limits_error": "",
                     "rate_limits_error_category": ""}
         return usage_unavailable("missing_window")
-    except Exception as exc:  # noqa: BLE001 - any failure leaves usage unavailable
+    except Exception as exc:  # any failure leaves usage unavailable
         # Classify in memory, then discard the upstream text: even a redactor cannot
         # know every account identifier or future credential spelling.
         rejected = rejected_sign_in_error(exc) and worker.record_sign_in_check("rejected", signature)

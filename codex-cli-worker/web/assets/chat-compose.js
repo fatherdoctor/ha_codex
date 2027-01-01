@@ -613,7 +613,7 @@ $("composer").addEventListener("submit", async (event) => {
         queue: true,
       },
       undefined,
-      attachments.length ? { limitMs: LONG_REQUEST_TIMEOUT_MS } : {},
+      { fromBox: true, ...(attachments.length ? { limitMs: LONG_REQUEST_TIMEOUT_MS } : {}) },
     );
     accepted = true;
     $("message").value = state.drafts.endDraft(id); // Before any controls(), which would save the sent text again.
@@ -644,6 +644,12 @@ $("composer").addEventListener("submit", async (event) => {
       await loadList().catch(() => {}); // Takes the chat out of the list; the next refresh reports worker problems.
     } else {
       showError(error);
+      if (error.dropped) {
+        // A dropped send is a lost connection, as a failed read is: the line shows until the list is read again, and
+        // the repeating read comes as soon as it does after a failed read (chat-connection.js, chat-shell.js).
+        reads.set("list", { lost: true });
+        polls.refresh.after(3000);
+      }
       // Free the page at once, before the refresh below.
       state.busy = false;
       controls();

@@ -39,8 +39,9 @@ async function testApprovals(browser, output, errors) {
   await approvalPage.getByRole("button", {name: "Allow once", exact: true}).waitFor();
   // The step list starts closed, and the waiting request stays visible outside it.
   assert.equal(await approvalPage.locator("#activity-steps").isHidden(), true);
-  // The waiting request is the last child of the latest exchange, below the working lines.
-  assert.equal(await approvalPage.locator(".exchange:last-child > :last-child").evaluate(el => el.classList.contains("permission-card")), true);
+  // The waiting request is the last thing in view in the latest exchange, below the working lines. The place for the
+  // words of the answer follows it, and stays hidden while there are none.
+  assert.equal(await approvalPage.locator(".exchange:last-child > :visible").last().evaluate(el => el.classList.contains("permission-card")), true);
   const pendingBox = await approvalPage.locator(".permission-card").boundingBox();
   const messagesBox = await approvalPage.locator("#messages").boundingBox();
   assert.ok(pendingBox.y + pendingBox.height <= messagesBox.y + messagesBox.height + 1, "pending request is in view");

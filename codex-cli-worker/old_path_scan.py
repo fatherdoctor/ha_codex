@@ -128,7 +128,7 @@ def scan_once(data_root: Path, agents_path: Path, notes_root: Path, read_schedul
         return None
     try:
         schedules = read_schedules()
-    except Exception as exc:  # noqa: BLE001 - the start goes on; the scan only reports.
+    except Exception as exc:  # the start goes on; the scan only reports.
         print(f"Config path scan: could not read the schedules ({type(exc).__name__}).", flush=True)
         schedules = []
     findings = find_old_paths(agents_path, notes_root, schedules)

@@ -406,6 +406,7 @@ $("archive-list").onclick = async () => {
   state.archived = !state.archived;
   state.chats = []; state.next = null;
   $("archive-list").textContent = state.archived ? "Recent chats" : "Archived chats";
+  renderList(); // The old rows go now: the read of the other list can take long or fail.
   // A failure that comes after another switch or a batch is not about the list that shows now.
   try { await loadList(); } catch (error) { if (mark === chatBatch.mark) sidebarError(error); }
 };

@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
-import worker_constants  # noqa: E402
+import worker_constants
 
 WORKER = Path(__file__).resolve().parents[1]
 

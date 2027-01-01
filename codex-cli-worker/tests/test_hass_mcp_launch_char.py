@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import hass_mcp_launch as launcher  # noqa: E402
+import hass_mcp_launch as launcher
 
 
 class CredentialSourceTests(unittest.TestCase):

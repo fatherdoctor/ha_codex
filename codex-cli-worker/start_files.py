@@ -697,7 +697,7 @@ class StartFiles:
                 self._create_persistent_notification("Codex: the memory has moved",
                                                      memory_home.notice(moves, self._paths.config_root),
                                                      "codex_cli_memory_moved")
-        except Exception as error:  # noqa: BLE001 - the app works without the folder; Codex then asks before each note.
+        except Exception as error:  # the app works without the folder; Codex then asks before each note.
             print(f"Codex's memory folder could not be prepared: {error}", flush=True)
 
     def ensure_terminal_folder(self) -> None:
