@@ -266,6 +266,8 @@ function renderSteered(exchange, turn) {
     exchange.append(item);
   }
 }
+// What the worker saves as the text of a stopped exchange (CANCELLED_TASK_SUMMARY).
+const STOPPED_TEXT = "Task cancelled";
 /** Draw the open chat: every exchange with its answer, saved copies, and steps. */
 function renderTask(force = false) {
   const task = state.task;
@@ -387,7 +389,9 @@ function renderTask(force = false) {
       const fileLinks = chatFileLinks(task);
       const offered = offersChoices(turn);
       const text = offered ? textWithoutQuestion(turn) : turn.summary;
-      if (text) answer.append(renderMarkdown(text, "message", fileLinks));
+      if (words) answer.append(words);
+      // With words above it, the line below them says enough (chat.css).
+      if (text) answer.append(renderMarkdown(text, text === STOPPED_TEXT ? "message stopped-text" : "message", fileLinks));
       if (turn.details && turn.details !== turn.summary)
         answer.append(renderMarkdown(turn.details, "message details", fileLinks));
       if (offered) {
@@ -401,7 +405,6 @@ function renderTask(force = false) {
       if (later.length) answer.append(renderAttachments(task.task_id, later));
       const ended = dateLabel(turn.completed_at || turn.updated_at || turn.created_at, true);
       answer.append(textNode("div", [labels[turn.status], ended].filter(Boolean).join(" · "), "turn-meta"));
-      if (words) answer.append(words); // Under the stop line.
       exchange.append(answer);
     } else if (["queued", "running"].includes(turn.status)) {
       const working = turn.shared_source ? "Working…"

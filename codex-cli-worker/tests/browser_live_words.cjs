@@ -1,6 +1,6 @@
 // The answer appears word by word while Codex writes it, and the full answer takes the place of these words.
 // Each row of the table is what the worker sent and what the page shows, on a phone and wide. A stopped answer keeps
-// its words under the stop line, also after a reload and after a later message.
+// its words above the stop line, also after a reload and after a later message.
 // Run with tests/web_fixture.py serving the page; the chats are answers mocked here, so the fixture's own chats stay
 // as they are. The mock keeps what the page sent. Every text is synthetic.
 // browser_smoke.cjs runs this file; it also runs alone.
@@ -133,14 +133,15 @@ const scrollTop = (page) => page.locator("#messages").evaluate((node) => node.sc
 const fromEnd = (page) => page.locator("#messages").evaluate((node) =>
   node.scrollHeight - node.scrollTop - node.clientHeight);
 
-/** The stopped exchange shows its stop line, and these words below it. */
-async function underStopLine(page, words, label) {
+/** The stopped exchange shows these words, one stop line below them, and nothing else. */
+async function aboveStopLine(page, words, label) {
   await until(page, () => page.evaluate((text) => {
     const exchange = document.querySelectorAll("#messages .exchange")[1];
     const line = [...exchange?.querySelectorAll(".turn-meta") || []].find((node) => node.textContent.startsWith("Stopped"));
     const box = exchange?.querySelector(".answer-words");
     return Boolean(line && box) && box.textContent.trim() === text &&
-      box.getBoundingClientRect().height > 0 && box.getBoundingClientRect().top >= line.getBoundingClientRect().bottom;
+      box.getBoundingClientRect().height > 0 && box.getBoundingClientRect().bottom <= line.getBoundingClientRect().top &&
+      !exchange.innerText.includes("Task cancelled");
   }, words.trim()), label);
 }
 
@@ -219,13 +220,20 @@ const ROWS = [
     const words = PIECES.slice(0, 2).join("");
     await write(page, worker, words, label);
     await page.locator("#cancel").click();
-    await underStopLine(page, words, `${label}: after the stop`);
+    await aboveStopLine(page, words, `${label}: after the stop`);
     await page.reload();
-    await underStopLine(page, words, `${label}: after the reload`);
+    await aboveStopLine(page, words, `${label}: after the reload`);
     // A later message makes it an earlier exchange, whose saved words the page asks for by its turn.
     worker.chats.get(OPEN).push(turn(NEXT_TURN, { status: "completed", completed_at: TIME, summary: "A later answer." }));
     await page.reload();
-    await underStopLine(page, words, `${label}: after a later message`);
+    await aboveStopLine(page, words, `${label}: after a later message`);
+  } },
+  { name: "a mark that is not closed yet", async check(page, worker, label) {
+    for (const [written, shown] of [["The **por", "The por"], ["The **porch*", "The porch"], ["The **porch** is `o", "The porch is o"],
+      ["The **porch** is `on`", "The porch is on"], ["The *", "The"], ["Two * three", "Two * three"]]) {
+      worker.live.partial = written;
+      await until(page, async () => await shownWords(page) === shown, `${label}: "${written}"`);
+    }
   } },
   { name: "no piece at all", async check(page, worker, label) {
     const before = worker.reads();

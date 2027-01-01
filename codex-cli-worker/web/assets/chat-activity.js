@@ -179,7 +179,7 @@ function activityText() {
   box.id = "activity-text";
   return box;
 }
-/** Whether an exchange ended before its full answer came; the words Codex had written stay under its stop line. */
+/** Whether an exchange ended before its full answer came; the words Codex had written stay above its stop line. */
 function endedEarly(turn) {
   return ["stopping", "cancelled", "failed"].includes(turn.status);
 }
@@ -201,8 +201,7 @@ function wordsBox(turn, latest, answered) {
   box.setAttribute("role", "group");
   box.setAttribute("aria-label", early ? "Codex reply, not complete" : "Codex reply");
   box.hidden = true;
-  // Under a stop line the words need the gap that the details of an answer have.
-  box.append(textNode("div", "", early ? "message details" : "message"));
+  box.append(textNode("div", "", "message"));
   if (latest) box.id = "answer-words";
   else if (SAVED_TURN_ID.test(turn.turn_id || "")) {
     const entry = earlierSteps(state.id, turn.turn_id);
@@ -232,10 +231,21 @@ function fillWords(box, words = "") {
   box.hidden = !words;
   if (follow) area.scrollTop = area.scrollHeight;
 }
+/** Leave out a bold or code mark of the last line that is not closed yet, so a growing answer shows no raw signs. */
+function withoutOpenMark(words) {
+  if (words.split("```").length % 2 === 0) return words; // Inside a block of code each sign is text.
+  const start = words.lastIndexOf("\n") + 1;
+  let line = words.slice(start);
+  for (const mark of ["**", "__", "`"]) {
+    const parts = line.split(mark);
+    if (parts.length % 2 === 0) line = parts.slice(0, -1).join(mark) + parts.at(-1);
+  }
+  return words.slice(0, start) + line.replace(/(^|[^*])\*$/, "$1"); // The first half of a bold mark.
+}
 /** Draw the words of the latest exchange, when it has a box for them. */
 function drawWords() {
-  const box = $("answer-words");
-  if (box) fillWords(box, wordsFor(currentPageTurn()));
+  const box = $("answer-words"), turn = currentPageTurn(), words = wordsFor(turn);
+  if (box) fillWords(box, turn && endedEarly(turn) ? words : withoutOpenMark(words));
 }
 /**
  * Return the words to keep after one reply. The worker withdraws them in two cases: the full answer is ready, and then
