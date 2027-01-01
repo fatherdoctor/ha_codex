@@ -369,7 +369,8 @@ function renderTask(force = false) {
       return card;
     });
     // The place for the words of an answer that is being written, or that a stop cut off; null for any other.
-    const words = heldTurn ? null : wordsBox(turn, latest, hasAnswer);
+    const words = heldTurn ? null : wordsBox(turn, latest,
+      Boolean(turn.summary || turn.details || turn.question || configCheck));
     if (hasAnswer) {
       // The steps sit closed behind one "Worked for" line above the answer, as in the desktop app.
       if (latest) exchange.append(activityBlock(), activityText());

@@ -152,6 +152,15 @@ const ROWS = [
     worker.finish();
     await standsOnce(page, label);
   } },
+  { name: "a picture before the growing answer", async check(page, worker, label) {
+    worker.live.attachments = [{ kind: "image", attachment_id: "a".repeat(32), place: "before_answer" }];
+    await page.locator("#messages .exchange").nth(1).locator(".attachments-first").waitFor();
+    await write(page, worker, PIECES[0], label);
+    assert.equal(await page.locator(".attachments-first + .answer-words").count(), 1,
+      `${label}: the picture stays above the words`);
+    worker.finish();
+    await standsOnce(page, label);
+  } },
   { name: "the turn ends while the tab is away", async check(page, worker, label) {
     await write(page, worker, PIECES[0], label);
     await setAway(page, true);
