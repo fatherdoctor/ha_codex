@@ -209,6 +209,7 @@ original project ([Credit](#credit)), plus one more.
 
 | Version | Changes |
 |---|---|
+| 0.8.0-beta.2 | A test build of 0.8: the answer appears word by word, you can edit a sent message, Codex connects again when the shared connection stops answering, and many repairs. |
 | 0.8.0-beta.1 | A test build of 0.8: messages from your phone show up on the Codex page, a sensor for the disk space, questions in Full access, Codex 0.180.0, and many repairs. |
 | 0.7.0 | Remote Control is back (off until an administrator turns it on, with **Take back** when your phone holds a chat); Codex can restart Home Assistant, manage apps, and read logs, with permission cards for Home Assistant commands; two chats at once, slash commands, your own skills, choosing a working folder, picture editing, and an optional terminal; question cards with buttons; fewer "Go ahead" questions; drafts stay after a reload; connection-lost notice, unread dots, and Stop ends helper tasks; faster edits to a single automation, script, or scene. Turn on the backup option in the update window, and restart Home Assistant once after updating. |
 | 0.6.0 | Codex 0.179.0 with GPT-6.3 Astra and GPT-6.2 Astra; one panel for the model and Fast mode; **Allow for this chat** on permission cards; typeset math and a **Copy** button on code blocks; larger text on phones and tablets; simpler three-step scheduling, and scheduled runs don't stop to wait for permission; GitHub setup in three steps. Turn on the backup option in the update window, and restart Home Assistant once after updating. |
