@@ -441,6 +441,7 @@ aside {
 }
 .usage-bar span {
   display: block;
+  width: 0;
   height: 100%;
   border-radius: inherit;
   background: var(--quota-good);

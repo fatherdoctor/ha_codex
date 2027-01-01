@@ -1,6 +1,7 @@
 // The sidebar's 5h and 7d rows and the plan line start at the left edge of the status dots, and the Settings cog is
-// centered under the dots. Measured at a phone width and a PC width. A failed usage read clears the old figures, and its
-// note says to wait only where waiting helps. Run with tests/web_fixture.py serving the page.
+// centered under the dots. Measured at a phone width and a PC width. The usage bars are empty until the first answer. A
+// failed usage read clears the old figures, and its note says to wait only where waiting helps. Run with
+// tests/web_fixture.py serving the page.
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 
@@ -63,10 +64,50 @@ async function checkFailures(page, name) {
   }
 }
 
+/** Until the first status answer both bars are empty; then each is as long as its quota left, and only 0% reads low. */
+async function checkFirstRead(browser, name, size) {
+  const page = await browser.newPage({viewport: size});
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  let release, asked;
+  const held = new Promise(resolve => { release = resolve; });
+  const waiting = new Promise(resolve => { asked = resolve; });
+  await page.route('**/auth/status', r => r.fulfill({json: {ok: true, auth: signedIn}}));
+  await page.route('**/preview/status', async route => {
+    asked();
+    await held;
+    const response = await route.fetch();
+    return route.fulfill({response, json: {...await response.json(), codex_usage: good('0', '60')}});
+  });
+  const measure = () => page.evaluate(async () => {
+    const bars = ['usage-five-hour-bar', 'usage-weekly-bar'].map(id => document.getElementById(id));
+    // The width moves to its new value; measure where it ends.
+    await Promise.all(bars.flatMap(bar => bar.getAnimations()).map(move => move.finished));
+    return bars.map(bar => {
+      const track = bar.parentElement.getBoundingClientRect().width;
+      return {track, share: bar.getBoundingClientRect().width / track, low: bar.parentElement.classList.contains('low')};
+    });
+  });
+  const check = (bars, shares, lows, label) => {
+    assert.ok(bars.every(bar => bar.track > 0), `${label}: both tracks have a width`);
+    bars.forEach((bar, i) => assert.ok(Math.abs(bar.share - shares[i]) <= 0.02,
+      `${label}: bar ${i} fills ${bar.share} of its track, not ${shares[i]}`));
+    assert.deepEqual(bars.map(bar => bar.low), lows, `${label}: the low indication`);
+  };
+  await page.goto('http://127.0.0.1:9137/preview/');
+  await waiting;
+  check(await measure(), [0, 0], [false, false], `${name}, before the first answer`);
+  release();
+  await page.waitForFunction(() => document.getElementById('usage-weekly').textContent.includes('60'));
+  check(await measure(), [0, 0.6], [true, false], `${name}, after the first answer`);
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch({headless: true});
   try {
     for (const [name, size] of [['phone', {width: 390, height: 844}], ['pc', {width: 1280, height: 800}]]) {
+      await checkFirstRead(browser, name, size);
       const page = await browser.newPage({viewport: size});
       const errors = []; page.on('pageerror', e => errors.push(e.message));
       await page.route('**/auth/status', r => r.fulfill({json: {ok: true, auth: signedIn}}));
@@ -98,6 +139,6 @@ async function checkFailures(page, name) {
       await page.close();
     }
     console.log('PASS usage align: usage rows and plan line start at the status dots; the cog is centered under them; '
-      + 'a failed usage read clears the figures and says when to look again');
+      + 'the bars are empty until the first answer; a failed usage read clears the figures and says when to look again');
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exit(1); });
