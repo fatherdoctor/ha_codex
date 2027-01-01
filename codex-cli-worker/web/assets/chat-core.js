@@ -580,8 +580,8 @@ function timeoutError(limitMs) {
  */
 function droppedError() {
   const error = workerError(
-    "The connection dropped while the message was going out. Nobody knows whether it arrived. " +
-      "Your text and files are still in the box. Send again when the line “Connection lost” is gone.",
+    "The connection dropped while your message was going out, so we don’t know whether it arrived, " +
+      "but your text and files are still in the box for you to send again when the connection line goes away.",
   );
   error.dropped = true;
   return error;
@@ -647,7 +647,8 @@ async function pageFetch(url, options = {}) {
       throw timeoutError(limitMs);
     }
     // An error with a status is an answer (the expired session), not a dropped request.
-    if (fromBox && !signal?.aborted && error.status === undefined) throw droppedError();
+    if (fromBox && !signal?.aborted && error?.name !== "AbortError" && error?.status === undefined)
+      throw droppedError();
     throw error;
   } finally {
     clearTimeout(timer);

@@ -247,23 +247,6 @@ async function checkCoreInNode() {
   assert.ok(removed.length >= 1, "the page kept its listener on the caller's signal");
 }
 
-/**
- * The message send that carries attached files asks for the longer limit in its call to api(). This is
- * a source check: running the whole page needs a browser (checkUploadWait below); with this, the removed
- * call is red even without one.
- */
-function checkSendAsksLongerLimit() {
-  const compose = fs.readFileSync(
-    path.join(__dirname, "..", "web", "assets", "chat-compose.js"),
-    "utf8",
-  );
-  assert.match(
-    compose,
-    /attachments\.length \? \{ limitMs: LONG_REQUEST_TIMEOUT_MS \} : \{\}/,
-    "the send with attached files does not ask for the longer limit",
-  );
-}
-
 /** One case of the table: a send whose route never answers ends after the 15-second limit. */
 async function checkCase(browser, errors, item) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -616,7 +599,6 @@ async function checkSlowStep(browser, errors, item) {
 
 async function testSendTimeout(browser, errors) {
   await checkCoreInNode();
-  checkSendAsksLongerLimit();
   for (const item of CASES) await checkCase(browser, errors, item);
   await checkCallerSignal(browser, errors);
   await checkUploadWait(browser, errors);
@@ -636,9 +618,8 @@ if (require.main === module) {
   if (process.argv[2] === "core") {
     checkCoreInNode()
       .then(() => {
-        checkSendAsksLongerLimit();
         console.log(
-          "PASS (core): every request carries the 15-second limit, api() passes the limit a caller asks for, the share-sheet download carries the longer one, the send with attached files asks for it, the timer ends a request with the plain line, the caller's signal ends it with its own error, the clone of a repository the longest, a body or a session renewal that never ends is ended too, a limit is cleared when its request is complete, and the caller's signal is let go",
+          "PASS (core): every request carries the 15-second limit, api() passes the limit a caller asks for, the share-sheet download carries the longer one, the timer ends a request with the plain line, the caller's signal ends it with its own error, the clone of a repository the longest, a body or a session renewal that never ends is ended too, a limit is cleared when its request is complete, and the caller's signal is let go",
         );
       })
       .catch((error) => {

@@ -100,7 +100,9 @@ async function checkCard(browser, output, errors, card) {
 
 const reset = (route) => route.abort("connectionreset");
 const hold = (route, held) => { held.push(route); };
-const DROPPED = [/connection dropped/i, /nobody knows whether it arrived/i, /still in the box/i];
+const DROPPED = [
+  /connection dropped/i, /know whether it arrived/i, /text and files.*in the box/i, /send again when.*line goes away/i,
+];
 // What happens to a message in the box, and what the user sees. `send` and `read` are how the requests go wrong, `says`
 // is what the error line tells (null: it stays hidden), and `line` is whether the connection line shows. The reads of a
 // reset send are held, so that only the send itself can bring the line at once. `times` is how often it fails in a row.
@@ -128,9 +130,10 @@ async function checkEvent(browser, output, errors, item) {
   await page.locator(".chat-row").first().waitFor({ state: "attached" });
   await page.evaluate(() => selectChat(null));
   const text = `A message on a weak network: ${item.name}.`;
+  const picture = page.getByRole("button", { name: "Remove weak.png" });
   if (item.picture) {
     await page.locator("#file-input").setInputFiles({ name: "weak.png", mimeType: "image/png", buffer: pngBuffer() });
-    await page.locator(".pending-file").waitFor();
+    await picture.waitFor();
   }
   await page.locator("#message").fill(text);
   const line = page.locator("#chat-connection");
@@ -141,6 +144,7 @@ async function checkEvent(browser, output, errors, item) {
     assert.equal(await page.locator("#message").inputValue(), text, `${item.name}: the text, ${when}`);
     assert.equal(await page.locator("#message").isEditable(), true, `${item.name}: the box, ${when}`);
     assert.equal(await page.locator(".pending-file").count(), item.picture ? 1 : 0, `${item.name}: the files, ${when}`);
+    if (item.picture) assert.equal(await picture.isVisible(), true, `${item.name}: the picture, ${when}`);
   };
 
   await sendIsOn();
@@ -165,10 +169,17 @@ async function checkEvent(browser, output, errors, item) {
       assert.equal(await error.isHidden(), true, `${item.name}: the line is the only message`);
     }
     await boxIsWhole(when);
+    assert.equal(world.sends, item.send ? time : 0, `${item.name}: sends after ${when}`);
   }
   await page.screenshot({
     path: path.join(output, `connection-${item.name.replace(/[^a-z]+/g, "-")}.png`), animations: "disabled",
   });
+
+  if (item.send === reset) {
+    // While the connection is still down, the page reads again without retrying the send.
+    await page.waitForRequest((request) => request.method() === "GET" && request.url().includes("/preview/tasks?"));
+    assert.equal(world.sends, item.times, `${item.name}: a reconnect read retried the send`);
+  }
 
   // The connection is back: nobody touches the page, and the repeating reads take the line away.
   const failed = item.send ? item.times : 0;
