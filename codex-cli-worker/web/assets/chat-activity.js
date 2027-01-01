@@ -156,6 +156,7 @@ function resetActivity(id) {
         turnId: null,
         seq: 0,
         steps: new Map(),
+        partial: "", // The words of the answer that Codex writes, or that a stopped exchange kept.
         running: false,
         startedAt: null,
         loaded: false,
@@ -177,6 +178,73 @@ function activityText() {
   const box = textNode("div", "", "activity-text");
   box.id = "activity-text";
   return box;
+}
+/** Whether an exchange ended before its full answer came; the words Codex had written stay under its stop line. */
+function endedEarly(turn) {
+  return ["stopping", "cancelled", "failed"].includes(turn.status);
+}
+/** The words of this exchange's answer so far; words of another chat or exchange are never returned. */
+function wordsFor(turn) {
+  const activity = state.activity;
+  if (!turn || !activity || activity.id !== state.id || activity.turnId !== turn.turn_id) return "";
+  return activity.partial || "";
+}
+/**
+ * Build the empty, hidden box for the words of an answer that is not complete, or return null when the exchange needs
+ * none. drawWords fills the box of the latest exchange; an earlier one reads its saved words from the worker.
+ */
+function wordsBox(turn, latest, answered) {
+  const early = endedEarly(turn);
+  const writing = latest && !answered && ["queued", "running"].includes(turn.status);
+  if (turn.shared_source || !(early || writing)) return null;
+  const box = textNode("div", "", "answer-words");
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", early ? "Codex reply, not complete" : "Codex reply");
+  box.hidden = true;
+  // Under a stop line the words need the gap that the details of an answer have.
+  box.append(textNode("div", "", early ? "message details" : "message"));
+  if (latest) box.id = "answer-words";
+  else if (SAVED_TURN_ID.test(turn.turn_id || "")) {
+    const entry = earlierSteps(state.id, turn.turn_id);
+    const fill = () => fillWords(box, entry.partial);
+    if (entry.steps) fill();
+    else loadEarlierSteps(state.id, turn, entry, fill);
+  }
+  return box;
+}
+/**
+ * Show these words in the box. The blocks that did not change stay as they are, so only the end of a growing answer is
+ * drawn again. The chat follows the words when its end was in view; else its scroll position stays.
+ */
+function fillWords(box, words = "") {
+  if ((box.words || "") === words) return;
+  box.words = words;
+  const area = $("messages");
+  const follow = box.isConnected && area.scrollHeight - area.scrollTop - area.clientHeight < 100;
+  const node = box.firstElementChild;
+  const fresh = renderMarkdown(words, "");
+  const [old, next] = [[...node.childNodes], [...fresh.childNodes]];
+  let same = 0;
+  while (same < old.length && same < next.length && old[same].isEqualNode(next[same])) same++;
+  for (const child of old.slice(same)) child.remove();
+  node.append(...next.slice(same));
+  node.classList.toggle("markdown", fresh.classList.contains("markdown"));
+  box.hidden = !words;
+  if (follow) area.scrollTop = area.scrollHeight;
+}
+/** Draw the words of the latest exchange, when it has a box for them. */
+function drawWords() {
+  const box = $("answer-words");
+  if (box) fillWords(box, wordsFor(currentPageTurn()));
+}
+/**
+ * Return the words to keep after one reply. The worker withdraws them in two cases: the full answer is ready, and then
+ * they stay until the page has it; or their message became a step, which shows them from then on.
+ */
+function keptWords(activity, data) {
+  if (data.partial) return data.partial;
+  const nowStep = data.steps.some(step => step.kind === "message" && step.phase !== "commentary");
+  return taskActive() && !nowStep ? activity.partial || "" : "";
 }
 /** Load steps once for an idle chat, and keep loading them while Codex works or after a read of them was lost. */
 function ensureActivity() {
@@ -221,7 +289,8 @@ async function pollActivity() {
   return { activity, restart };
 }
 /**
- * Merge one reply into the step list by position and draw it, unless
+ * Merge one reply into the step list by position, take over the words of the
+ * answer so far, and draw what changed, unless
  * selected text holds the drawing (holdDrawing). Returns true
  * when the reply belongs to a new exchange: the list is then emptied and
  * must be read again from the start.
@@ -233,6 +302,7 @@ function mergeActivity(activity, data) {
     activity.open.clear();
     activity.expanded = null;
     activity.seq = 0;
+    activity.partial = "";
     activity.turnId = data.turn_id;
     activity.startedAt = null;
     return true;
@@ -240,6 +310,9 @@ function mergeActivity(activity, data) {
   const wasRunning = activity.running;
   activity.turnId = data.turn_id;
   for (const step of data.steps) activity.steps.set(step.index, step);
+  const words = keptWords(activity, data);
+  const newWords = words !== (activity.partial || "");
+  activity.partial = words;
   activity.seq = data.seq;
   activity.running = data.running;
   activity.loaded = true;
@@ -252,7 +325,9 @@ function mergeActivity(activity, data) {
     )
       activity.startedAt = startedAt;
   } else activity.startedAt = null;
-  if ((data.steps.length || wasRunning !== data.running) && !holdDrawing()) renderActivity();
+  const newSteps = data.steps.length || wasRunning !== data.running;
+  // New words alone leave the step list as it is, so a press or the focus on it is not lost.
+  if ((newSteps || newWords) && !holdDrawing()) (newSteps ? renderActivity : drawWords)();
   tickElapsed();
   if (!data.running && taskActive()) fetchSelected().catch(showError);
   return false;
@@ -276,9 +351,11 @@ poll("activity", pollActivity, activityDelay);
  * the steps and shows the running time, and the list starts closed. A tap on
  * the heading opens it and holds until the turn ends. When the exchange is
  * over, the heading becomes the closed "Worked for" line above the answer, and
- * the list holds the steps with Codex's text messages between them.
+ * the list holds the steps with Codex's text messages between them. The words
+ * of an answer that is not complete are drawn with it.
  */
 function renderActivity() {
+  drawWords();
   const block = $("activity");
   const activity = state.activity;
   if (!block || !activity || activity.id !== state.id) return;
@@ -683,6 +760,7 @@ async function loadEarlierSteps(taskId, turn, entry, redraw) {
   try {
     const data = await api(`tasks/${encodeURIComponent(taskId)}/activity?turn=${encodeURIComponent(turn.turn_id)}`);
     entry.steps = workLogEntries(data.steps, turn);
+    entry.partial = data.turn_id === turn.turn_id && data.partial || "";
     entry.failed = false;
   } catch (error) {
     entry.failed = true;

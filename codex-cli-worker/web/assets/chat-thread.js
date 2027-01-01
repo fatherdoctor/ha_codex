@@ -357,7 +357,7 @@ function renderTask(force = false) {
       const card = renderApproval(approval, task.task_id, turn.turn_id, active);
       if (active && approval.status === "pending") {
         hintWaits = true; // The note above the message box stays away while this card waits (studio.js).
-        if (hasAnswer) waitsAboveAnswer = true;
+        if (hasAnswer || wordsFor(turn)) waitsAboveAnswer = true;
         // Bring each new request into view once, even if the owner scrolled up.
         if (!state.approvalsShown.has(approval.approval_id)) {
           state.approvalsShown.add(approval.approval_id);
@@ -366,6 +366,8 @@ function renderTask(force = false) {
       }
       return card;
     });
+    // The place for the words of an answer that is being written, or that a stop cut off; null for any other.
+    const words = heldTurn ? null : wordsBox(turn, latest, hasAnswer);
     if (hasAnswer) {
       // The steps sit closed behind one "Worked for" line above the answer, as in the desktop app.
       if (latest) exchange.append(activityBlock(), activityText());
@@ -399,6 +401,7 @@ function renderTask(force = false) {
       if (later.length) answer.append(renderAttachments(task.task_id, later));
       const ended = dateLabel(turn.completed_at || turn.updated_at || turn.created_at, true);
       answer.append(textNode("div", [labels[turn.status], ended].filter(Boolean).join(" · "), "turn-meta"));
+      if (words) answer.append(words); // Under the stop line.
       exchange.append(answer);
     } else if (["queued", "running"].includes(turn.status)) {
       const working = turn.shared_source ? "Working…"
@@ -413,7 +416,7 @@ function renderTask(force = false) {
     } else if (turn.shared_source) {
       exchange.append(textNode("div", labels[turn.status] || turn.status, "turn-meta"));
     }
-    if (!hasAnswer) exchange.append(...cards);
+    if (!hasAnswer) exchange.append(...cards, ...(words ? [words] : []));
     const stopped = renderStoppedEarly(turn);
     if (stopped) exchange.append(stopped);
     area.append(exchange);
