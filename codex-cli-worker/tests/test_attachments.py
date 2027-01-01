@@ -433,6 +433,8 @@ class AttachmentTests(AttachmentTestBase, unittest.TestCase):
             with self.subTest(case=name):
                 self.rollout.write_text("", encoding="utf-8")
                 task_id = self.create()
+                # A thread from 0.3.2 or earlier: only its JSON answer has details of its own.
+                server.update_task(task_id, session_id=SESSION_ID)
 
                 def on_wait():
                     """Simulate Codex making the pictures and recording them in the rollout."""

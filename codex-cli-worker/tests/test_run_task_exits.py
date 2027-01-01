@@ -6,6 +6,7 @@ stand-in app server, with the temporary config tree of test_backups.RunTests.
 """
 from __future__ import annotations
 
+import copy
 import functools
 import json
 import unittest
@@ -148,6 +149,46 @@ class RunTaskExitTests(unittest.TestCase):
         for text in ("Rename which automation?", "Kitchen", "Hall"):
             self.assertIn(text, notice)
         self.assert_left_no_process()
+
+    def test_only_an_old_thread_has_its_json_answer_read_as_a_status(self):
+        """On a current thread the answer stays whole, and the turn's end and its status calls set the outcome."""
+        job = json.dumps({"status": "failed", "summary": "Nightly copy", "job": 7, "details": "Disk full"}, indent=2)
+        asks = json.dumps({"status": "needs_input", "summary": "Nightly copy", "question": "Retry?"})
+        fenced = f"```json\n{job}\n```"
+        reason = "The entity light.porch does not exist."
+        report = {"id": "report", "type": "mcpToolCall", "server": "home_assistant_data", "tool": "report_failure",
+                  "status": "completed", "arguments": {"reason": reason}}
+        new, started, old = {}, {"session_id": SESSION, "page_instructions": True}, {"session_id": SESSION}
+        # name, the chat's thread before the turn, the answer, the turn's status calls, and the saved status, summary,
+        # details and error
+        cases = (
+            ("bare, new thread", new, job, [], ("completed", job, "", "")),
+            ("bare question, new thread", new, asks, [], ("completed", asks, "", "")),
+            ("fenced, new thread", new, fenced, [], ("completed", fenced, "", "")),
+            ("bare, resumed thread", started, job, [], ("completed", job, "", "")),
+            ("fenced, resumed thread", started, fenced, [], ("completed", fenced, "", "")),
+            ("reported failure", started, job, [report], ("failed", job, reason, reason)),
+            ("legacy reply", old, job, [], ("failed", "Nightly copy", "Disk full", "Nightly copy")),
+            ("legacy reply, fenced", old, fenced, [], ("failed", "Nightly copy", "Disk full", "Nightly copy")),
+        )
+        first = {key: value for key, value in self.task().items() if key != "session_id"}
+        for name, thread, answer, calls, expected in cases:
+            with self.subTest(name):
+                self.events.clear()
+                with server.state.lock:
+                    server.state.tasks[self.task_id] = {**copy.deepcopy(first), **thread}
+                message = {"id": "final", "type": "agentMessage", "phase": "final_answer", "text": answer}
+                process = StubAppServer(SESSION, items=[*calls, message])
+                with patch.object(server.subprocess, "Popen", return_value=process), \
+                     patch.object(server, "wait_for_exchange", QUICK_WAIT):
+                    server.run_task(self.task_id, "Show the job", thread.get("session_id"),
+                                    "Show the job" if thread else None)
+                task = self.task()
+                event, = self.result_events()
+                for record in (task, task["turns"][-1]):
+                    self.assertEqual(tuple(record[key] for key in ("status", "summary", "details", "error")), expected)
+                    self.assertEqual((record["question"], record["choices"]), ("", []))
+                self.assertEqual((event["status"], event["summary"], event["details"]), expected[:3])
 
     # -- failed -----------------------------------------------------------------------------------------------
 

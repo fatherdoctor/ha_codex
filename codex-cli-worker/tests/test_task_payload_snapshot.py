@@ -82,7 +82,12 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
 
     def run_codex(self, task_id: str, final: dict | None, *, reply: str | None = None,
                   process: StubAppServer | None = None, timeout: int = 30) -> None:
-        """Run one exchange with a stand-in Codex that gives the final answer, or with the stand-in given."""
+        """Run one exchange with a stand-in Codex that gives the final answer, or with the stand-in given.
+
+        A final answer is the JSON object of a thread from 0.3.2 or earlier, so the chat has such a thread.
+        """
+        if final is not None:
+            server.update_task(task_id, session_id=SESSION_ID)
         if reply is not None:
             response = self.client.post(f"/tasks/{task_id}/reply", json={"reply": reply}, headers=self.headers)
             self.assertEqual(response.status_code, 200, response.json)
@@ -194,8 +199,9 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
         task_id = self.create()
         self.run_codex(task_id, {"status": "needs_input", "summary": "Two automations are duplicates.",
                                  "question": "Remove the duplicate?", "details": "", "choices": ["Go ahead"]})
-        self.run_codex(task_id, {"status": "completed", "summary": "Removed it.", "question": "", "details": "",
-                                 "choices": []}, reply="Go ahead")
+        # The first exchange marked the thread as one with plain-text answers, so the second answers in plain text.
+        self.run_codex(task_id, None, reply="Go ahead", process=StubAppServer(SESSION_ID, None, items=[
+            {"id": "final", "type": "agentMessage", "phase": "final_answer", "text": "Removed it."}]))
         self.check("reply", self.record(task_id))
 
     def test_failed_start(self):

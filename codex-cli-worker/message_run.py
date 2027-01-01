@@ -15,7 +15,7 @@ import safety_block
 import tool_threads
 from exchange_types import Cancelled, LaunchRefused, PhoneHolds, PreparedExchange
 from exchange_wait import stall_summary
-from turn_answer import apply_status_calls, end_without_question, parse_final
+from turn_answer import answers_in_old_style, apply_status_calls, end_without_question, parse_final
 from uploads import left_out_note
 from worker_constants import (
     EMPTY_CONFIG_CHECK, PHONE_THREAD_HELD, SANDBOX_MISSING_SUMMARY, SNAPSHOT_FILE, WORKING_FILES,
@@ -298,7 +298,8 @@ class MessageRun:
         # thread of an earlier build differs in told_rules, so it gets the rules pointer, which asks for the same call.
         session_changed = bool(session_id) and told_exchange_info is not None and told_exchange_info != details.revision
         if not session_id:
-            # Deprecated, written only so that 0.5 after a rollback still sees a page thread; this build reads told_rules.
+            # This thread answers in plain text: answers_in_old_style reads the mark, and so does 0.5 after a rollback.
+            # Which rules the thread was told is in told_rules.
             self._update_task(task_id, page_instructions=True)
         try:
             prepared.prompt_file.write_text(
@@ -490,6 +491,9 @@ class MessageRun:
 
     def run_task(self, task_id: str, prompt: str, session_id: str | None = None, reply: str | None = None) -> None:
         """Run one exchange: the preflight, the launch of Codex, then the check and report of what it changed."""
+        # Read before the preflight, which marks a new thread, and before the thread's id is saved.
+        with self._state.lock:
+            old_style = answers_in_old_style(self._state.tasks.get(task_id, {}))
         try:
             prepared = self._prepare_exchange(task_id, prompt, session_id, reply)
             args = self._start_launch(task_id)
@@ -563,7 +567,8 @@ class MessageRun:
             returncode = 1
             if not safety_blocked:
                 self._write_task_log(task_id, "worker", f"Codex permission connection failed: {lifecycle_error}")
-        final, codex_failure = apply_status_calls(parse_final(final_file, returncode), status_calls)
+        final, codex_failure = apply_status_calls(
+            parse_final(final_file, returncode, old_style=old_style), status_calls)
         self._start_phase(task_id, "review", "Checking the changes")
         # The task API and the result event keep the field. The app does not look for what a turn changed.
         changes: dict[str, list[str]] = {"added": [], "changed": [], "deleted": []}
