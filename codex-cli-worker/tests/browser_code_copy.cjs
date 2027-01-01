@@ -5,6 +5,7 @@
 // 2. With a clipboard, a click puts exactly the code on the clipboard, shows "Copied", then shows "Copy" again.
 // 3. Where the clipboard is missing or refuses, the code is selected instead and the button says to copy it by hand.
 // 4. The chat list preview and the code's own text do not include the button's label.
+// 5. An answer that starts with indented code copies with the nesting of its lines.
 const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 
@@ -77,6 +78,21 @@ async function checkPlacement(page, label) {
       await page.locator('#messages .answer .md-copy').click();
       await page.waitForFunction(() => document.querySelector('#messages .answer .md-copy').textContent === 'Copied');
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), answerCode);
+
+      // An answer that is code by its indentation alone copies with its two-space nesting.
+      await page.route('**/tasks/preview-04', async route => {
+        const upstream = await route.fetch();
+        const data = await upstream.json();
+        const answer = {summary: '    parent:\n      child: 1', details: ''};
+        Object.assign(data.task, answer);
+        Object.assign(data.task.turns.at(-1), answer);
+        await route.fulfill({response: upstream, json: data});
+      });
+      await openMarkdownChat(page);
+      await page.locator('#messages .answer .md-copy').click();
+      await page.waitForFunction(() => document.querySelector('#messages .answer .md-copy').textContent === 'Copied');
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'parent:\n  child: 1',
+        `${label}: the indented answer keeps its nesting`);
       assert.deepEqual(errors, [], `${label}: no page errors`);
       await context.close();
     }

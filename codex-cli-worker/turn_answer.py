@@ -20,6 +20,9 @@ ANSWER_MAX_LENGTH = 20000
 # What the page says when a run left no answer file.
 MISSING_ANSWER = "Codex stopped before it answered."
 
+# The blank lines before the first line with text, without that line's own indentation.
+LEADING_BLANK_LINES = re.compile(r"\A(?:[^\S\n]*\n)+")
+
 # One Markdown code fence around the whole answer, with an optional language name such as json.
 OLD_ANSWER_FENCE = re.compile(r"```[A-Za-z]*\n(.*)\n```", re.DOTALL)
 
@@ -70,7 +73,8 @@ def parse_final(final_file: Path, returncode: int, *, old_style: bool = False) -
             "summary": MISSING_ANSWER,
             "details": log_tail,
         }
-    raw = final_file.read_text(encoding="utf-8", errors="replace").strip()
+    # Blank lines around the answer go. The indentation of its first line stays: in Markdown it can mark code.
+    raw = LEADING_BLANK_LINES.sub("", final_file.read_text(encoding="utf-8", errors="replace").rstrip())
     decoded = old_style_answer(raw) if old_style else None
     if decoded is not None:
         return decoded

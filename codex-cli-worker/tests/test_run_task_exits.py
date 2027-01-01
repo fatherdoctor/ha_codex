@@ -192,6 +192,31 @@ class RunTaskExitTests(unittest.TestCase):
                     self.assertEqual((record["question"], record["choices"]), ("", []))
                 self.assertEqual((event["status"], event["summary"], event["details"]), expected[:3])
 
+    def test_a_plain_answer_keeps_its_indentation_and_a_blank_one_gets_a_sentence(self):
+        code = "    parent:\n      child: 1"
+        # name, the answer, and the saved summary (None: any sentence in place of the blank answer)
+        cases = (
+            ("indented", f"{code}\n", code),
+            ("indented after blank lines", f"\n  \n{code}\n\n", code),
+            ("whitespace alone", "    \n\t\n  ", None),
+        )
+        first = self.task()
+        for name, answer, expected in cases:
+            with self.subTest(name):
+                self.events.clear()
+                with server.state.lock:
+                    server.state.tasks[self.task_id] = copy.deepcopy(first)
+                message = {"id": "final", "type": "agentMessage", "phase": "final_answer", "text": answer}
+                self.run_exchange(StubAppServer(SESSION, items=[message]))
+                task = self.task()
+                event, = self.result_events()
+                for record in (task, task["turns"][-1], event):
+                    self.assertEqual(record["status"], "completed")
+                    if expected is None:
+                        self.assertTrue(record["summary"].strip())
+                    else:
+                        self.assertEqual(record["summary"], expected)
+
     # -- failed -----------------------------------------------------------------------------------------------
 
     def test_a_failure_codex_reports_is_failed_with_its_summary(self):
