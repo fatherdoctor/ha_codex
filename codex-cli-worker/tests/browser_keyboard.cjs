@@ -124,15 +124,18 @@ async function checkFrame(browser, output, errors) {
   await context.close();
 }
 
-/** Where the message box, its row and the list of messages are now. */
+/** Where the message box, its row and the list of messages are, once the page has answered the change of size. */
 function boxPlace(page) {
-  return page.evaluate(() => {
+  return page.evaluate(async () => {
+    // chat-unread.js moves the list after the next drawing.
+    for (let frame = 0; frame < 2; frame++) await new Promise(requestAnimationFrame);
     const edges = (id) => document.getElementById(id).getBoundingClientRect();
+    const list = document.getElementById("messages");
     return {
       top: edges("composer").top,
       bottom: Math.max(edges("composer").bottom, edges("send").bottom),
       height: edges("message").height,
-      scroll: document.getElementById("messages").scrollTop,
+      belowView: list.scrollHeight - list.scrollTop - list.clientHeight,
     };
   });
 }
@@ -175,7 +178,7 @@ async function checkTallBox(browser, output, errors) {
     const tall = await boxPlace(page);
     assert(tall.height > small.height, `${label}: the box does not grow (${small.height} to ${tall.height})`);
     assert(tall.top >= 0 && tall.bottom <= visible, `${label}: the tall box is at ${tall.top}-${tall.bottom}`);
-    assert.equal(tall.scroll, small.scroll, `${label}: the list moved when the box grew`);
+    assert(Math.abs(tall.belowView) <= 1, `${label}: the tall box hides the last ${tall.belowView} px of the chat`);
     assert.equal(await page.evaluate(() => document.activeElement.id), "message", `${label}: the focus left the box`);
     await button.click();
     assert.deepEqual(await boxPlace(page), small, `${label}: the box or the list is not back in its place`);
