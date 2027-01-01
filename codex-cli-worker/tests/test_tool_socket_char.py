@@ -13,9 +13,9 @@ WORKER = Path(__file__).resolve().parents[1]
 if str(WORKER) not in sys.path:
     sys.path.insert(0, str(WORKER))
 
-from github_access import GitHubService  # noqa: E402
-from ha_data import HomeAssistantData  # noqa: E402
-from schedule_api import Service  # noqa: E402
+from github_access import GitHubService
+from ha_data import HomeAssistantData
+from schedule_api import Service
 
 
 SERVERS = [

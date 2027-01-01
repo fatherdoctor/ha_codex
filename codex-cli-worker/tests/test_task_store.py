@@ -14,9 +14,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import task_store  # noqa: E402
-from test_queue import PNG, QueueCase, server  # noqa: E402  # the queue case the steer cases share, and its worker
-from message_queue import STEER_ALREADY_DELIVERING, STEER_OTHER_CHAT, STEER_UNCONFIRMED_EDIT  # noqa: E402
+import task_store
+from test_queue import PNG, QueueCase, server  # the queue case the steer cases share, and its worker
+from message_queue import STEER_ALREADY_DELIVERING, STEER_OTHER_CHAT, STEER_UNCONFIRMED_EDIT
 
 
 def waits(task: dict) -> bool:

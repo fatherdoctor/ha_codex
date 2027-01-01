@@ -17,7 +17,7 @@ from werkzeug.serving import make_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import terminal_bridge  # noqa: E402
+import terminal_bridge
 
 PAGE = gzip.compress(b"<html>terminal</html>")
 SWITCH = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
