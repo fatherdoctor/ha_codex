@@ -365,12 +365,14 @@ Remote Control lets the ChatGPT app on your phone work with Codex here. It's off
 ChatGPT here first):
 
 1. **Turn it on:** In chat **Settings** > **Accounts and connections** > **ChatGPT app pairing**, choose
-   **Manage remote connection** and tap **Turn on** until the title says **Ready**. This stays on across restarts unless
-   **Sandbox mode** is `read-only` (set it back to `workspace-write` and restart to use Remote Control again).
+   **Manage remote connection** and tap **Turn on** until the title says **Ready**. This stays on across restarts while
+   Codex is signed in, unless **Sandbox mode** is `read-only` (set it back to `workspace-write` and restart to use
+   Remote Control again).
 2. **Pair:** Choose **New pairing code** and scan the QR code, tap **Continue in ChatGPT** on your phone, or type the
    code into the ChatGPT app.
 3. **Get a new code:** Codes expire quickly; choose **New pairing code** or **Get a pairing code** anytime.
 
+- **Sign-out:** Signing out of ChatGPT here stops Remote Control. After you sign in again, turn it off and on.
 - **What shows here:** Chats started in the ChatGPT app don't appear in this page's list, and messages sent from the
   ChatGPT app in one of this page's chats don't show here. Permission requests go to the ChatGPT app and use the chat's
   last access mode.
