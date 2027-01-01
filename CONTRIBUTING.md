@@ -119,8 +119,9 @@ python -m unittest discover -s codex-cli-worker/tests -v
 The tests never write under the app's real folders (`/data`, `/homeassistant`, `/addon_config`, and `/config`, the folder of versions before 0.6): under `pytest`, `codex-cli-worker/tests/conftest.py` fails a test that does. An older test run as root could leave `/data/schedules.sqlite3` behind, and that file makes the sandbox tests in `test_bwrap.py` and `test_cx_pair_f.py` fail. The tests do not remove it for you: if a `/data` folder is left over from such a run on a test machine (never on an install), remove it by hand before you run the suite.
 
 The suite includes `test_code_checks.py`, which runs `python scripts/code_checks.py` against the repository. You can
-also run that script alone; it needs only the standard library and takes about a second. It fails when a source file
-grows past 1,000 lines without an entry in its exemption list, or when Python code reads a module global by a
+also run that script alone; it needs only the standard library and takes a few seconds. It fails when a source file
+grows past 1,000 lines of code (blank lines, comments and docstrings do not count) without an entry in its exemption
+list, or when Python code reads a module global by a
 computed name (`globals()[name]` and the like). It also prints, as a warning only, how many places in the tests patch
 a name inside `server.py`. The five rules behind these checks are listed under "Code standard" in `AGENTS.md`.
 

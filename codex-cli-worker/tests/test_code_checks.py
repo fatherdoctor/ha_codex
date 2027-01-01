@@ -1,8 +1,7 @@
 """scripts/code_checks.py: the file-size limit, the ban on module globals by name, and the server.py patch count.
 
 The real reader of the globals check is Python's own parser (`ast`): the check must agree with what Python runs,
-not with how the text looks. The real reader of the size check is a line count as `wc -l` gives it, plus a last
-line that has no newline.
+not with how the text looks. The size check counts the lines of code: no blank line, no comment, no docstring.
 
 Corpus families (CASES below; add a case there when a review finds a new shape):
 - quotes: string keys written in the code are allowed; keys built from strings are not.
@@ -11,6 +10,7 @@ Corpus families (CASES below; add a case there when a review finds a new shape):
 - wrappers: vars(), locals(), builtins.globals(), .get(), .setdefault(), sys.modules[__name__] with getattr
   or __dict__, and a variable that holds globals().
 - line ends and size: CRLF, no final newline, an empty file, exactly the limit, one line over.
+- lines that do not count: blank lines, comments of each language, docstrings; code beside a comment counts.
 - invisible characters: a byte-order mark at the start of a Python file still parses.
 - syntax: a Python file that does not parse fails closed.
 - case and form: an upper-case suffix (`.PY`) is still a source file.
@@ -126,6 +126,24 @@ class TreeTests(unittest.TestCase):
 
     def test_crlf_lines_count_once(self):
         self.write("a.sh", b"echo\r\n" * code_checks.SIZE_LIMIT)
+        self.assertEqual(code_checks.check_sizes(self.root, exempt={}), [])
+
+    def test_only_lines_of_code_count(self):
+        for name, text, count in (
+            ("doc.py", '"""One.\n\nTwo.\n"""\n\n# three\ndef a():\n    """Four."""\n    return 1  # five\n', 2),
+            ("text.py", 'A = """\n# no comment\n\nB\n"""\n', 4),
+            ("broken.py", "# one\ndef broken(:\n", 2),
+            ("a.js", "// one\n\n/* two\n   three */\nx; // four\n/* five */ y;\n/* six */ /* seven */\n", 2),
+            ("b.js", "/**\n * one\n */\nconst a = 1;\nconst b = '/*';\nconst c = 2;\n", 3),
+            ("a.css", "/* one */\na {\n}\n/*\n\n*/ b {}\n", 3),
+            ("a.sh", "#!/bin/sh\n# one\necho '#'\n", 1),
+            ("a.html", "<!-- one\n two -->\n<p>\n<!-- three --></p>\n", 2),
+        ):
+            with self.subTest(name):
+                self.assertEqual(code_checks.line_count(self.write(name, text)), count)
+
+    def test_a_long_explanation_never_fails_a_file(self):
+        self.write("a.js", "x;\n" * code_checks.SIZE_LIMIT + "// why\n\n" * 500)
         self.assertEqual(code_checks.check_sizes(self.root, exempt={}), [])
 
     def test_empty_file_passes(self):
