@@ -254,13 +254,12 @@ async function switchLists(it, { set, line }) {
     Object.assign(world, { listWait: null, listFails: false, listRefusal: null });
     await page.locator("#refresh").click();
     await it.row(first).waitFor();
-    slow.open();
-    await it.reload();
     assert.deepEqual(await shown(), [rowsOf(rows), true, true], `only the rows of the list with ${first}`);
     await it.pick(first); // Through the menu of the row.
     assert.equal(await page.locator("#select-archive").getAttribute("aria-label"), action);
     await page.locator("#select-close").click();
     await it.bar.waitFor({ state: "hidden" });
+    slow.open();
   }
 }
 
