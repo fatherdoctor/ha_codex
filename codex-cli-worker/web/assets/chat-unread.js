@@ -59,6 +59,15 @@ function chatEndInView() {
   if (!area.clientHeight || getComputedStyle(area).visibility !== "visible") return false;
   return area.scrollHeight - area.scrollTop - area.clientHeight <= END_SLACK_PX;
 }
+let messagesHeight = $("messages").clientHeight;
+/** Keep the end of the chat in view when the message box below it grows. A user who scrolled up stays where they are. */
+new ResizeObserver(() => {
+  const area = $("messages");
+  const before = messagesHeight;
+  messagesHeight = area.clientHeight;
+  const wasAtEnd = area.scrollHeight - area.scrollTop - before <= END_SLACK_PX;
+  if (messagesHeight && messagesHeight < before && wasAtEnd) area.scrollTop = area.scrollHeight;
+}).observe($("messages"));
 /** The time of the newest answer in a full chat record, or 0. A running or stopped exchange can follow that answer. */
 function answerTime(task) {
   if (ANSWERED.has(task.status)) return Date.parse(task.updated_at) || 0;
@@ -246,6 +255,7 @@ function controls() {
   // A message that a question holds back does not stop the answer to that question.
   const held = heldByQuestion(task);
   const waiting = Boolean(task?.queued_message) && !held;
+  const delivery = steerPending.get(state.id);
   // While this chat works, or no more chats can, a message sent here waits in the queue instead.
   const queueing = working || state.full;
   // An answer waits until the page reads the chat again: the card may be out of date.
@@ -265,7 +275,7 @@ function controls() {
   // A prepared file goes out without a text too. The browser itself refuses an empty box that is required.
   $("message").required = !state.files.length;
   $("send").disabled =
-    blocked || preparingCount(state.files) > 0 || (!$("message").value.trim() && !state.files.length);
+    blocked || Boolean(delivery) || preparingCount(state.files) > 0 || (!$("message").value.trim() && !state.files.length);
   for (const button of document.querySelectorAll("#messages .choice"))
     button.disabled = lost || blocked || working;
   for (const button of document.querySelectorAll("#messages .permission-action"))
@@ -286,7 +296,7 @@ function controls() {
   // A chat that is still waiting for its first message has nothing to pin or rename yet, as in the list.
   for (const button of titleMenus)
     button.hidden = !chatOf(state.id) || task?.status === "in_queue";
-  $("message").readOnly = state.busy;
+  $("message").readOnly = state.busy || Boolean(delivery?.text);
   $("attach").disabled =
     state.busy ||
     state.files.length + preparingCount(state.files) >= UPLOADS_PER_MESSAGE;
@@ -298,6 +308,10 @@ function controls() {
     notice = `Review the permission request above to continue, or stop the task. ${nextChoiceNote()}`.trim();
   else if (held)
     notice = "Answer the question above first. Your waiting message is sent after that.";
+  else if (delivery || task?.queued_message?.steer?.state === "reserved")
+    notice = "Wait for the current delivery before queueing another message.";
+  else if (task?.queued_message?.steer?.state === "unconfirmed")
+    notice = "Resolve the unconfirmed delivery above before queueing another message.";
   else if (waiting)
     notice =
       "This chat's message is waiting in the queue and has not been sent yet. You can edit or remove it above.";
@@ -315,6 +329,18 @@ function controls() {
         ? `and the ${state.queue.length === 1 ? "message" : `${state.queue.length} messages`} already in the queue finish`
         : "finishes"
     }.`;
+  if (queueing && $("send").disabled) {
+    const noSession = Boolean(task && !taskActive() && !task.can_continue);
+    const preparing = "Wait for the attachment to finish preparing.";
+    const reason = noSession ? notice
+      : blocked && !waiting ? "Wait for the current action to finish."
+      : preparingCount(state.files) ? preparing
+      : (waiting || delivery) ? notice : "Type a message or attach a file to queue it.";
+    $("send").title = reason;
+    $("send").setAttribute("aria-description", reason);
+    // An empty box and a short busy moment stay on the button: a working chat keeps its notice line empty.
+    if (reason === preparing) notice = `${notice} Queue: ${reason}`.trim();
+  } else $("send").removeAttribute("aria-description");
   const words = stopWords();
   if (words) notice = words === STOPPING ? words : `${words} ${notice}`.trim();
   $("notice").textContent = notice;
@@ -356,6 +382,8 @@ function chatOrder(a, b) {
  * goes first.
  */
 function queueWords(chat, queued) {
+  if (queued.steer?.state === "reserved") return "Delivering…";
+  if (queued.steer?.state === "unconfirmed") return "Delivery unconfirmed";
   if (chat.permission_required) return "Permission needed";
   if (queued.sent_during_turn_id && chat.status === "waiting_for_input") {
     const answered = state.queue.some(
