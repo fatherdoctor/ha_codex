@@ -1204,6 +1204,8 @@ message_queue_engine = MessageQueue(
     sync_message_queue_fn=lambda: sync_message_queue(),
     start_queued_message_fn=lambda entry: start_queued_message(entry),
     start_next_queued_fn=lambda *args, **kwargs: start_next_queued(*args, **kwargs),
+    exchange_mode=exchange_mode,
+    append_activity_step_fn=lambda task_id, step: append_activity_step(task_id, step),
 )
 delete_expired_chats = message_queue_engine.delete_expired_chats
 chat_retention_loop = message_queue_engine.chat_retention_loop
@@ -1362,17 +1364,10 @@ continue_task_request = chat_routes_parts_engine.continue_task_request
 
 # Chat, task, file, share, helper-stop, approval, and queue routes (routes_chats.py).
 chat_routes_engine = ChatRoutes(
-    shared_turns=shared_chat_turns,
-    paths=paths,
-    state=state,
-    require_auth=lambda: require_auth,
-    helper_tracker=lambda: helper_tracker,
-    share_max_lines=lambda: SHARE_MAX_LINES,
-    decisions=lambda: DECISIONS,
-    approval_gone=lambda: APPROVAL_GONE,
-    os_module=lambda: os,
-    shutil_module=lambda: shutil,
-    time_module=lambda: time,
+    shared_turns=shared_chat_turns, paths=paths, state=state,
+    require_auth=lambda: require_auth, helper_tracker=lambda: helper_tracker,
+    share_max_lines=lambda: SHARE_MAX_LINES, decisions=lambda: DECISIONS, approval_gone=lambda: APPROVAL_GONE,
+    os_module=lambda: os, shutil_module=lambda: shutil, time_module=lambda: time,
     reap_approval_process=lambda proc: reap_approval_process(proc),
     terminate_and_reap_process=lambda proc: terminate_and_reap_process(proc),
     retention_context=lambda: retention_context(),
@@ -1443,6 +1438,7 @@ chat_routes_engine = ChatRoutes(
     utc_now=lambda: utc_now(),
     save_message_queue=lambda: save_message_queue(),
     discard_queued_files=lambda entry: discard_queued_files(entry),
+    steer_submission=lambda task_id: message_queue_engine.steer_submission(task_id),
 )
 list_tasks = chat_routes_engine.list_tasks
 chat_options = chat_routes_engine.chat_options
@@ -1466,6 +1462,7 @@ stop_helper = chat_routes_engine.stop_helper
 decide_approval = chat_routes_engine.decide_approval
 reply_task = chat_routes_engine.reply_task
 continue_task = chat_routes_engine.continue_task
+steer_task = chat_routes_engine.steer_task
 list_queue = chat_routes_engine.list_queue
 edit_queued_message = chat_routes_engine.edit_queued_message
 delete_queued_message = chat_routes_engine.delete_queued_message

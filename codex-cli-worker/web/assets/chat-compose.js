@@ -757,3 +757,153 @@ $("messages").addEventListener("click", (event) => {
     $("message").focus();
   }
 });
+
+// Submission identifiers for steer requests, retained across reconnects and reloads so a second click replays the
+// same submission id and gets the recorded outcome instead of sending a second copy.
+const STEER_SUBMISSIONS_STORE = "codex-steer-submissions";
+const STEER_REQUEST_TIMEOUT_MS = 40000;
+let steerSubmissionsLoaded = false;
+const steerSubmissions = new Map();
+
+function loadSteerSubmissions() {
+  if (steerSubmissionsLoaded) return;
+  steerSubmissionsLoaded = true;
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(STEER_SUBMISSIONS_STORE) || "[]");
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (Array.isArray(item) && typeof item[0] === "string" && typeof item[1] === "string")
+          steerSubmissions.set(item[0], item[1]);
+      }
+    }
+  } catch (_) {
+    /* Storage may be disabled; keep the map in memory. */
+  }
+}
+function saveSteerSubmissions() {
+  try {
+    sessionStorage.setItem(STEER_SUBMISSIONS_STORE, JSON.stringify([...steerSubmissions.entries()].slice(-50)));
+  } catch (_) {
+    /* Storage may be full or disabled. */
+  }
+}
+function steerSubmissionSlot(taskId, turnId, fields) {
+  return fields.queue_id
+    ? `queue:${taskId}:${turnId}:${fields.queue_id}:${fields.revision ?? 0}`
+    : `text:${taskId}:${turnId}:${fields.text}`;
+}
+function getSteerSubmissionId(slot) {
+  loadSteerSubmissions();
+  let id = steerSubmissions.get(slot);
+  if (!id) {
+    id = uploadId();
+    steerSubmissions.set(slot, id);
+    saveSteerSubmissions();
+  }
+  return id;
+}
+function clearSteerSubmissionId(slot) {
+  loadSteerSubmissions();
+  if (steerSubmissions.delete(slot)) saveSteerSubmissions();
+}
+function pruneSteerSubmissions(task) {
+  loadSteerSubmissions();
+  if (!task?.task_id || !steerSubmissions.size) return;
+  let changed = false;
+  const activeTurn = task.status === "running" ? task.current_turn_id : "";
+  for (const slot of [...steerSubmissions.keys()]) {
+    const parts = slot.split(":");
+    if (parts[1] === task.task_id && parts[2] !== activeTurn) {
+      steerSubmissions.delete(slot);
+      changed = true;
+    }
+  }
+  if (changed) saveSteerSubmissions();
+}
+/** Submit text or a queued entry to the running turn, retaining submission_id across reconnects until settled. */
+async function submitSteer(taskId, turnId, fields) {
+  if (state.busy || !taskId || !turnId) return null;
+  const slot = steerSubmissionSlot(taskId, turnId, fields);
+  const submissionId = getSteerSubmissionId(slot);
+  state.busy = true;
+  controls();
+  showError(null);
+  try {
+    const data = await api(
+      `tasks/${encodeURIComponent(taskId)}/steer`,
+      { turn_id: turnId, submission_id: submissionId, ...fields },
+      "POST",
+      { limitMs: STEER_REQUEST_TIMEOUT_MS },
+    );
+    clearSteerSubmissionId(slot);
+    return data;
+  } catch (error) {
+    if (error.status >= 400 && error.status < 500) {
+      clearSteerSubmissionId(slot);
+      showError(error);
+    } else {
+      showError(new Error(
+        "Delivery could not be confirmed. Try again after reconnecting to check without sending a second copy.",
+      ));
+    }
+    return null;
+  } finally {
+    state.busy = false;
+    controls();
+  }
+}
+function canSteerComposer() {
+  const task = state.task;
+  const turn = currentPageTurn();
+  return Boolean(
+    state.id && task?.status === "running" && turn && !turn.command && !task.queued_message &&
+    !state.files.length && !nextChoiceNote() && !slashCommand($("message").value),
+  );
+}
+const steerButton = pushButton("Send now", "subtle steer-send", () => submitComposerSteer());
+steerButton.id = "steer-send";
+steerButton.hidden = true;
+steerButton.setAttribute("aria-label", "Send to running turn");
+steerButton.title = "Add this text to the running turn now";
+$("send").before(steerButton);
+
+function updateSteerButton() {
+  const show = canSteerComposer();
+  steerButton.hidden = !show;
+  steerButton.disabled = !show || state.busy || state.loading || state.settingsBusy ||
+    chatBatch.busy || connectionLost() || !$("message").value.trim();
+}
+async function submitComposerSteer() {
+  if (steerButton.disabled || !canSteerComposer()) return;
+  const id = state.id;
+  const turn = currentPageTurn();
+  const text = $("message").value.trim();
+  if (!id || !turn?.turn_id || !text) return;
+  closeStatus();
+  if (state.drafts.warned.has(id)) state.drafts.confirm(id);
+  else if (state.drafts.isStale(id)) {
+    state.drafts.warn(id);
+    controls();
+    return;
+  }
+  const data = await submitSteer(id, turn.turn_id, { text });
+  if (data && data.state !== "refused") {
+    state.drafts.discardDraft(id);
+    $("message").value = "";
+    setTallBox(false);
+    renderSlash();
+    resizeInput();
+  } else if (data?.state === "refused") {
+    showError("Could not deliver the added text to the running turn.");
+  }
+  state.generation++;
+  await Promise.allSettled([loadList(), fetchSelected(true)]);
+}
+document.addEventListener("chat-view", () => {
+  if (state.task) pruneSteerSubmissions(state.task);
+  const delivery = state.task?.queued_message?.steer?.state;
+  if (delivery && !stopWords() && !state.task.permission_required &&
+      !state.drafts.warned.has(state.id) && !heldByQuestion(state.task))
+    $("notice").textContent = STEER_STATE_LABELS[delivery];
+  updateSteerButton();
+});

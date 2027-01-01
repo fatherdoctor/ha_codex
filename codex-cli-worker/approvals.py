@@ -56,8 +56,9 @@ QUESTION_CARDS = True
 # carried them; each reply is tracked on its own, and a refusal is the steer's answer, never an end of the run.
 STEER_REQUEST = "turn/steer"
 STEER_TAKES = ("model", "approvalPolicy", "approvalsReviewer", "sandboxPolicy")
-STEER_TIMEOUT = 30.0  # The wait mirrors codex_host.REPLY_TIMEOUT; no answer within it reads as lost.
+STEER_TIMEOUT = 30.0  # The wait mirrors codex_host.REPLY_TIMEOUT; no answer within it reads as unconfirmed.
 STEER_LOST = "The chat stopped before the added text got an answer."
+STEER_NO_ANSWER = "No answer to the added text arrived."
 
 class AppServerSession(SessionCards):
     """Run one app-server turn and correlate each user decision with its request.
@@ -130,7 +131,8 @@ class AppServerSession(SessionCards):
         self._requests: dict[str, str] = {}
         self._pending: dict[str, Any] = {}
         self._pending_files: dict[str, str] = {}
-        self._steers: dict[Any, dict[str, Any]] = {}  # Each steer that waits for its answer, by its request id.
+        self._steers: dict[Any, dict[str, Any]] = {}  # Waiting and timed-out steers, by request id.
+        self._late_steers: dict[str, dict[str, Any]] = {}  # Replies received after a steer wait timed out.
         # The fields of each question that waits, with the limits its answer must keep; None for a link.
         self._questions: dict[str, list[dict[str, Any]] | None] = {}
         self._records: list[dict[str, Any]] = []
@@ -260,9 +262,11 @@ class AppServerSession(SessionCards):
             self._pending.clear()
             self._pending_files.clear()
             self._questions.clear()
-            for steer in self._steers.values():  # A stop ends every steer wait with a refusal: the run is gone.
-                steer["reply"] = steer["reply"] or {"error": {"code": -32000, "message": STEER_LOST}}
-                steer["event"].set()
+            for steer in self._steers.values():  # A stop ends waiting steers; timed-out ones stay unconfirmed.
+                if not steer["timed_out"]:
+                    if steer["reply"] is None:
+                        steer["reply"] = {"error": {"code": -32000, "message": STEER_LOST}}
+                    steer["event"].set()
             self._steers.clear()
             self._reasoning_summaries.clear()
             for record in self._records:
@@ -386,11 +390,17 @@ class AppServerSession(SessionCards):
                     subject = f"Question from {record['server'] or 'an unnamed server'}" if question else f"Tool call {_NOT_LOG_NAME.sub('_', record['tool'])}"
                     print(f"{subject} {outcome}.", flush=True)
 
-    def steer(self, text: str) -> dict[str, Any]:
+    @property
+    def late_steer_replies(self) -> dict[str, dict[str, Any]]:
+        """Replies received after a steer wait timed out, keyed by request id."""
+        with self.lock:
+            return copy.deepcopy(self._late_steers)
+
+    def steer(self, text: str, *, on_late: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
         """Add one text to the turn that runs now and give back Codex's answer to it. Bound at the moment of the write to
         this session, its thread and the expected turn id, carrying the turn's own model and permissions; the wait is
         outside the lock, so the reply settles it and the shared reader goes on. A refusal is the answer, never an end to
-        the run; the next steer needs a fresh choice, never a silent resend.
+        the run; a timed-out request stays tracked so a late reply is retained and reported to on_late for reconciliation.
         """
         if not isinstance(text, str) or not text.strip():
             raise ValueError("The added text must be a non-empty text.")
@@ -404,16 +414,36 @@ class AppServerSession(SessionCards):
                       **{key: carried[key] for key in STEER_TAKES if key in carried}}
             try:
                 request_id = self._request(STEER_REQUEST, params)
-            except (OSError, ValueError) as exc:  # A lost write is a refusal; the reader finds the end of the line.
+            except OSError:
+                request_id = f"{self.request_prefix}-{self._next_id}"
+                self._steers[request_id] = {
+                    "event": threading.Event(), "reply": None, "timed_out": True, "on_late": on_late,
+                }
+                return {"error": {"code": -32000, "message": STEER_NO_ANSWER}}
+            except ValueError as exc:
                 return {"error": {"code": -32000, "message": self.redact(str(exc))}}
-            self._steers[request_id] = steer = {"event": threading.Event(), "reply": None}
+            self._steers[request_id] = steer = {
+                "event": threading.Event(), "reply": None, "timed_out": False, "on_late": on_late,
+            }
         steer["event"].wait(STEER_TIMEOUT)  # Outside the lock, so the reply can settle it and the reader goes on.
         with self.lock:
-            self._steers.pop(request_id, None)
-            return steer["reply"] or {"error": {"code": -32000, "message": "No answer to the added text arrived."}}
+            if steer["reply"] is not None:
+                self._steers.pop(request_id, None)
+                return steer["reply"]
+            if self._closed:
+                self._steers.pop(request_id, None)
+            else:
+                steer["timed_out"] = True
+            return {"error": {"code": -32000, "message": STEER_NO_ANSWER}}
 
     def receive(self, message: dict[str, Any]) -> None:
         """Dispatch a server message without treating model prose as permission."""
+        late = self._receive_locked(message)
+        if late is not None:
+            callback, reply = late
+            callback(reply)
+
+    def _receive_locked(self, message: dict[str, Any]) -> tuple[Callable[[dict[str, Any]], None], dict[str, Any]] | None:
         with self.lock:
             self.last_activity = time.monotonic()
             if self._closed:
@@ -456,8 +486,7 @@ class AppServerSession(SessionCards):
                     self._write({"id": message["id"], "error": {"code": -32601, "message": "Unsupported worker request"}})
                 return
             if "id" in message:
-                self._reply(message)
-                return
+                return self._reply(message)
             if self.owns_connection:
                 # This session owns the connection, so it feeds the tracker and registers the helpers itself. On the
                 # shared connection the host does both: it feeds the tracker from its reader and its attach gives
@@ -541,25 +570,31 @@ class AppServerSession(SessionCards):
             if not self._turn_ended:
                 self._interrupt()
 
-    def _reply(self, message: dict[str, Any]) -> None:
+    def _reply(self, message: dict[str, Any]) -> tuple[Callable[[dict[str, Any]], None], dict[str, Any]] | None:
         """Advance initialization only after the preceding request succeeded; a steer reply is settled, never raised."""
         method = self._requests.pop(message["id"], None)
         if method is None:
             # Not a request of the exchange itself: the stop of one helper (interrupt_turn), or nothing that waits.
             self.helpers.stop_answered(message["id"], failed=bool(message.get("error")), connection=self)
-            return
+            return None
         if method == STEER_REQUEST:  # A steer refusal is that steer's answer here; the run stays usable.
-            steer = self._steers.get(message["id"])
-            if steer is not None:  # A late reply finds no wait and is dropped.
+            steer = self._steers.pop(message["id"], None)
+            if steer is not None:
                 result = message.get("result") or {}
                 turn = result.get("turn") if isinstance(result.get("turn"), dict) else {}
                 named = turn.get("id") or result.get("turnId")
                 error = message.get("error")
                 if error is None and isinstance(named, str) and named and named != self.turn_id:
                     error = {"code": -32602, "message": "The added text answered another turn; choose again for this turn."}
-                steer["reply"] = {"error": error} if error else result
-                steer["event"].set()
-            return
+                reply = {"error": error} if error else result
+                steer["reply"] = reply
+                if steer["timed_out"]:
+                    self._late_steers[str(message["id"])] = copy.deepcopy(reply)
+                    if callable(steer["on_late"]):
+                        return steer["on_late"], reply
+                else:
+                    steer["event"].set()
+            return None
         if message.get("error"):
             if method == self._turn_method:
                 self._turn_requested = False  # Codex refused the turn, so no turn runs.
