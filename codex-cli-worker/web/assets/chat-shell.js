@@ -41,6 +41,8 @@ function reopenLastChat() {
 async function selectChat(id, restoring = false, keepSidebar = false) {
   if (state.busy || state.settingsBusy) return;
   closePicker();
+  // The row may already have started since the last poll. A pending save handles its own outcome.
+  if (state.edit && !state.edit.saving) recoverQueuedEdit(state.edit);
   state.drafts.set(state.id, $("message").value);
   state.draftFiles.set(state.id, state.files);
   state.id = id;
@@ -512,6 +514,12 @@ function returnMessage(id, text) {
   const open = state.id === id;
   const draft = (open ? $("message").value : state.drafts.get(id)) || "";
   const joined = draft.trim() ? `${text}\n\n${draft}` : text;
+  // Track only text the page itself restored ahead of a pending submission.
+  const pending = steerPending.get(id);
+  if (pending?.text && pending.expected === draft) {
+    pending.expected = joined;
+    pending.restored = pending.restored ? `${text}\n\n${pending.restored}` : text;
+  }
   if (!open) return state.drafts.set(id, joined);
   $("message").value = joined;
   resizeInput();

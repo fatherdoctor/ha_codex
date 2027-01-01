@@ -826,7 +826,8 @@ async function submitSteer(taskId, turnId, fields, onOutcome) {
   if (state.busy || steerPending.has(taskId) || !taskId || !turnId) return null;
   const slot = steerSubmissionSlot(taskId, turnId, fields);
   const submissionId = getSteerSubmissionId(slot);
-  steerPending.set(taskId, fields);
+  const pending = { ...fields, expected: $("message").value, restored: "" };
+  steerPending.set(taskId, pending);
   controls();
   showError(null);
   try {
@@ -837,7 +838,7 @@ async function submitSteer(taskId, turnId, fields, onOutcome) {
       { limitMs: STEER_REQUEST_TIMEOUT_MS },
     );
     if (data.state !== "reserved") clearSteerSubmissionId(slot);
-    onOutcome?.(data);
+    onOutcome?.(data, pending);
     return data;
   } catch (error) {
     if (error.status >= 400 && error.status < 500) {
@@ -903,13 +904,14 @@ async function submitComposerSteer() {
     controls();
     return;
   }
-  await submitSteer(id, turn.turn_id, { text: draft.trim() }, (data) => {
+  await submitSteer(id, turn.turn_id, { text: draft.trim() }, (data, pending) => {
     if (data?.state === "delivered to the running turn" || data?.state === "unconfirmed") {
       const open = state.id === id;
-      if ((open ? $("message").value : state.drafts.get(id)) === draft) {
-        state.drafts.discardDraft(id);
+      if ((open ? $("message").value : state.drafts.get(id)) === pending.expected) {
+        if (pending.restored) state.drafts.set(id, pending.restored);
+        else state.drafts.discardDraft(id);
         if (open) {
-          $("message").value = "";
+          $("message").value = pending.restored;
           setTallBox(false);
           renderSlash();
           resizeInput();

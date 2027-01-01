@@ -136,6 +136,25 @@ const cases = [
       assert.equal(await message.inputValue(), 'Draft in the other chat');
       await open('chat-a');
       await page.waitForFunction(() => document.querySelector('#message').value === 'The edited text');
+
+      // The row starts before the next poll, with a separate composer delivery still pending.
+      await message.fill('');
+      await message.fill('Separate detail');
+      await page.locator('#queued-edit-button').click();
+      await page.locator('#queued-edit').fill('Keep this revision');
+      const submitting = page.waitForRequest(/\/steer$/);
+      await activate(composer);
+      await submitting;
+      [worker.started] = worker.queue;
+      worker.queue = [];
+      await open('chat-b');
+      assert.equal(await message.inputValue(), 'Draft in the other chat');
+      const delivered = page.waitForResponse(/\/steer$/);
+      replies.shift()('delivered to the running turn');
+      await delivered;
+      await open('chat-a');
+      await page.waitForFunction(() => !document.querySelector('#message').readOnly);
+      assert.equal(await message.inputValue(), 'Keep this revision');
       assert.deepEqual(errors, [], `${width} touch=${touch} page errors`);
       await page.close();
     }
