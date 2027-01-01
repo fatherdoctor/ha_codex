@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+import remote_host
 from account_access import rejected_sign_in_error
 from worker_constants import AUTH_NOTIFY_ID, CODE_LIFETIME_RE, DEVICE_CODE_RE, SIGN_IN_ERROR_LINE_RE, URL_RE
 from worker_state import WorkerPaths, WorkerState
@@ -543,8 +544,9 @@ def logout_codex(worker: WorkerNames) -> dict[str, Any]:
     """Stop any running sign-in, run `codex logout`, then stop the Remote Control host, and return the outcome.
 
     Refused while a chat works. The sign-out is done when `codex logout` succeeded, or when a check that finished
-    says "not signed in". A sign-out that is not done leaves Remote Control as it was. The owner's choice for Remote
-    Control stays in every case.
+    says "not signed in". A sign-out that is not done leaves Remote Control as it was. After one that is done, a host
+    that was on is looked at once, so its state says why the phone is cut off. The owner's choice for Remote Control
+    stays in every case.
     """
     if worker.active_task_id():
         return {"ok": False, "error": SIGN_OUT_BUSY, "status": worker.auth_status_payload()}
@@ -583,8 +585,10 @@ def logout_codex(worker: WorkerNames) -> dict[str, Any]:
         message = worker.redact((proc.stdout or proc.stderr or "").strip())
         error = message or f"codex logout exited with code {returncode}"
     if returncode == 0 or _signed_out_here(worker):
-        # Only now: a sign-out that fails must not cut off the phone.
-        worker.stop_remote_control_for_sign_out()
+        # Only now: a sign-out that fails must not cut off the phone. The look after the stop makes the state say
+        # "signed out" at once, and the host's watch then looks each hour.
+        with remote_host.check_after_sign_out():
+            worker.stop_remote_control_for_sign_out()
         worker.dismiss_persistent_notification(AUTH_NOTIFY_ID)
         worker.update_auth_state(
             status="logged_out",

@@ -29,8 +29,9 @@ import time
 import types
 import urllib.parse
 from collections import deque
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
@@ -186,6 +187,27 @@ def _end(proc: subprocess.Popen[bytes]) -> None:
             continue
 
 
+# The hosts that the sign-out of this thread has stopped so far; None outside check_after_sign_out.
+_STOPPED_BY_SIGN_OUT: ContextVar[list[RemoteHost] | None] = ContextVar("stopped_by_sign_out", default=None)
+
+
+@contextmanager
+def check_after_sign_out() -> Iterator[None]:
+    """Look once at each host that the block stopped with its choice kept, so the page says "signed out" at once.
+
+    Only a sign-out uses this. Take back and a restart also stop a host and keep the choice, but they start it again
+    themselves and need no look.
+    """
+    stopped: list[RemoteHost] = []
+    mark = _STOPPED_BY_SIGN_OUT.set(stopped)
+    try:
+        yield
+    finally:
+        _STOPPED_BY_SIGN_OUT.reset(mark)
+    for host in stopped:
+        host.check()
+
+
 class RemoteHost:
     """Own the Remote Control host: the owner's choice, the commands one at a time, and the state for the page.
 
@@ -303,8 +325,11 @@ class RemoteHost:
         return self._stop(keep_choice=False)
 
     def stop_keeping_choice(self) -> dict[str, Any]:
-        """Stop the host and keep the owner's saved choice: before Codex signs out, and when the page takes a
-        chat back from the phone."""
+        """Stop the host and keep the owner's saved choice: after Codex signed out, when the page takes a chat back
+        from the phone, and for a restart."""
+        stopped = _STOPPED_BY_SIGN_OUT.get()
+        if stopped is not None:
+            stopped.append(self)
         return self._stop(keep_choice=True)
 
     def pair(self) -> tuple[bool, dict[str, Any]]:
@@ -418,13 +443,15 @@ class RemoteHost:
                 answer = self._bring_up(cancel)
             except Exception:
                 answer = None
+            # Asked before the lock is taken: the sign-in check runs a command.
+            signed_out = answer is None and not cancel.is_set() and self._signed_out()
             with self.lock:
                 if cancel.is_set():
                     return
                 self.starting = None
                 if answer is None:
                     self.log.append("Remote Control did not start.")
-                    self._set_down("start_failed")
+                    self._set_down("signed_out" if signed_out else "start_failed")
                 else:
                     name = answer.get("serverName")
                     self.server_name = machine_name(name) if isinstance(name, str) and name.strip() else ""
@@ -519,15 +546,18 @@ class RemoteHost:
         """Return whether this answer to START says that the host is connected to the ChatGPT service."""
         return answer is not None and answer.get("status") == "connected" and answer.get("timedOut") is not True
 
+    def _signed_out(self) -> bool:
+        """Return True only for a clear "no" of the sign-in check; one that did not finish says nothing."""
+        try:
+            return self.signed_in() is False
+        except Exception:
+            return False
+
     def _why_down(self, cancel: threading.Event) -> str:
         """Return why the app cannot reach the house, or an empty text when the host runs and is connected."""
-        try:
-            signed_in = self.signed_in()
-        except Exception:
-            signed_in = None
-        if signed_in is False:
+        if self._signed_out():
             return "signed_out"
-        # With None nobody could say; whether the host runs is still worth asking.
+        # Without a clear answer whether the host runs is still worth asking.
         if self.host == "old":
             return "start_failed"  # A host that would not stop may hold old rules, so it is never called ready.
         # VERSION first, so that a check does not start a host that is gone.

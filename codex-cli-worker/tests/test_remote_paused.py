@@ -189,6 +189,7 @@ class SignOutTests(RemoteCase):
 
         def codex_logout(*_args, **_options):
             before.append(list(self.codex.commands))
+            server.remote_control_supervisor.signed_in = lambda: False  # As the sign-in check answers from now on.
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         with patch.multiple(server, active_task_id=lambda: None, auth_status_payload=lambda: {},
@@ -217,6 +218,16 @@ class SignOutTests(RemoteCase):
                 self.assertEqual(before, [], "the host runs until the sign-out is done")
                 self.assertEqual(self.codex.commands, [" ".join(remote_host.STOP)] if stops else [])
                 self.assertEqual(host.enabled(), choice)
+
+    def test_after_a_sign_out_the_summary_says_signed_out_at_once(self) -> None:
+        host = self.new_host(True)
+        host.start()
+        self.wait_until_ready(host)
+        reply, _ = self.sign_out()
+        self.assertTrue(reply["ok"])
+        self.assertEqual(server.remote_control_summary(),
+                         {"enabled": True, "state": "error", "down_reason": "signed_out"})
+        self.assertTrue(host.snapshot()["down_since"], "the day is set, so the watch looks each hour")
 
     def test_a_sign_out_goes_on_when_the_stop_breaks(self) -> None:
         host = self.new_host(True)
