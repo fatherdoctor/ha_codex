@@ -17,6 +17,7 @@ from typing import Any, Callable
 import task_records
 import task_store
 import worker_constants
+from turn_answer import ANSWER_MAX_LENGTH
 from worker_constants import (
     ACTIVITY_FILE, ACTIVITY_LIMIT_NOTE, ACTIVITY_OUTPUT_MAX, ACTIVITY_TEXT_MAX, AUTO_REVIEW_ACTIONS,
     COMMAND_STEPS, DECLINED_FILE_CHANGE_VERBS, FILE_CHANGE_VERBS, MARKDOWN_BOLD_RE,
@@ -125,6 +126,7 @@ class ActivityEvents:
                 "phase_clock": ActivityPhaseClock(started),
                 "approval_resolved": None,
                 "timings": None,
+                "partial": "",  # The masked words of the answer that is being written.
             }
 
     def note_activity_approvals(self, task_id: str, turn_id: str, records: list[dict[str, Any]], approved: bool) -> None:
@@ -346,8 +348,16 @@ class ActivityEvents:
         step_text, _ = self.clip_activity_text(text, ACTIVITY_TEXT_MAX)
         return {"id": f"auto-review:{review_id}", "kind": "notice", "status": state, "text": step_text}
 
+    def record_partial_answer(self, task_id: str, text: Any) -> None:
+        """Keep the answer so far, masked and within the answer's size limit; an empty text drops it."""
+        partial = self._redact(str(text or ""))[:ANSWER_MAX_LENGTH]
+        with self._state.lock:
+            record = self._state.task_activity.get(task_id)
+            if record is not None and record["running"]:
+                record["partial"] = partial
+
     def record_activity_event(self, task_id: str, event: Any) -> None:
-        """Map one event onto the running exchange's steps.
+        """Map one event onto the running exchange's steps, or onto its answer so far.
 
         The events have the shape of Codex's JSON event stream (thread.started,
         item.completed, turn.failed, ...); AppServerSession turns the app server's
@@ -370,7 +380,11 @@ class ActivityEvents:
         elif kind in {"item.started", "item.updated", "item.completed"}:
             self.finish_phase(task_id, "launch", "think")
             item = event.get("item")
-            if isinstance(item, dict):
+            if (isinstance(item, dict) and kind == "item.updated" and item.get("type") == "reasoning"
+                    and item.get("phase") == "final_answer"):
+                # The live answer in the shape AppServerSession._show_answers gives it: no step of the work.
+                self.record_partial_answer(task_id, item.get("text"))
+            elif isinstance(item, dict):
                 self.set_activity_base(task_id, "other_turn", after="session_setup")
                 step = self.activity_step_from_item(item)
                 if step is not None:
@@ -447,12 +461,17 @@ class ActivityEvents:
         return timings
 
     def activity_payload_locked(self, record: dict[str, Any], after: int = 0) -> dict[str, Any]:
-        """The steps after a sequence number, with the running time while the exchange lasts."""
+        """The steps after a sequence number, with the running time while the exchange lasts.
+
+        "partial" is the answer so far. It is there only while there is one, and whatever the sequence number is.
+        """
         steps = [self.public_activity_step(step) for step in record["steps"] if step["seq"] > after]
         payload: dict[str, Any] = {
             "turn_id": record["turn_id"], "seq": record["seq"], "running": record["running"],
             "total": len(record["steps"]), "steps": steps,
         }
+        if record.get("partial"):
+            payload["partial"] = record["partial"]
         if record["running"]:
             # Lets the chat show a timer that does not depend on the browser's clock.
             payload["elapsed_ms"] = round((time.monotonic() - record["started"]) * 1000)
@@ -466,7 +485,10 @@ class ActivityEvents:
         return (root / "turns" / turn_id / ACTIVITY_FILE) if turn_id else (root / ACTIVITY_FILE)
 
     def finish_activity(self, task_id: str) -> None:
-        """Close the running exchange's steps, note how it ended, and save them once."""
+        """Close the running exchange's steps, note how it ended, and save them once.
+
+        The session drops the partial answer when the full one is available, so one that is still here is saved too.
+        """
         with self._state.lock:
             record = self._state.task_activity.get(task_id)
             if record is None or not record["running"]:

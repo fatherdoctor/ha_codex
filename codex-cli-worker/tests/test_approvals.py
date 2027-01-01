@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import secrets
 import tempfile
 import threading
 import unittest
@@ -23,6 +24,7 @@ import task_records
 
 
 ADMIN_ID = "a" * 32
+ANSWER_VALUE_LABEL = "value="  # What stands in front of the value that the masks hide in a streamed answer.
 # Home Assistant's config/auth/list answer: one administrator, one ordinary user, one inactive administrator.
 HA_USERS = [
     {"id": ADMIN_ID, "name": "Owner", "is_active": True, "system_generated": False, "group_ids": ["system-admin"]},
@@ -671,6 +673,96 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(payload["steps"][0]["text"], "Checking settings\nNext step")
         self.assertEqual(payload["steps"][0]["status"], "done")
         self.assertNotIn("private-content", json.dumps(payload))
+
+    def send_answer_step(self, kind, *fields):
+        """Send one row entry of the answer table as the notification Codex makes of it."""
+        if kind in {"turn", "end"}:
+            turn_id, status = (fields[0], "inProgress") if kind == "turn" else ("turn", fields[0])
+            self.session.receive({"method": "turn/started" if kind == "turn" else "turn/completed", "params": {
+                "threadId": "thread", "turn": {"id": turn_id, "status": status}}})
+            return
+        item_id, value, *rest = fields
+        params = {"threadId": "thread", "turnId": rest.pop() if len(rest) > (kind == "done") else "turn"}
+        if kind == "piece":
+            self.session.receive({"method": "item/agentMessage/delta", "params": {**params, "itemId": item_id, "delta": value}})
+            return
+        item = {"id": item_id, "type": "agentMessage", "phase": value, "text": rest[0] if rest else ""}
+        self.session.receive({"method": "item/started" if kind == "start" else "item/completed", "params": {**params, "item": item}})
+
+    def test_the_answer_that_is_being_written(self):
+        """What Codex sent, the answer so far that the read carries, and what stands after the turn has ended."""
+        final, limit = "final_answer", approvals.ANSWER_MAX_LENGTH
+        value, label = secrets.token_hex(16), ANSWER_VALUE_LABEL
+        full, long = "The porch light is on.", "word " * (limit // 5)
+        porch = [("start", "a", final), ("piece", "a", "The porch "), ("piece", "a", "light is on. ")]
+        whole = [("done", "a", final, full), ("end", "completed")]
+        stop = [("end", "interrupted")]
+        rows = (  # name, what Codex sent, the partial, the message steps, how the turn ends, the saved partial, the answers
+            ("a piece of the answer", porch, "The porch light is on. ", [], stop, "The porch light is on. ", []),
+            ("a piece of a message without a phase", [("start", "a", None), *porch[1:]], "The porch light is on. ", [],
+             stop, "The porch light is on. ", []),
+            ("a word that is not complete", [*porch[:2], ("piece", "a", "lig")], "The porch ", [], stop, "The porch ", []),
+            ("a piece of commentary", [("start", "c", "commentary"), ("piece", "c", "Reading "),
+                                       ("done", "c", "commentary", "Reading the file.")],
+             None, ["Reading the file."], stop, None, []),
+            ("the turn ends", porch, "The porch light is on. ", [], whole, None, [full]),
+            ("the message is complete and the turn stops", [*porch, whole[0]], full, [], stop, full, []),
+            ("two messages", [("start", "a", final), ("piece", "a", "First "), ("start", "b", final),
+                              ("piece", "b", "second "), ("piece", "a", "part ")],
+             "First part \n\nsecond ", [], stop, "First part \n\nsecond ", []),
+            ("a complete message without a phase is a step", [("start", "a", None), ("piece", "a", "First "),
+                                                              ("done", "a", None, "First part."), ("start", "b", final),
+                                                              ("piece", "b", "second ")],
+             "second ", ["First part."], stop, "second ", []),
+            ("a message that never started", [("piece", "x", "Lost words ")], None, [], stop, None, []),
+            ("no open turn", [("turn", ""), ("start", "a", final, ""), ("piece", "a", "Lost words ", ""),
+                              ("start", "b", final, "Early text ", "")],
+             None, [], [], None, []),
+            ("whitespace after password label", [("start", "a", final), ("piece", "a", "password" + " " * (limit - 8))],
+             "password" + " " * (limit - 8), [], stop, "password" + " " * (limit - 8), []),
+            ("a late piece of the old turn", [*porch, ("turn", "next"), ("piece", "a", "Lost words ", "turn")],
+             None, [], [], None, []),
+            ("a masked value in two pieces", [("start", "a", final), ("piece", "a", f"Use {label}{value[:16]}"),
+                                              ("piece", "a", f"{value[16:]} now. ")],
+             f"Use {label}[redacted] now. ", [], stop, f"Use {label}[redacted] now. ", []),
+            ("a part of a masked value", [("start", "a", final), ("piece", "a", f"Use {label}{value[:16]}")],
+             "Use ", [], stop, "Use ", []),
+            ("a piece past the limit", [("start", "a", final), ("piece", "a", long), ("piece", "a", "more ")],
+             long, [], [("done", "a", final, long + "more"), ("end", "completed")], None, [long + "more"]),
+            ("no piece", [("start", "a", final)], None, [], whole, None, [full]),
+        )
+        self.addCleanup(self.drop_stream_activity)
+        for name, sent, partial, messages, ending, saved, finals in rows:
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(server, "api_token", return_value=value), \
+                    patch.object(server.activity_events_engine, "activity_file", return_value=Path(directory) / "activity.json"), \
+                    patch.object(task_records, "write_task_log"):
+                self.start_session()
+                server.start_activity("stream-test", "turn")
+                self.session.on_event = lambda event: server.record_activity_event("stream-test", event)
+
+                def read(after=0):
+                    with server.state.lock:
+                        payload = server.activity_payload_locked(server.state.task_activity["stream-test"], after)
+                    for part in (value[:16], value[16:]): self.assertNotIn(part, json.dumps(payload))
+                    return payload
+
+                for step in sent:
+                    self.send_answer_step(*step)
+                    read()
+                live = read()
+                self.assertEqual(live.get("partial"), partial)
+                self.assertEqual([step["text"] for step in live["steps"] if step["kind"] == "message"], messages)
+                newer = read(after=live["seq"])  # A poll for newer steps only still gets the words.
+                self.assertEqual((newer["turn_id"], newer["steps"], newer.get("partial")), ("turn", [], partial))
+                for step in ending: self.send_answer_step(*step)
+                self.assertEqual(read().get("partial"), saved)
+                self.assertEqual(self.finals, finals)
+                server.finish_activity("stream-test")
+                self.assertNotIn("stream-test", server.state.task_activity)
+                stored = server.stored_activity_payload("stream-test", "turn", live["seq"])
+                self.assertEqual((stored["turn_id"], stored["running"], stored.get("partial")), ("turn", False, saved))
+                self.assertNotIn(value[:16], json.dumps(stored))
 
     def drop_stream_activity(self):
         with server.state.lock:
