@@ -245,7 +245,16 @@ async function checkHeldNameSave(browser) {
     await page.getByRole('button',{name:'Retry connection',exact:true}).click();
     await status.filter({hasText:'Starting…'}).waitFor();
     assert.deepEqual(posts,['start']);
+
+    // Signed out with the choice still on: the window says to sign in, and not that Remote Control is off.
+    const signInMessage = "The ChatGPT app can't reach this house since Tuesday. Sign in to Codex again, then turn Remote Control off and on.";
+    state = {...state,enabled:true,state:'error',down_reason:'signed_out',message:signInMessage};
+    await page.evaluate(() => pollConnection());
+    await status.filter({hasText:signInMessage}).waitFor();
+    assert.equal(await status.isVisible(),true);
+    assert.equal(await turnOff.isVisible(),true,'the choice is still on');
+    assert.equal(await page.evaluate(() => document.body.dataset.connection),'error');
     assert.deepEqual(errors,[]);
-    console.log('PASS: remote-control name failure, observed downgrade, honest fallback note, no config-watch findings, safe narrow-screen rendering, a failed stop that keeps Turn off, and a retry that only starts.');
+    console.log('PASS: remote-control name failure, observed downgrade, honest fallback note, no config-watch findings, safe narrow-screen rendering, a failed stop that keeps Turn off, a retry that only starts, and a sign-out that says to sign in.');
   } finally { await browser.close(); }
 })().catch(error => {console.error(error);process.exitCode=1;});

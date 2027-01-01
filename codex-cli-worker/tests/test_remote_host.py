@@ -129,6 +129,20 @@ class StartTests(unittest.TestCase):
                     settings = json.loads((house.root / "codex-home/app-server-daemon/settings.json").read_text())
                     self.assertIs(settings["updater"]["autoUpdateEnabled"], False)
 
+    def test_a_start_that_fails_says_signed_out_only_after_a_clear_no(self):
+        # Each row: what the sign-in check says (None: it did not finish), the reason, what the message names.
+        rows = ((True, "start_failed", "internet connection"), (False, "signed_out", "Sign in"),
+                (None, "start_failed", "internet connection"))
+        for signed_in, reason, names in rows:
+            with self.subTest(signed_in=signed_in):
+                house = House(self)
+                house.signed_in = signed_in
+                house.answers.update({"start": [DOWN], "version": [DOWN]})
+                shown = house.started()
+                self.assertEqual((shown["state"], shown["down_reason"]), ("error", reason))
+                self.assertIn(names, shown["message"])
+                self.assertTrue(shown["enabled"], "the saved choice stays")
+
     def test_connecting_that_never_ends_fails_after_two_minutes(self):
         house = House(self)
         house.answers["start"] = [WAITING]
