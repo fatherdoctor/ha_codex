@@ -147,6 +147,10 @@ class TreeTests(unittest.TestCase):
         self.write("a.js", "x;\n" * code_checks.SIZE_LIMIT + "// why\n\n" * 500)
         self.assertEqual(code_checks.check_sizes(self.root, exempt={}), [])
 
+    def test_javascript_hashbang_does_not_count_at_the_limit(self):
+        self.write("a.mjs", "#!/usr/bin/env node\n" + "x;\n" * code_checks.SIZE_LIMIT)
+        self.assertEqual(code_checks.check_sizes(self.root, exempt={}), [])
+
     def test_docstring_does_not_hide_code_at_the_limit(self):
         for source in ('def f(): "doc"\n', '"""doc\nend"""; x = 1\n'):
             with self.subTest(source):

@@ -109,8 +109,10 @@ Five rules for every change. `scripts/code_checks.py` checks rules 2 and 4; revi
 
 1. Delete before you move: remove dead code and old paths first, then move or split what is left.
 2. No source file past 1,000 lines of code unless `SIZE_EXEMPT` in `scripts/code_checks.py` lists it with the reason.
-   Blank lines, comments and docstrings do not count. The goal is clean code: split a file where that makes it clearer,
-   and never shorten or join code to win lines. The pull request that brings a listed file under the limit removes its entry.
+   The check skips blank lines, Python comment-only lines and docstrings. For other languages it looks for
+   comment markers at the start of a line, so lines in a block comment that starts after code can count.
+   Split a file where that makes it clearer. Never shorten or join code to win lines. The pull request that
+   brings a listed file under the limit removes its entry.
 3. No special case bolted into a busy function: give the case its own function, or change the design that needs it.
 4. No helper that hands out any module global by name (`globals()[name]` in a `__getattr__` and the like): name the
    global, or pass the object it needs.

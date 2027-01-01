@@ -96,6 +96,9 @@ def _other_notes(lines: list[str], suffix: str) -> set[int]:
     opening, closing = {".sh": (None, None), ".html": ("<!--", "-->")}.get(suffix, ("/*", "*/"))
     notes, inside = set(), False
     for number, line in enumerate(lines, 1):
+        if number == 1 and line_mark == "//" and line.startswith("#!"):
+            notes.add(number)
+            continue
         rest = line.strip()
         while inside or opening and rest.startswith(opening):
             _, end, rest = rest[0 if inside else len(opening):].partition(closing)
