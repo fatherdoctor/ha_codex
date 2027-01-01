@@ -17,7 +17,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
+from app_folders import isolated_app_folders  # noqa: E402
 from chat_stores import own_runners  # noqa: E402
+import message_stop  # noqa: E402
 import task_records  # noqa: E402
 
 WORKER = Path(__file__).resolve().parents[1]
@@ -263,6 +265,81 @@ class LegacyRecordAndSnapshotTests(unittest.TestCase):
         self.assertEqual(list(checks.keys()),
                          ["validation_errors", "config_check", "recovery_files", "lovelace_results"])
         self.assertEqual(list(checks["config_check"].keys()), ["result", "errors", "warnings"])
+
+
+class InterruptedTaskTests(unittest.TestCase):
+    """A start of the app reports each task that the restart cut off, once."""
+
+    def setUp(self):
+        """Give the worker its own folders, no tasks, and no wait between two tries of an event."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(isolated_app_folders(server, root))
+        self.enterContext(patch.dict(server.state.tasks, clear=True))
+        self.enterContext(patch.object(message_stop, "START_EVENT_RETRY_SECONDS", 0))
+
+    def start(self, send):
+        """Run main() with only its loading of the saved chats, and let the events go out through send."""
+        def load_only(_data_root, *, load_chats, **_steps):
+            for load in load_chats:
+                load()
+            return "held"  # main() serves the page at once and returns.
+
+        server.state.tasks.clear()
+        with (patch.object(server.start_files, "prepare_worker", load_only), patch.object(server, "startup_notice", ""),
+              patch.object(server, "make_worker_undumpable", return_value=True), patch.object(server.app, "run"),
+              patch.object(server, "fire_ha_event", side_effect=send)):
+            server.main()
+            for thread in threading.enumerate():
+                if thread.name == "start-events":
+                    thread.join(timeout=10)
+                    self.assertFalse(thread.is_alive())
+
+    def save(self, name, status, *, index_only=False):
+        """Save one task as an earlier run left it, in its own file or in the index only; return its turn's id."""
+        turn_id = uuid.uuid4().hex
+        task = {"task_id": name, "status": status, "summary": "", "current_turn_id": turn_id}
+        if index_only:
+            server.paths.task_state_file.parent.mkdir(parents=True, exist_ok=True)
+            server.paths.task_state_file.write_text(json.dumps({name: task}), encoding="utf-8")
+        else:
+            folder = server.get_task_dir(name)
+            folder.mkdir(parents=True)
+            (folder / "task.json").write_text(json.dumps(
+                {**task, "prompt": "Check the porch", "turns": [{"turn_id": turn_id, "status": status}]}), encoding="utf-8")
+        return turn_id
+
+    def test_a_start_sends_one_failed_event_for_each_task_that_was_cut_off(self):
+        """Home Assistant refuses the first try; a second start has nothing left to send."""
+        rows = (("queued", "queued", False, True), ("running", "running", False, True),
+                ("completed", "completed", False, False), ("waiting", "waiting_for_input", False, False),
+                ("index only", "running", True, True))
+        turns = {name: self.save(name, status, index_only=index_only) for name, status, index_only, _sent in rows}
+        tries, events = [], []
+
+        def send(event, data):
+            tries.append(event)
+            if len(tries) == 1:
+                return False, "no answer yet"
+            events.append((event, data))
+            return True, "ok"
+
+        self.start(send)
+        for name, status, _index_only, sent in rows:
+            with self.subTest(name):
+                found = [(event, data["status"], data["turn_id"], data["summary"])
+                         for event, data in events if data["task_id"] == name]
+                task = server.state.tasks[name]
+                self.assertEqual(task["status"], "failed" if sent else status)
+                self.assertEqual(found, [("codex_cli_task_result", "failed", turns[name], task["summary"])] if sent else [])
+        events.clear()
+        self.start(send)
+        self.assertEqual(events, [])
+
+    def test_an_event_that_never_goes_out_is_logged(self):
+        self.save("porch", "running")
+        with patch("builtins.print") as printed:
+            self.start(lambda _event, _data: (False, "no answer"))
+        self.assertTrue(any("porch" in str(line) and "no answer" in str(line) for line in printed.call_args_list))
 
 
 if __name__ == "__main__":

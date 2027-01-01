@@ -1019,6 +1019,7 @@ close_stopped_session = message_stop_engine.close_stopped_session
 save_stopped_task = message_stop_engine.save_stopped_task
 request_task_cancellation = message_stop_engine.request_task_cancellation
 publish_cancelled_task_outcome = message_stop_engine.publish_cancelled_task_outcome
+report_interrupted_tasks = message_stop_engine.report_interrupted_tasks
 note_task_sign_in = message_stop_engine.note_task_sign_in
 take_task_sign_in = message_stop_engine.take_task_sign_in
 task_log_error_text = message_stop_engine.task_log_error_text
@@ -1647,6 +1648,7 @@ def main() -> None:
     log_retired_models(options)
     if not make_worker_undumpable():
         print("Could not mark the worker process not dumpable; its environment stays readable to root.", flush=True)
+    interrupted: list[str] = []  # The tasks that the restart cut off; a start on a full disk may load them twice.
     startup_notice = start_files.prepare_worker(
         paths.data_root,
         files=(ensure_terminal_folder, migrate_agents_file, write_starter_agents_file, migrate_task_folders,
@@ -1654,10 +1656,11 @@ def main() -> None:
         interactions=lambda: apply_interaction_limit(read_options()),
         close_abandoned=lambda: state.interaction_logs.close_abandoned(),
         version_status=codex_version_status, sandbox_readiness=sandbox_readiness,
-        load_chats=(lambda: load_task_index(), load_message_queue),
+        load_chats=(lambda: interrupted.extend(load_task_index()), load_message_queue),
         open_schedules=lambda: schedule_service.engine(),
         cleanup=(cleanup_backups, delete_expired_chats), redact=redact,
     )
+    report_interrupted_tasks(interrupted)
     if startup_notice:
         app.run(host="0.0.0.0", port=9123)
         return
