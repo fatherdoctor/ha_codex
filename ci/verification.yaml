@@ -107,17 +107,22 @@ jobs:
           echo "NODE_PATH=$RUNNER_TEMP/browser-deps/node_modules" >> "$GITHUB_ENV"
       - name: Run each test, and name every one that fails
         run: |
-          python codex-cli-worker/tests/web_fixture.py > "$RUNNER_TEMP/web-fixture.log" 2>&1 &
-          fixture_pid=$!
-          trap 'kill "$fixture_pid"' EXIT
-          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 \
-            --output /dev/null http://127.0.0.1:9137/preview/
+          # Each test gets a practice page of its own: a chat that one test leaves running makes the next one wait.
+          fixture_pid=""
+          trap '[ -z "$fixture_pid" ] || kill "$fixture_pid"' EXIT
           failed=""
           for name in account_access account_switch accounts app_turns chat_defaults composer core_address \
               fb2_split github github_words header_lockup no_reply_label no_work_notice pairing remote_control sched_badge \
               sched_unread scheduling settings_indent show_text signin_phone signin_state update_banner worked_earlier; do
             echo "== $name"
+            python codex-cli-worker/tests/web_fixture.py > "$RUNNER_TEMP/web-fixture.log" 2>&1 &
+            fixture_pid=$!
+            curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 \
+              --output /dev/null http://127.0.0.1:9137/preview/
             timeout 200 node "codex-cli-worker/tests/browser_$name.cjs" || failed="$failed $name"
+            kill "$fixture_pid"
+            wait "$fixture_pid" || true
+            fixture_pid=""
           done
           if [ -n "$failed" ]; then echo "Failed:$failed" >&2; exit 1; fi
 
