@@ -31,6 +31,7 @@ from worker_constants import (
     MODEL_LIST_TIMEOUT_SECONDS, MODEL_LIST_TTL_SECONDS, RETIRED_CHAT_MODELS, RETIRED_MODELS,
     USAGE_REFRESH_INTERVAL_SECONDS,
 )
+from worker_signin import sign_in_unknown
 from worker_state import WorkerState
 
 
@@ -455,8 +456,10 @@ def fetch_codex_usage(worker: WorkerNames) -> dict[str, Any]:
     codex = worker.codex_binary_path()
     if not codex:
         return usage_unavailable("no_codex")
-    if not worker.codex_login_status().get("status_ok"):
-        return usage_unavailable("signed_out")
+    login = worker.codex_login_status()
+    if not login.get("status_ok"):
+        # A check that did not finish says nothing about the sign-in, so it must not read as signed out.
+        return usage_unavailable("unavailable" if sign_in_unknown(login) else "signed_out")
     # The sign-in the read is made with; an answer is dropped if auth.json changes before it comes.
     signature = worker.auth_signature()
     try:
