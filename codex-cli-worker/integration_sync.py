@@ -279,8 +279,9 @@ def notice_for(result: SyncResult, app_version: str) -> tuple[str, str, str] | N
             "Codex: restart Home Assistant to finish the update",
             (
                 f"The Codex app updated its integration from version {result.installed_version or 'unknown'} "
-                f"to {result.version}. Home Assistant keeps running the old version until it restarts: "
-                "**Settings** > **System** > restart. A copy of the old version is kept in the app's own storage."
+                f"to {result.version}. The chat works now; restart Home Assistant when it suits you: "
+                "**Settings** > **System** > restart. Until then it runs the old version, and new sensors and actions "
+                "are not there yet. A copy of the old version is kept in the app's own storage."
             ),
         )
     if result.action == "foreign":
@@ -290,8 +291,9 @@ def notice_for(result: SyncResult, app_version: str) -> tuple[str, str, str] | N
             (
                 f"The Codex integration in `{folder}` (version {result.installed_version or 'unknown'}) was not "
                 "installed by the Codex app, or was changed after the app installed it, for example by the "
-                "Marketplace, HACS, a manual copy or an edit. The app left it as it is. Keep updating it the way you installed it, to the same version as "
-                f"the app ({app_version}). To let the app install and update it instead, remove it the way you "
+                "Marketplace, HACS, a manual copy or an edit. The app left it as it is. Keep updating it the way you "
+                f"installed it, to the same version as the app ({app_version}), then restart Home Assistant; new "
+                "sensors and actions come only after that. To let the app install and update it instead, remove it the way you "
                 "installed it, then restart the Codex app and Home Assistant."
             ),
         )

@@ -117,6 +117,13 @@ copy doesn't need GitHub. More:
 [Integration install](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#integration-install),
 and [Codex sign-in](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#codex-sign-in).
 
+**After an app update**, the chat works right away. Home Assistant runs the old integration until you restart it, so
+restart once when it suits you; new sensors and actions come only after that. If you installed the integration yourself
+(Marketplace, HACS, or a copy by hand), update it there to the app's version first, then restart.
+
+The **Disk space used** sensor, new in 0.8, shows how much disk space the app's data folder takes. It is `unknown` until
+the first measurement, then measured at most once an hour.
+
 ### Release verification
 
 Have an authorized tester follow only this guide on a test installation from a clean iPad session.
@@ -326,12 +333,16 @@ on Home Assistant's own screens, never in the chat.
   More parallel chats use your quota faster and need more memory. Don't let two chats edit the same files.
 - **Queueing messages:** You can send one follow-up message while a chat is working, or start a message in another chat
   when all slots are busy. Waiting chats show under **In queue** in the chat list, where you can edit or remove them before they start.
+- **Send now:** While a chat is answering, **Send now** adds your text to that answer instead of waiting for it to end. You
+  find it next to the send button and on a waiting message. It takes text only: a message with files, a command, or other
+  model or permission settings stays in the queue. If Codex doesn't confirm a waiting message, the app holds it and doesn't
+  send it again by itself; choose **Move to box** or **Remove**.
 - **Archive or delete several chats:** Open a chat's **⋯** menu — the button in the chat's title row, or a long press
   on the chat in the list, because the list hides that button on a phone — then choose **Select chats**, check idle
   chats, and pick **Archive** or **Delete** (restore archived ones under **Archived chats**; **Delete** asks once and
   can't be undone).
 - **Sending and drafts:** Press **Enter** to send on a computer. On a phone or tablet, **Enter** makes a new line and
-  **Send** sends. Unsent text survives a page reload until you close the browser tab, though attached files don't.
+  **Send** sends. Unsent text stays after a reload and after you close the page, though attached files don't.
 
 ### When the connection is lost
 
@@ -373,8 +384,8 @@ ChatGPT here first):
 3. **Get a new code:** Codes expire quickly; choose **New pairing code** or **Get a pairing code** anytime.
 
 - **Sign-out:** Signing out of ChatGPT here stops Remote Control. After you sign in again, turn it off and on.
-- **What shows here:** Chats started in the ChatGPT app don't appear in this page's list, and messages sent from the
-  ChatGPT app in one of this page's chats don't show here. Permission requests go to the ChatGPT app and use the chat's
+- **What shows here:** Chats started in the ChatGPT app don't appear in this page's list. Messages sent from the
+  ChatGPT app in one of this page's chats show here while Remote Control is on, and stay after a reload. Permission requests go to the ChatGPT app and use the chat's
   last access mode.
 - **Take back:** If the ChatGPT app is actively working in one of this page's chats, you'll see
   **Remote Control has this chat.** and a **Take back** button (admins only). Pressing it pauses Remote Control, sends
@@ -484,6 +495,10 @@ More: [Math](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/ap
   and chats with approved, active schedules stay, and chats show a warning near the cutoff).
 - **Full backup before every message** archives all of `/homeassistant` before each message (off by default because it's
   slow). More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#backups).
+- **Restoring a Home Assistant backup of this app** does not bring back your GitHub sign-in or the SSH folder
+  (`/data/.ssh`), because the app leaves both out of its backups. Connect GitHub again, and set up the SSH connections
+  that Codex made again. More:
+  [SSH storage and backups](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#storage-backups-and-removal).
 
 ## Model and usage
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+import integration_sync
 import worker_constants
 
 
@@ -177,6 +178,19 @@ class IntegrationStatusTests(unittest.TestCase):
         with patch.dict(server.state.tasks, {}, clear=True):
             self.assertEqual(self.client.get("/tasks", headers={"Authorization": "Bearer test-token"}).status_code, 200)
         self.assertEqual(self.state(), "ok")
+
+
+class UpdateNoticeTests(unittest.TestCase):
+    """The notifications after an app update."""
+
+    def test_each_notice_ties_new_sensors_to_the_restart(self):
+        """An owner who looks for a new sensor learns that it needs the restart, whoever installed the integration."""
+        for action in ("updated", "foreign"):
+            with self.subTest(action=action):
+                result = integration_sync.SyncResult(action, version="0.2.0", installed_version="0.1.0")
+                message = integration_sync.notice_for(result, "0.2.0")[2]
+                self.assertIn("restart Home Assistant", message)
+                self.assertIn("sensors", message)
 
 
 if __name__ == "__main__":

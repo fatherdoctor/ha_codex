@@ -2,18 +2,20 @@
 
 ## 0.8.0-beta.1 - 2026-12-31
 
-A test build of 0.8 for the maintainer. The changes since 0.7.1 are listed here.
+This is what changes when you update from 0.7.1 or 0.7.0. If you have 0.7.0, you also get the changes of 0.7.1: clearer guides, unused tools removed, and small repairs to waiting messages, the ChatGPT sign-in and the usage sensors.
 
 ### Before you update
 
 - **Turn on the backup option in the update window**, so you can go back if you need to.
-- **Restart Home Assistant once after the update.**
-- Stored data: 0.7.1 can read what this version saves, with two exceptions. It drops a waiting message that has only files, and it does not show messages from your phone. To go back for sure, restore the backup.
+- **Do not count on a backup for GitHub and SSH.** The app leaves the GitHub sign-in and the SSH folder out of its backups. After a restore, connect GitHub again and set up the SSH connections that Codex made again.
+- **Restart Home Assistant once after the update, when it suits you.** The chat works before that; new sensors and actions come with the restart. If you installed the integration yourself (Marketplace, HACS or a copy by hand), update it there first.
+- Stored data: 0.7.1 and 0.7.0 can read what this version saves, with these limits. They drop a waiting message that has only files, and they do not show messages from your phone. They can send a waiting message a second time if you used Send now on it and the delivery was not confirmed. A Codex page that stays open can show an unsent draft as raw text until you close it. To go back for sure, restore the backup from before the update.
 
 ### New
 
 - **Messages from your phone show up on the Codex page.** With Remote Control on, an open chat shows its messages, steps and replies as they happen, and they are still there after a reload.
-- **A new sensor shows how much disk space the add-on uses.**
+- **Send now adds your text to the answer Codex is working on,** so it does not wait in the queue. It works for text without files.
+- **A new sensor, Disk space used, shows how much disk space the app's data takes.** It is part of the integration, so it comes after the restart.
 - **In Full access, a tool that needs an answer now asks you.** Before, it got a "no" that you never gave.
 - **A queued message says when it waits for your answer or your permission.**
 - **The app now runs Codex 0.180.0.**
