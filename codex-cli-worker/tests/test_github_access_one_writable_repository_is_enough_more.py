@@ -17,12 +17,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_github_access import (  # noqa: E402  (it puts the worker folder on the path)
+from test_github_access import (  # it puts the worker folder on the path
     APP_TOKEN, GIT_ID, REPO, WORKER, GitRunnerCase, PlantedServer, git,
 )
 
-import github_access as gh  # noqa: E402
-from github_transfer import TransferFolder  # noqa: E402
+import github_access as gh
+from github_transfer import TransferFolder
 
 # The name of the key a planted line carries (PushTests); the value behind it is invented and made at run time.
 PLANTED_NAME = "api_password"

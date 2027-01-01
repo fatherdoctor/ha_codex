@@ -13,12 +13,12 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_github_access import (  # noqa: E402  (it puts the worker folder on the path)
+from test_github_access import (  # it puts the worker folder on the path
     OTHER, REPO, THREAD, WORKER, FakeHttp, Response, ServiceCase, app_answers,
 )
 
-import github_access as gh  # noqa: E402
-import github_api  # noqa: E402
+import github_access as gh
+import github_api
 
 BASE = f"{gh.API}/repos/{REPO}"
 COMMIT = "c" * 40

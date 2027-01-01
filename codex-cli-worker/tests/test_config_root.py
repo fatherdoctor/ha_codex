@@ -12,7 +12,7 @@ from pathlib import Path
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 
-import app_paths  # noqa: E402
+import app_paths
 
 # Files outside the check: app_paths.py holds OLD_CONFIG_ROOT, the one place the old name is kept in code.
 # builtin_instructions.md is not read either: it tells Codex that /config does not exist, so it names it on purpose.

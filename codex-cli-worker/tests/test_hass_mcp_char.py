@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import hass_mcp  # noqa: E402
-from test_server import server  # noqa: E402
+import hass_mcp
+from test_server import server
 
 
 class HassMcpConfigurationTests(unittest.TestCase):

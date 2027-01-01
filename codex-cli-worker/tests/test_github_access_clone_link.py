@@ -18,14 +18,14 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_github_access import (  # noqa: E402  (it puts the worker folder on the path)
+from test_github_access import (  # it puts the worker folder on the path
     APP_TOKEN, KIT_GUARD_SHA256, OTHER, REPO, THREAD, WORKER, GitRunnerCase, Response, ServiceCase, app_answers,
     git, repo_item, words,
 )
 
-import github_access as gh  # noqa: E402
-import github_mcp  # noqa: E402
-import github_runner  # noqa: E402
+import github_access as gh
+import github_mcp
+import github_runner
 
 
 class CloneLinkTests(GitRunnerCase):

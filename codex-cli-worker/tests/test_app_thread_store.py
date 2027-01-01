@@ -20,7 +20,7 @@ import unittest
 from unittest.mock import patch
 
 from test_server import server
-import start_files  # noqa: E402
+import start_files
 import tool_threads
 from ha_data import DataError
 import test_approvals as approvals

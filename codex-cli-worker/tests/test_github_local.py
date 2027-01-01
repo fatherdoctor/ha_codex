@@ -18,15 +18,15 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import github_local  # noqa: E402
-import github_options  # noqa: E402
-import github_runner  # noqa: E402
-import push_guard  # noqa: E402
-from github_local import list_local, parse_origin  # noqa: E402
-from test_github_access import (  # noqa: E402  (two base classes without tests of their own)
+import github_local
+import github_options
+import github_runner
+import push_guard
+from github_local import list_local, parse_origin
+from test_github_access import (  # two base classes without tests of their own
     OTHER, REPO, THREAD, GitRunnerCase, ServiceCase,
 )
-from test_github_access import git as author_git  # noqa: E402  (with a name for the commits)
+from test_github_access import git as author_git  # with a name for the commits
 
 ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"}
 # Built from parts at run time, so no file holds a value of a token's shape.

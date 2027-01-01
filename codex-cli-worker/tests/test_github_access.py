@@ -25,7 +25,7 @@ from unittest.mock import patch
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 
-import github_access as gh  # noqa: E402
+import github_access as gh
 
 THREAD = "11111111-2222-4333-8444-555555555555"  # synthetic
 APP_TOKEN = "ghu_" + "A1b2C3d4E5" * 4  # synthetic
