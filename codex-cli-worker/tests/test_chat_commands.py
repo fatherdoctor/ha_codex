@@ -355,6 +355,35 @@ class ChatCommandTests(unittest.TestCase):
         self.assertIn("62%", plan)
         self.assertIn("17:22", plan)
 
+    def test_the_plan_names_the_day_and_zone_of_a_reset_and_marks_saved_figures(self):
+        """Without a usable instant the short time stays; figures kept while a task runs are marked as saved."""
+        task_id = self.chat()
+        for name, usage, shown, saved in (
+            ("an instant with an offset",
+             {"status": "ok", "five_hour_percent": "62", "five_hour_reset": "00:30",
+              "five_hour_reset_at": "2026-11-16T00:30:00+02:00"},
+             ("5h 62% left", "00:30", "16 Nov 2026", "UTC+02:00"), False),
+            ("nothing left, in UTC",
+             {"status": "ok", "five_hour_percent": "0", "five_hour_reset": "22:30",
+              "five_hour_reset_at": "2026-11-15T22:30:00+00:00"},
+             ("5h 0% left", "22:30", "15 Nov 2026", "UTC"), False),
+            ("weekly only, saved",
+             {"status": "deferred", "error": server.USAGE_DEFERRED, "weekly_percent": "41",
+              "weekly_reset": "00:30 on 16 Nov", "weekly_reset_at": "2026-11-16T00:30:00+02:00"},
+             ("7d 41% left", "00:30", "16 Nov 2026", "UTC+02:00"), True),
+            ("no instant, saved",
+             {"status": "deferred", "error": server.USAGE_DEFERRED, "five_hour_percent": "62", "five_hour_reset": "17:22"},
+             ("5h 62% left, resets 17:22",), True),
+            ("an instant that cannot be read",
+             {"status": "ok", "five_hour_percent": "62", "five_hour_reset": "17:22", "five_hour_reset_at": "soon"},
+             ("5h 62% left, resets 17:22",), False),
+        ):
+            with self.subTest(name), patch.dict(server.state.usage_state, usage):
+                plan = self.card(task_id)["Your plan"]
+                for part in shown:
+                    self.assertIn(part, plan)
+                self.assertEqual("last known" in plan.lower(), saved, plan)
+
     def test_the_card_hides_a_secret(self):
         value = "y" * 40
         with patch.dict(os.environ, {ENVIRONMENT_NAME: value}), \

@@ -193,14 +193,28 @@ class ChatRoutesParts:
         return f"{min(100, round(100 * used / window))}% full ({used:,} of {window:,} tokens)"
 
     def plan_usage_text(self) -> str:
-        """Say what is left of the plan, with each reset, from the last usage read; without figures, the reason."""
+        """Say what is left of the plan, with each reset, from the last usage read; without figures, the reason.
+
+        Figures kept from before a running task (status "deferred") are marked as the last known ones.
+        """
         usage = self._usage_status_payload()
         parts = []
         for key, name in USAGE_WINDOW_NAMES:
             if usage.get(f"{key}_percent"):
-                reset = usage.get(f"{key}_reset")
+                reset = self.reset_text(usage.get(f"{key}_reset_at")) or usage.get(f"{key}_reset")
                 parts.append(f"{name} {usage[f'{key}_percent']}% left" + (f", resets {reset}" if reset else ""))
-        return " · ".join(parts) or str(usage.get("error") or self._usage_unavailable())
+        if not parts:
+            return str(usage.get("error") or self._usage_unavailable())
+        return ("Last known: " if usage.get("status") == "deferred" else "") + " · ".join(parts)
+
+    @staticmethod
+    def reset_text(reset_at: Any) -> str:
+        """Return an ISO instant as "17:22 on 15 Nov 2026 UTC+02:00", or "" when it is missing or names no zone."""
+        try:
+            when = datetime.fromisoformat(str(reset_at or ""))
+        except ValueError:
+            return ""
+        return f"{when:%H:%M} on {when.day} {when:%b %Y} {when:%Z}" if when.tzinfo else ""
 
     def model_rows(self, task: dict[str, Any], options: dict[str, Any]) -> list[tuple[str, str]]:
         """Return the card's rows on the model, the level and Fast that the chat's next message runs with."""
