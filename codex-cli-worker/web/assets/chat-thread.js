@@ -250,7 +250,7 @@ const STEER_STATE_LABELS = {
 };
 /** Mark a message that corrects an earlier one: an exchange, a text added to a running turn, or a waiting message. */
 function markCorrection(node, message) {
-  if (message.corrects_turn_id) node.append(textNode("p", "Correction of your earlier message.", "correction-label"));
+  if (message.corrects_turn_id) node.append(textNode("p", "Edited version of your earlier message.", "correction-label"));
 }
 /** Show texts submitted to a running turn in submission order beneath the original message, with delivery state. */
 function renderSteered(exchange, turn) {
@@ -333,8 +333,11 @@ function renderTask(force = false) {
     if (turn.message && !chosenChoice(previous, turn)) exchange.append(renderMarkdown(turn.message, "message user"));
     // A slash command and an answer to a question cannot be corrected.
     if (turn.message && !turn.shared_source && !turn.command && !(previous && answersQuestion(previous, turn))
-        && !slashCommand(turn.message, {includeUnavailable: true}))
-      exchange.append(pushButton("Correct", "correct-button subtle", () => correctMessage(turn)));
+        && !slashCommand(turn.message, {includeUnavailable: true})) {
+      const edit = pushButton("Edit", "correct-button subtle", () => correctMessage(turn));
+      edit.setAttribute("aria-label", "Edit this message");
+      exchange.append(edit);
+    }
     renderSteered(exchange, turn);
     if (turn.shared_source) exchange.append(textNode("p",
       turn.shared_source === "remote" ? "Remote Control" : "Shared history", "muted task-source"));
