@@ -22,7 +22,7 @@ const detailNodes = (rows) => rows.flatMap(([term, value]) => [textNode("dt", te
 /**
  * Show the quota left for the five-hour and weekly limits as a figure and a bar, with the reset time as a tooltip, and
  * the plan line under them. A limit the account does not report reads Unknown, one with a bad value Unavailable, and a
- * note says when the quota is stale or missing, with the worker's reason when it gives one.
+ * note says when the quota is stale or missing, with the worker's reason when it gives one; see usageFailureNote.
  */
 function renderUsage(usage, planType) {
   // An account can lack either limit, and the worker may have no quota data at all.
@@ -44,8 +44,19 @@ function renderUsage(usage, planType) {
     $(id).title = bar.parentElement.title = valid && reset ? `Resets ${reset}` : "";
   }
   showTextOrHide("usage-note", usage.status === "deferred" ? "Last known quota; refreshes after the task finishes."
-    : usage.status === "ok" ? "" : usage.error || "Quota is currently unavailable.");
+    : usage.status === "ok" ? "" : usageFailureNote(usage));
   $("usage-plan").textContent = planLine(usage, planType);
+}
+/**
+ * Why the quota is missing and, where waiting can help, that it is read again without a press. A missing sign-in or
+ * Codex CLI needs the owner, so its reason stands alone. The worker reads at most every five minutes, and not while a
+ * task runs.
+ */
+function usageFailureNote(usage) {
+  const reason = usage.error || "Quota is currently unavailable.";
+  const retryHelps = !usage.error || ["unavailable", "missing_window"].includes(usage.rate_limits_error_category);
+  if (!retryHelps) return reason;
+  return `${reason} The page checks again automatically. When Codex is idle, check back in a few minutes.`;
 }
 /** A reset time short enough for the side bar: the weekday and the time. */
 function shortResetLabel(value) {
