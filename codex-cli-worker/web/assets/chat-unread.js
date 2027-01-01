@@ -59,6 +59,15 @@ function chatEndInView() {
   if (!area.clientHeight || getComputedStyle(area).visibility !== "visible") return false;
   return area.scrollHeight - area.scrollTop - area.clientHeight <= END_SLACK_PX;
 }
+let messagesHeight = $("messages").clientHeight;
+/** Keep the end of the chat in view when the message box below it grows. A user who scrolled up stays where they are. */
+new ResizeObserver(() => {
+  const area = $("messages");
+  const before = messagesHeight;
+  messagesHeight = area.clientHeight;
+  const wasAtEnd = area.scrollHeight - area.scrollTop - before <= END_SLACK_PX;
+  if (messagesHeight && messagesHeight < before && wasAtEnd) area.scrollTop = area.scrollHeight;
+}).observe($("messages"));
 /** The time of the newest answer in a full chat record, or 0. A running or stopped exchange can follow that answer. */
 function answerTime(task) {
   if (ANSWERED.has(task.status)) return Date.parse(task.updated_at) || 0;

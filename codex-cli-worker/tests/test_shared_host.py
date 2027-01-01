@@ -109,7 +109,10 @@ class SocketPeer:
         self.connection.put(None)
 
     def stop(self) -> None:
+        """End the thread too: one that outlives its test fails the next one in Home Assistant's test environment."""
         self._stop.set()
+        if threading.current_thread() is not self._serve_thread:
+            self._serve_thread.join(5)
 
     def _serve(self) -> None:
         index = 0
