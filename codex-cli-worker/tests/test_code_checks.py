@@ -146,6 +146,18 @@ class TreeTests(unittest.TestCase):
         self.write("a.js", "x;\n" * code_checks.SIZE_LIMIT + "// why\n\n" * 500)
         self.assertEqual(code_checks.check_sizes(self.root, exempt={}), [])
 
+    def test_docstring_does_not_hide_code_at_the_limit(self):
+        for source in ('def f(): "doc"\n', '"""doc\nend"""; x = 1\n'):
+            with self.subTest(source):
+                self.write("a.py", source + "x = 1\n" * code_checks.SIZE_LIMIT)
+                self.assertEqual(len(code_checks.check_sizes(self.root, exempt={})), 1)
+
+    def test_comments_after_code_at_the_limit(self):
+        self.write("a.js", "x;\n" * 999 + "x; /* why\nend */ // more\n/* a */ // b\n")
+        self.write("a.css", "a{}\n" * 999 + "b{} /* why\nend */\n")
+        self.write("a.html", "<br>\n" * 999 + "<br> <!-- why\nend -->\n")
+        self.assertEqual(code_checks.check_sizes(self.root, exempt={}), [])
+
     def test_empty_file_passes(self):
         self.write("empty.py", "")
         self.assertEqual(code_checks.check_sizes(self.root, exempt={}), [])

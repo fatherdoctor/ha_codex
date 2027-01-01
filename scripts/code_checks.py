@@ -69,32 +69,62 @@ def source_files(root: Path):
 def _python_notes(text: str) -> set[int]:
     """The numbers of the lines that are only a comment or part of a docstring. Raises when text is not Python."""
     notes = set()
+    lines = text.split("\n")
     for node in ast.walk(ast.parse(text)):
         if (isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
                 and ast.get_docstring(node, clean=False) is not None):
-            notes.update(range(node.body[0].lineno, node.body[0].end_lineno + 1))
+            doc = node.body[0]
+            notes.update(range(doc.lineno, doc.end_lineno + 1))
+            # AST columns are byte offsets. Keep any header or statement sharing the line.
+            if lines[doc.lineno - 1].encode()[:doc.col_offset].strip():
+                notes.discard(doc.lineno)
+            if len(node.body) > 1 and node.body[1].lineno == doc.end_lineno:
+                notes.discard(doc.end_lineno)
     for token in tokenize.generate_tokens(io.StringIO(text).readline):
         if token.type == tokenize.COMMENT and not token.line[:token.start[1]].strip():
             notes.add(token.start[0])
     return notes
 
 
+_QUOTED = r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\x60(?:\\.|[^\x60\\])*\x60"""
+_COMMENT_STARTS = {
+    ".html": re.compile(r"<!--"),
+    ".css": re.compile(_QUOTED + r"|/\*"),
+    ".js": re.compile(_QUOTED + r"|//|/\*"),
+}
+
+
 def _other_notes(lines: list[str], suffix: str) -> set[int]:
-    """The same for the other languages, from how each line starts and where a block comment ends."""
-    line_mark = {".sh": "#", ".css": None, ".html": None}.get(suffix, "//")
-    opening, closing = {".sh": (None, None), ".html": ("<!--", "-->")}.get(suffix, ("/*", "*/"))
+    """Skip quoted text on a single line and track block comments across lines."""
+    if suffix == ".sh":
+        return {i for i, line in enumerate(lines, 1) if line.lstrip().startswith("#")}
+    starts = _COMMENT_STARTS.get(suffix, _COMMENT_STARTS[".js"])
+    closing = "-->" if suffix == ".html" else "*/"
     notes, inside = set(), False
     for number, line in enumerate(lines, 1):
-        rest = line.strip()
-        if not inside and line_mark and rest.startswith(line_mark):
-            notes.add(number)
-            continue
-        while inside or opening and rest.startswith(opening):
-            _, end, rest = rest[0 if inside else len(opening):].partition(closing)
-            inside, rest = not end, rest.strip()
+        has_code = False
+        pos = 0
+        while pos < len(line):
             if inside:
+                end = line.find(closing, pos)
+                if end < 0:
+                    break
+                pos = end + len(closing)
+                inside = False
+                continue
+            match = starts.search(line, pos)
+            if not match:
+                has_code |= bool(line[pos:].strip())
                 break
-        if not rest:
+            has_code |= bool(line[pos:match.start()].strip())
+            if match[0] == "//":
+                break
+            if match[0] in ("/*", "<!--"):
+                inside = True
+            else:
+                has_code = True
+            pos = match.end()
+        if not has_code:
             notes.add(number)
     return notes
 

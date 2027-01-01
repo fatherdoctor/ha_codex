@@ -32,7 +32,7 @@ the version.
 - Run: only inside Home Assistant OS or Supervised, by a person; `python codex-cli-worker/tests/web_fixture.py`
   serves the chat page alone on port 9137 with temporary data, without Home Assistant or Codex.
 - Code checks: `python scripts/code_checks.py` - green ends `code_checks: ok (...)`, exit 0; the warning line it
-  prints is not a failure. `test_code_checks.py` runs it inside the suite.
+  prints is not a failure. `test_code_checks.py` exercises the checks on temporary files.
 - Before a push: the full `pytest` run, or the worker-only run when 3.14 is not at hand (say which in the PR).
 
 ## Layout
