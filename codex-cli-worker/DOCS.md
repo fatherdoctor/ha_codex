@@ -111,6 +111,10 @@ If that doesn't work either, check that **Install the integration** is on in app
 look for **Codex for Home Assistant** among your existing integrations under **Devices & services** (its entry and
 device are named **Codex**).
 
+The **Codex** device also has a **Disk space used** sensor: the space the app's data folder takes. It shows `unknown`
+until the first measurement. If you updated from a version without this sensor, it comes after you
+[restart Home Assistant](#updates-and-going-back).
+
 Installing from the Marketplace or HACS requires a GitHub release that includes `codex_cli.zip`; the app's bundled
 copy doesn't need GitHub. More:
 [the integration README](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.3/custom_components/codex_cli/README.md),
@@ -184,7 +188,7 @@ What to know:
 - If a push is blocked, read the reason and don't try to work around it. A new commit removing the file won't work
   because the earlier unpushed commit still has it; drop or rewrite it out of your unpushed commits first, then push again.
 - **Sign out** on the GitHub card only makes this app forget the sign-in; use the link on the card to revoke it on GitHub.
-- Home Assistant backups don't restore your GitHub sign-in. Run **Connect GitHub** or **Use a token instead** again after a restore.
+- Home Assistant backups don't restore your GitHub sign-in ([or your SSH connections](#updates-and-going-back)). Run **Connect GitHub** or **Use a token instead** again after a restore.
 
 If your sign-in needs attention (expired, revoked, no writable repo, or unreachable), the app sends a notification
 (or persistent notification if no notify service is set), raises a Home Assistant repair, and shows a chat banner until
@@ -326,6 +330,10 @@ on Home Assistant's own screens, never in the chat.
   More parallel chats use your quota faster and need more memory. Don't let two chats edit the same files.
 - **Queueing messages:** You can send one follow-up message while a chat is working, or start a message in another chat
   when all slots are busy. Waiting chats show under **In queue** in the chat list, where you can edit or remove them before they start.
+- **Send now:** While Codex answers, **Send now** adds the text in the message box, or your waiting message, to the
+  current answer. Messages with attached files, commands, and answers to questions can't be added this way. If Codex
+  doesn't confirm a waiting message, it shows **Delivery unconfirmed** and isn't sent by itself; choose **Move to box**
+  or **Remove**.
 - **Archive or delete several chats:** Open a chat's **⋯** menu — the button in the chat's title row, or a long press
   on the chat in the list, because the list hides that button on a phone — then choose **Select chats**, check idle
   chats, and pick **Archive** or **Delete** (restore archived ones under **Archived chats**; **Delete** asks once and
@@ -373,8 +381,8 @@ ChatGPT here first):
 3. **Get a new code:** Codes expire quickly; choose **New pairing code** or **Get a pairing code** anytime.
 
 - **Sign-out:** Signing out of ChatGPT here stops Remote Control. After you sign in again, turn it off and on.
-- **What shows here:** Chats started in the ChatGPT app don't appear in this page's list, and messages sent from the
-  ChatGPT app in one of this page's chats don't show here. Permission requests go to the ChatGPT app and use the chat's
+- **What shows here:** Chats started in the ChatGPT app don't appear in this page's list. Messages sent from the
+  ChatGPT app in one of this page's chats show here, marked **Remote Control**. Permission requests go to the ChatGPT app and use the chat's
   last access mode.
 - **Take back:** If the ChatGPT app is actively working in one of this page's chats, you'll see
   **Remote Control has this chat.** and a **Take back** button (admins only). Pressing it pauses Remote Control, sends
@@ -484,6 +492,20 @@ More: [Math](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.3/docs/ap
   and chats with approved, active schedules stay, and chats show a warning near the cutoff).
 - **Full backup before every message** archives all of `/homeassistant` before each message (off by default because it's
   slow). More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.3/docs/app-reference.md#backups).
+
+## Updates and going back
+
+- **Before an update:** Turn on the backup option in the update window.
+- **After an update:** Restart Home Assistant once. The chat works before that, but new sensors and actions of the
+  integration come only with the restart. If you installed the integration from the Marketplace, HACS, or by hand, the
+  app leaves it as it is: update it there first, then restart.
+- **Restoring a backup:** This takes the app's chats and settings back to the moment of the backup. The GitHub sign-in
+  and the SSH folder are left out of app backups, and so are files attached to messages. After a restore,
+  [connect GitHub](#connect-github) again and ask Codex to set up your SSH connections again.
+- **Going back to 0.7.1 without a restore:** 0.7.1 reads the chats that 0.8 saved, but it drops a waiting message that
+  has only files, and it doesn't show messages from your phone. It doesn't show or send a waiting message that
+  **Send now** may already have delivered. The message box starts empty; a draft typed in 0.8 comes back when you update
+  again in the same browser.
 
 ## Model and usage
 

@@ -39,7 +39,8 @@ async function openSignedOut(context, status) {
 }
 
 /** What the restart banner says about the rest of the work, whichever version it names. */
-const RESTARTS = 'The chat works now; restart Home Assistant when it suits you to load the integration.';
+const RESTARTS = 'The chat works now. Restart Home Assistant once to load the integration; '
+ + 'new sensors and actions come only with that restart.';
 const NONE = {restart_version: null, update_version: null, info_url: null};
 
 /**
@@ -50,11 +51,11 @@ const NONE = {restart_version: null, update_version: null, info_url: null};
 const WORD_ROWS = [
  {name: 'a first install', status: {restart_version: '0.5.0', update_version: null, info_url: null},
   onScreen: ['#restart-banner'],
-  parts: [['#restart-banner-text', ['Version 0.5.0 is installed.', 'The chat works now;', RESTARTS]]]},
+  parts: [['#restart-banner-text', ['Version 0.5.0 is installed.', 'The chat works now.', RESTARTS]]]},
  {name: 'an update', status: {restart_version: '0.6.0', update_version: '0.6.1',
    info_url: '/config/app/local_codex_cli_worker/info'},
   onScreen: ['#restart-banner', '#update-banner'],
-  parts: [['#restart-banner-text', ['Version 0.6.0 is installed.', 'The chat works now;', RESTARTS]],
+  parts: [['#restart-banner-text', ['Version 0.6.0 is installed.', 'The chat works now.', RESTARTS]],
           ['#update-banner-text', ['Update available: version 0.6.1']]]},
  {name: 'the GitHub card, both sentences', status: NONE, onScreen: [],
   parts: [['#github-section', ['The add-on keeps the sign-in', 'never sees it',
