@@ -10,29 +10,20 @@ from __future__ import annotations
 import copy
 import json
 import re
-import sys
 import threading
 import time
 import uuid
 from contextlib import suppress
 from typing import Any, Callable, TextIO
-from urllib.parse import urlsplit
 
-# The imports below are unchanged, so every name this module held before the split can still be imported from it. The
-# shapes of a request and the card methods that read them are in approvals_parts.py, and the import below hands each of
-# those names back to this module.
 import github_mcp
-import hass_mcp
-import policy
-from approval_words import CODEX_APPS_SERVER, confirmation
+import hass_mcp  # noqa: F401 (used by the tests)
+from approval_words import confirmation  # noqa: F401 (used by the tests)
 from approvals_parts import (COMMAND_APPROVAL, DISPLAY_LIMIT, EMPTY_FILE, FILE_APPROVAL, PERMISSIONS_APPROVAL,
-                             QUESTION_FIELD_LIMIT, QUESTION_LINK_LIMIT, QUESTION_OPTION_LIMIT, REQUEST_LIMIT,
-                             SESSION_DECISION, SessionCards, TOOL_APPROVAL, TOOL_CARDS, _APP_TOOL_QUESTION,
-                             _DIRECTION_MARKS, _NOT_LOG_NAME, _PLAIN_TITLE, _SERVER_NAME, _TOOL_QUESTION,
-                             _check_answer, _elicitation_refusal, _is_form_without_fields, _is_number, _is_tool_question,
-                             _looks_like_codex_form, _question_field, _question_fields, _question_link,
-                             _question_options, _tool_confirmation, _value_problem, app_tool_request, decision_result,
-                             plain_title, show_direction_marks, tool_request)
+                             REQUEST_LIMIT, SessionCards, TOOL_APPROVAL, _NOT_LOG_NAME, _SERVER_NAME,
+                             _check_answer, _looks_like_codex_form, _question_fields, _question_link,
+                             decision_result, show_direction_marks)
+from approvals_parts import SESSION_DECISION, TOOL_CARDS, _elicitation_refusal  # noqa: F401 (used by the tests)
 from auto_review import AUTO_REVIEW_EVENTS, auto_review_event
 from codex_host import spawned_threads
 from helper_activity import HelperTracker

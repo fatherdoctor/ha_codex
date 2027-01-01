@@ -458,7 +458,7 @@ class HostReader:
                     return
         try:
             session.receive(message)
-        except Exception as exc:  # noqa: BLE001 - any error of one session ends that exchange, never the reader.
+        except Exception as exc:  # any error of one session ends that exchange, never the reader.
             session.fail(f"Codex permission connection failed: {exc}")
 
     def _apply_helper_notes(self, notes: Any) -> None:
