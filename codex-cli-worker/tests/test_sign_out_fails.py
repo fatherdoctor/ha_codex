@@ -35,6 +35,7 @@ class SignOutTests(unittest.TestCase):
             ("it fails, the check says signed out", None, fails, signed_out, "", None, "logged_out"),
             ("it fails, the check says signed in", None, fails, signed_in, "", line, "logout_failed"),
             ("it fails, the check did not finish", None, fails, slow, "", line, "logout_failed"),
+            ("it fails, the check reports an error", None, fails, ended(1, "Configuration error"), "", line, "logout_failed"),
             ("it fails, a signal stopped the check", None, fails, ended(-15), "", line, "logout_failed"),
             ("it fails, OpenAI refused the saved sign-in", None, fails, signed_in, "rejected", line, "logout_failed"),
             ("it does not start", None, OSError(f"Could not remove {private}"), signed_in, "", line, "logout_failed"),

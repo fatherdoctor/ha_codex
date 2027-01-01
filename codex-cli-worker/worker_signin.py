@@ -535,7 +535,8 @@ def _signed_out_here(worker: WorkerNames) -> bool:
     OpenAI's last answer is not asked: a sign-in that OpenAI refused is still saved here until `codex logout` removes it.
     """
     login = worker.codex_local_login_status()
-    return not login.get("status_ok") and not sign_in_unknown(login)
+    return (not login.get("status_ok") and not sign_in_unknown(login)
+            and login.get("message", "").strip().casefold() == "not logged in")
 
 
 def logout_codex(worker: WorkerNames) -> dict[str, Any]:
