@@ -36,6 +36,8 @@ from approvals_parts import (COMMAND_APPROVAL, DISPLAY_LIMIT, EMPTY_FILE, FILE_A
 from auto_review import AUTO_REVIEW_EVENTS, auto_review_event
 from codex_host import spawned_threads
 from helper_activity import HelperTracker
+from turn_answer import ANSWER_MAX_LENGTH
+from worker_constants import PASSWORD_LABELS
 
 APPROVAL_GONE = "This permission request is no longer waiting for an answer."
 # A plan update with more entries than this is ignored: nobody reads a plan that long.
@@ -59,6 +61,24 @@ STEER_TAKES = ("model", "approvalPolicy", "approvalsReviewer", "sandboxPolicy")
 STEER_TIMEOUT = 30.0  # The wait mirrors codex_host.REPLY_TIMEOUT; no answer within it reads as unconfirmed.
 STEER_LOST = "The chat stopped before the added text got an answer."
 STEER_NO_ANSWER = "No answer to the added text arrived."
+
+# The characters of a word that the next piece of an answer can still make longer: printable ASCII without the space.
+WORD_CHARACTERS = "".join(map(chr, range(0x21, 0x7F)))
+# A quoted value after a password label whose closing quote has not arrived; it can hold spaces (TEXT_PASSWORD_RE).
+OPEN_QUOTED_VALUE = re.compile(
+    rf'''\b{PASSWORD_LABELS}\b["']?\s*(?:[:=]\s*|\s+)("[^"\r\n]*|'[^'\r\n]*)\Z''', re.IGNORECASE)
+
+
+def settled_text(text: str) -> str:
+    """Return the start of an unfinished text that the masks can judge now.
+
+    The last word, and a quoted password that is still open, are held back: the masks match whole values only, so a
+    value of which one part has arrived would be shown.
+    """
+    text = text.rstrip(WORD_CHARACTERS)
+    opened = OPEN_QUOTED_VALUE.search(text)
+    return text[:opened.start(1)] if opened else text
+
 
 class AppServerSession(SessionCards):
     """Run one app-server turn and correlate each user decision with its request.
@@ -141,6 +161,10 @@ class AppServerSession(SessionCards):
         self._file_texts: dict[str, list[str]] = {}
         # Only requested summary text is retained, and only while its item is live.
         self._reasoning_summaries: dict[str, list[str]] = {}
+        # The answer messages of this turn in the order they started, by item id: the text so far, whether more can
+        # arrive ("open"), and whether the size limit cut it ("cut"). Then the text that was last reported.
+        self._answers: dict[str, dict[str, Any]] = {}
+        self._answer_shown = ""
         self._final_text = ""
         # The different pictures that the turn reported, and how many of them had arrived when _final_text was last set.
         self.image_count = self.images_before_answer = 0
@@ -269,6 +293,7 @@ class AppServerSession(SessionCards):
                     steer["event"].set()
             self._steers.clear()
             self._reasoning_summaries.clear()
+            self._answers.clear()  # Without an event: after a stop the activity keeps the last words.
             for record in self._records:
                 if record["status"] == "pending":
                     record["status"] = "expired"
@@ -514,12 +539,16 @@ class AppServerSession(SessionCards):
                     self.on_approvals(copy.deepcopy(self._records))
             elif method == "turn/started":
                 if params.get("threadId") == self.thread_id:
+                    if params["turn"]["id"] != self.turn_id:
+                        self._drop_answers()
                     self.turn_id = params["turn"]["id"]
                     self.on_event({"type": "turn.started"})
             elif ours and method in {"item/started", "item/completed"}:
                 self._item(method, params["item"])
             elif ours and self.turn_id and method == "item/reasoning/summaryTextDelta":
                 self._reasoning_delta(params)
+            elif ours and self.turn_id and method == "item/agentMessage/delta":
+                self._answer_delta(params)
             elif ours and method in AUTO_REVIEW_EVENTS:
                 self.on_event(auto_review_event(method, params, self.redact))
             elif ours and self.turn_id and method == "turn/plan/updated":
@@ -535,6 +564,7 @@ class AppServerSession(SessionCards):
                 self._turn_ended = True
                 if turn.get("status") == "completed" and self._final_text:
                     self.on_final(self._final_text)
+                    self._drop_answers()
                     self.returncode = 0
                 else:
                     self.error = self.redact(str((turn.get("error") or {}).get("message") or "Codex finished without a final answer."))
@@ -674,6 +704,59 @@ class AppServerSession(SessionCards):
         parts[index] += delta[:remaining]
         self.on_event({"type": "item.updated", "item": {"id": item_id, "type": "reasoning", "status": "in_progress", "text": "\n".join(parts)}})
 
+    def _answer_delta(self, params: dict[str, Any]) -> None:
+        """Add one piece to an answer message that has started; a piece of any other message is ignored."""
+        item_id, delta = params.get("itemId"), params.get("delta")
+        answer = self._answers.get(item_id) if isinstance(item_id, str) else None
+        if answer is None or not answer["open"] or answer["cut"] or not isinstance(delta, str):
+            return
+        self._set_answer(item_id, answer["text"] + delta, is_open=True)
+        self._show_answers()
+
+    def _answer_item_changed(self, method: str, item: dict[str, Any]) -> None:
+        """Follow the start and the end of one message that is not commentary.
+
+        A finished message stays in the live answer only when its phase is final_answer: one without a phase becomes
+        a step of its own, and its words must not show twice.
+        """
+        item_id, text = item.get("id"), str(item.get("text") or "")
+        if not isinstance(item_id, str):
+            return
+        if method == "item/started":
+            if item.get("phase") != "commentary" and len(self._answers) < REQUEST_LIMIT:
+                self._set_answer(item_id, text, is_open=True)
+        elif item_id in self._answers:
+            if item.get("phase") == "final_answer" and self._answers[item_id]["text"]:
+                self._set_answer(item_id, text, is_open=False)
+            else:
+                self._answers.pop(item_id)
+        self._show_answers()
+
+    def _set_answer(self, item_id: str, text: str, *, is_open: bool) -> None:
+        """Keep a message's text, cut so that all messages together stay within the size limit of an answer."""
+        others = sum(len(answer["text"]) for key, answer in self._answers.items() if key != item_id)
+        room = max(0, ANSWER_MAX_LENGTH - others)
+        self._answers[item_id] = {"text": text[:room], "open": is_open, "cut": len(text) > room}
+
+    def _show_answers(self) -> None:
+        """Report the answer so far when it changed; an empty text withdraws it.
+
+        The event has the shape of a live reasoning summary, with the phase final_answer: on_event masks that shape and
+        keeps it out of codex.log, which would otherwise repeat the whole text for each piece.
+        """
+        parts = [settled_text(answer["text"]) if answer["open"] or answer["cut"] else answer["text"]
+                 for answer in self._answers.values()]
+        text = "\n\n".join(part for part in parts if part.strip())
+        if text != self._answer_shown:
+            self._answer_shown = text
+            self.on_event({"type": "item.updated", "item": {
+                "id": "app-server:answer", "type": "reasoning", "phase": "final_answer", "text": text}})
+
+    def _drop_answers(self) -> None:
+        """Withdraw the live answer: the full one is available, or another turn has started."""
+        self._answers.clear()
+        self._show_answers()
+
     def _item(self, method: str, item: dict[str, Any]) -> None:
         """Translate app-server items into the worker's existing activity format."""
         kind = item.get("type")
@@ -718,7 +801,9 @@ class AppServerSession(SessionCards):
             elif method == "item/completed":
                 self._reasoning_summaries.pop(str(item["id"]), None)
             event_item = {"id": item["id"], "type": "reasoning", "text": "\n".join(item.get("summary") or [])}
-        elif kind == "agentMessage" and method == "item/completed" and item.get("phase") != "commentary":
-            self._final_text = str(item.get("text") or "")
-            self.images_before_answer = self.image_count
+        elif kind == "agentMessage":
+            if method == "item/completed" and item.get("phase") != "commentary":
+                self._final_text = str(item.get("text") or "")
+                self.images_before_answer = self.image_count
+            self._answer_item_changed(method, item)
         self.on_event({"type": method.replace("/", "."), "item": event_item})

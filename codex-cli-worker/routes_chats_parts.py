@@ -246,15 +246,22 @@ class ChatRoutesParts:
         return rows
 
     def stored_activity_payload(self, task_id: str, turn_id: str, after: int) -> dict[str, Any]:
-        """The saved steps of a finished exchange after a sequence number, or an empty list when none were saved."""
+        """The saved steps of a finished exchange after a sequence number, or an empty list when none were saved.
+
+        "partial" holds the last words of an answer that was stopped before it was complete; without them it is absent.
+        """
         stored = self._load_stored_activity(task_id, turn_id)
         if stored is None:
             return {"ok": True, "turn_id": turn_id, "seq": 0, "running": False, "total": 0, "steps": []}
         steps = [step for step in stored["steps"] if isinstance(step, dict) and int(step.get("seq") or 0) > after]
-        return {
+        payload = {
             "ok": True, "turn_id": str(stored.get("turn_id") or turn_id), "seq": int(stored.get("seq") or 0),
             "running": False, "total": len(stored["steps"]), "steps": steps,
         }
+        partial = stored.get("partial")
+        if isinstance(partial, str) and partial:
+            payload["partial"] = partial
+        return payload
 
     def child_turn_now(self, connection: Any, chat_id: str, child_id: str) -> str:
         """The turn this helper runs now, from the child map of the connection that owns it, or "" when it holds none.
