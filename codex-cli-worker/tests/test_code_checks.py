@@ -133,7 +133,7 @@ class TreeTests(unittest.TestCase):
             ("doc.py", '"""One.\n\nTwo.\n"""\n\n# three\ndef a():\n    """Four."""\n    return 1  # five\n', 2),
             ("text.py", 'A = """\n# no comment\n\nB\n"""\n', 4),
             ("broken.py", "# one\ndef broken(:\n", 2),
-            ("a.js", "// one\n\n/* two\n   three */\nx; // four\n/* five */ y;\n/* six */ /* seven */\n", 2),
+            ("a.js", "// one\n\n/* two\n   three */\nx; // four\n/* five */ y;\n/* six */ /* seven */\n/* eight */ // nine\n", 2),
             ("b.js", "/**\n * one\n */\nconst a = 1;\nconst b = '/*';\nconst c = 2;\n", 3),
             ("c.js", 's.replace(/\\/*$/, "");\nx = /[/*]/;\ny;\n// why\n', 3),
             ("a.css", "/* one */\na {\n}\n/*\n\n*/ b {}\n", 3),
@@ -153,11 +153,11 @@ class TreeTests(unittest.TestCase):
                 self.write("a.py", source + "x = 1\n" * code_checks.SIZE_LIMIT)
                 self.assertEqual(len(code_checks.check_sizes(self.root, exempt={})), 1)
 
-    def test_comments_after_code_at_the_limit(self):
-        self.write("a.js", "x;\n" * 999 + "x; /* why\nend */ // more\n/* a */ // b\n")
-        self.write("a.css", "a{}\n" * 999 + "b{} /* why\nend */\n")
-        self.write("a.html", "<br>\n" * 999 + "<br> <!-- why\nend -->\n")
-        self.assertEqual(code_checks.check_sizes(self.root, exempt={}), [])
+    def test_a_comment_mark_behind_code_hides_nothing(self):
+        for first in ("const r = /a[/*]/;", r's.replace(/\/*$/, "");', "const g = 'src/*';", "x; /* why"):
+            with self.subTest(first):
+                self.write("a.js", first + "\n" + "x;\n" * code_checks.SIZE_LIMIT)
+                self.assertEqual(len(code_checks.check_sizes(self.root, exempt={})), 1)
 
     def test_empty_file_passes(self):
         self.write("empty.py", "")

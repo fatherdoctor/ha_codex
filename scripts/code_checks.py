@@ -86,46 +86,23 @@ def _python_notes(text: str) -> set[int]:
     return notes
 
 
-_QUOTED = r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\x60(?:\\.|[^\x60\\])*\x60"""
-_COMMENT_STARTS = {
-    ".html": re.compile(r"<!--"),
-    ".css": re.compile(_QUOTED + r"|/\*"),
-    # An escaped character and a regex that opens with a class are code: /\/*$/ and /[/*]/ start no comment.
-    ".js": re.compile(_QUOTED + r"|\\.|/\[(?:\\.|[^\]\\])*\]|//|/\*"),
-}
-
-
 def _other_notes(lines: list[str], suffix: str) -> set[int]:
-    """Skip quoted text on a single line and track block comments across lines."""
-    if suffix == ".sh":
-        return {i for i, line in enumerate(lines, 1) if line.lstrip().startswith("#")}
-    starts = _COMMENT_STARTS.get(suffix, _COMMENT_STARTS[".js"])
-    closing = "-->" if suffix == ".html" else "*/"
+    """The same for the other languages. A comment is only seen where it begins a line.
+
+    So `/*` inside a string or a regular expression further along a line never hides the code after it. A block
+    comment that begins behind code counts as code, which can only make a file longer, never shorter.
+    """
+    line_mark = {".sh": "#", ".css": None, ".html": None}.get(suffix, "//")
+    opening, closing = {".sh": (None, None), ".html": ("<!--", "-->")}.get(suffix, ("/*", "*/"))
     notes, inside = set(), False
     for number, line in enumerate(lines, 1):
-        has_code = False
-        pos = 0
-        while pos < len(line):
+        rest = line.strip()
+        while inside or opening and rest.startswith(opening):
+            _, end, rest = rest[0 if inside else len(opening):].partition(closing)
+            inside, rest = not end, rest.strip()
             if inside:
-                end = line.find(closing, pos)
-                if end < 0:
-                    break
-                pos = end + len(closing)
-                inside = False
-                continue
-            match = starts.search(line, pos)
-            if not match:
-                has_code |= bool(line[pos:].strip())
                 break
-            has_code |= bool(line[pos:match.start()].strip())
-            if match[0] == "//":
-                break
-            if match[0] in ("/*", "<!--"):
-                inside = True
-            else:
-                has_code = True
-            pos = match.end()
-        if not has_code:
+        if not rest or line_mark and rest.startswith(line_mark):
             notes.add(number)
     return notes
 
