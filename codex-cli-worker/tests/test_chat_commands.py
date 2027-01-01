@@ -21,7 +21,7 @@ import test_live_exchange as live
 from app_folders import isolated_app_folders
 from chat_stores import own_runners
 from test_server import server
-from approvals import COMPACT_ANSWER, AppServerSession  # noqa: E402 - test_server puts the worker folder on the path
+from approvals import COMPACT_ANSWER, AppServerSession  # test_server puts the worker folder on the path
 
 COMPACT, REVIEW = "thread/compact/start", "review/start"
 STARTS = {"turn/start", COMPACT, REVIEW}

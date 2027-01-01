@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import importlib.util
 import io
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout

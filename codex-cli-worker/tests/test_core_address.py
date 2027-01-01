@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import core_address  # noqa: E402
+import core_address
 
 
 VALUE = "x" * 40

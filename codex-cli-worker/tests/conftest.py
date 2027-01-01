@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from app_folders import changes, snapshot  # noqa: E402
+from app_folders import changes, snapshot
 
 
 INSTALLED_CODEX = "/usr/local/bin/codex"

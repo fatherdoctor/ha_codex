@@ -16,12 +16,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_github_access import (  # noqa: E402  (it puts the worker folder on the path)
+from test_github_access import (  # it puts the worker folder on the path
     APP_TOKEN, CLASSIC, GIT_ID, OTHER, PAT, REPO, WORKER, GitRunnerCase, Response, ServiceCase,
     app_answers, git, listing, repo_item, words,
 )
 
-import github_access as gh  # noqa: E402
+import github_access as gh
 
 
 class OneWritableRepositoryIsEnoughTests(ServiceCase):

@@ -13,9 +13,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import codex_host  # noqa: E402
-from test_codex_host import FakeCodex, HostTest, wait_until  # noqa: E402
-from test_live_exchange import LiveCodex, LiveExchangeCase  # noqa: E402
+import codex_host
+from test_codex_host import FakeCodex, HostTest, wait_until
+from test_live_exchange import LiveCodex, LiveExchangeCase
 
 # How a process can fail before it is ready.
 FAILED_STARTS = {

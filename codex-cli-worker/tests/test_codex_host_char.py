@@ -5,8 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import codex_host  # noqa: E402
-from test_codex_host import HostTest, wait_until  # noqa: E402
+import codex_host
+from test_codex_host import HostTest, wait_until
 
 
 class FingerprintsAndFiles(unittest.TestCase):

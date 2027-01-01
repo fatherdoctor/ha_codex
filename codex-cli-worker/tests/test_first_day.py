@@ -14,8 +14,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests" / "compat"))
 
-import first_day  # noqa: E402
-import lab as compat  # noqa: E402
+import first_day
+import lab as compat
 
 try:
     from playwright.sync_api import sync_playwright
@@ -122,7 +122,7 @@ class WalkTests(unittest.TestCase):
             return "pass", trace.report
         except compat.StepResult as result:
             return result.code, trace.report
-        except Exception as exc:  # noqa: BLE001 - the driver reports any other error by its type too
+        except Exception as exc:  # the driver reports any other error by its type too
             return type(exc).__name__, trace.report
         finally:
             context.close()

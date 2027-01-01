@@ -9,7 +9,7 @@ from pathlib import Path
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 
-import approval_words  # noqa: E402
+import approval_words
 
 
 class ApprovalWordsTests(unittest.TestCase):
