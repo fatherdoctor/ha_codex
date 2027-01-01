@@ -21,7 +21,7 @@ import policy as protected_policy
 import remote_host
 import task_store
 from approvals import COMPACT_REQUEST
-from message_queue import CORRECTION_STALE_TURN, STEER_DELIVERED
+from message_queue import CORRECTION_STALE_TURN, STEER_DELIVERED, correction_input
 from message_run import EXCHANGE_FAILED, EXCHANGE_UNCERTAIN
 from message_session import input_signature
 from worker_constants import (
@@ -368,8 +368,12 @@ class ChatRoutesParts:
                     # One accepted correction per action: a repeated correction_id gets the turn or entry it made,
                     # and nothing is made a second time.
                     correction_id = correction_id.strip()
+                    # A Send now that was delivered used the same action id, even when its answer never arrived.
                     recorded = next((item for item in task.get("turns") or []
-                                     if item.get("correction_id") == correction_id), None)
+                                     if item.get("correction_id") == correction_id
+                                     or any(record.get("submission_id") == correction_id
+                                            and record.get("state") == STEER_DELIVERED
+                                            for record in task_store.steer_records(item))), None)
                     if recorded is not None:
                         return jsonify({"ok": True, "task_id": task_id, "turn_id": recorded["turn_id"],
                                         "status": "queued", "recorded": True})
@@ -454,7 +458,8 @@ class ChatRoutesParts:
                 self._start_next_queued()  # The question no longer holds the chat's older message.
                 return jsonify({"ok": False, "task_id": task_id, "error": "Could not save the new message"}), 500
         try:
-            self._start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=message)
+            reply = correction_input(task.get("turns"), corrects, message)
+            self._start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=reply)
         except Exception as exc:
             self._record_background_start_failure(task_id, exc)
             self._start_next_queued()
@@ -901,7 +906,8 @@ class SharedChatTurns:
                     if current is owned:
                         break
                 if not owned.get("joined_remote_turn"):
-                    steered_texts = [self.redact(str(r.get("text") or "").strip())
+                    steered_texts = [self.redact(correction_input(page, r.get("corrects_turn_id"),
+                                                                  str(r.get("text") or "")).strip())
                                      for r in task_store.steer_records(owned) if r.get("state") == STEER_DELIVERED]
                     if steered_texts:
                         filtered = []

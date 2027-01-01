@@ -255,6 +255,8 @@ function renderSteered(exchange, turn) {
     const item = textNode("div", "", "steered-entry");
     if (record.submission_id) item.dataset.submissionId = record.submission_id;
     item.dataset.steerState = record.state || "";
+    if (record.corrects_turn_id)
+      item.append(textNode("p", "Correction of your earlier message. The work already done stands.", "correction-label"));
     const cls = record.state === "delivered to the running turn" ? "message user steered" : "message user queued steered";
     if (record.text) item.append(renderMarkdown(record.text, cls));
     item.append(textNode("p", STEER_STATE_LABELS[record.state] || String(record.state || ""), "turn-meta steer-state"));

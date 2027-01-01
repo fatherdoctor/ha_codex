@@ -68,6 +68,19 @@ STEER_BLOCKED_SETTINGS = "This message uses different model or permission settin
 CORRECTION_STALE_TURN = (
     "The message this corrects is no longer in this chat. Open the chat again and correct a message that is there."
 )
+CORRECTION_INPUT = (
+    "This is a correction of my earlier message. Work already done for it stands; follow the corrected message in "
+    "place of the earlier one.\n\nEarlier message:\n{original}\n\nCorrected message:\n{text}"
+)
+
+
+def correction_input(turns: Any, corrects_turn_id: str | None, text: str) -> str:
+    """Return what Codex gets: a correction says what it is and quotes its source; other text stays as it is."""
+    if not corrects_turn_id:
+        return text
+    original = next((str(item.get("message") or "") for item in turns or []
+                     if item.get("turn_id") == corrects_turn_id), "")
+    return CORRECTION_INPUT.format(original=original, text=text)
 
 
 class QueueUnreadable(OSError):
@@ -571,7 +584,8 @@ class MessageQueue:
             elif not session_id or not self._session_available(session_id):
                 raise RuntimeError(SESSION_UNAVAILABLE)
             else:
-                self._start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=message)
+                reply = correction_input(task.get("turns"), entry.get("corrects_turn_id"), message)
+                self._start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=reply)
         except Exception as exc:
             return exc
         return None
@@ -701,6 +715,8 @@ class MessageQueue:
                     if blocked is not None:
                         return blocked
                     text = str(entry["message"])
+                    corrects = entry.get("corrects_turn_id") or corrects  # A queued correction stays one.
+                sent = correction_input(task.get("turns"), corrects, text)
                 waiter = threading.Event()
                 self._steer_waits[wait_slot] = waiter
                 failure = self._reserve_steer_locked(task, turn, task_id, turn_id, submission_id, text, queue_id, entry,
@@ -712,7 +728,7 @@ class MessageQueue:
             return self._await_steer(task_id, turn_id, submission_id, waiter)
         on_late = lambda late_reply: self._reconcile_late_steer(task_id, turn_id, submission_id, queue_id, text, late_reply)
         try:
-            state = self._steer_state_of(self._call_session_steer(session, text, on_late))
+            state = self._steer_state_of(self._call_session_steer(session, sent, on_late))
         except (LookupError, ValueError):
             state = STEER_REFUSED  # The chat or the turn is gone: a definite refusal, the entry goes back.
         try:

@@ -20,7 +20,7 @@ from chat_stores import own_runners
 from chat_scripts import chat_script
 import task_store
 import worker_constants
-from message_queue import CORRECTION_STALE_TURN
+from message_queue import CORRECTION_STALE_TURN, correction_input
 
 
 class ConversationTests(unittest.TestCase):
@@ -528,8 +528,10 @@ class CorrectionTests(unittest.TestCase):
                                  {"message": correction, "corrects_turn_id": original["turn_id"],
                                   "correction_id": "act-follow"})
             self.assertEqual(response.status_code, 200)
-            self.runner.assert_called_with(task_id, "Review my automation", session_id=self.session_id,
-                                           reply=correction)
+            sent = correction_input([original], original["turn_id"], correction)
+            self.assertIn("correction of my earlier message", sent)
+            self.assertIn("Review my automation", sent)
+            self.runner.assert_called_with(task_id, "Review my automation", session_id=self.session_id, reply=sent)
             turns = server.state.tasks[task_id]["turns"]
             self.assertEqual(len(turns), 2, "the correction is a new message below the original")
             self.assertEqual(turns[0], original, "the original message stays in the chat, unchanged")
@@ -599,7 +601,7 @@ class CorrectionTests(unittest.TestCase):
             self.assertEqual(turns[1]["correction_id"], "act-start")
             self.assertEqual(server.state.message_queue, [], "the queue is empty after it started")
             self.runner.assert_called_with(task_id, "Review my automation", session_id=self.session_id,
-                                           reply=correction)
+                                           reply=correction_input(turns, original["turn_id"], correction))
 
         def stale_turn():
             """The source turn is validated in the chat the request selected: another chat's turn is stale too."""
@@ -648,18 +650,26 @@ class CorrectionTests(unittest.TestCase):
             response = self.post(f"/tasks/{task_id}/steer", body)
             self.assertEqual((response.status_code, response.json["state"]),
                              (200, "delivered to the running turn"))
-            self.assertEqual(session.replies, [correction], "the text joined the running turn")
+            sent = correction_input(task["turns"], original, correction)
+            self.assertEqual(session.replies, [sent], "the text joined the running turn")
             record, = task_store.steer_records(task["turns"][0])
             self.assertEqual(record["corrects_turn_id"], original, "the delivery record keeps the reference")
             # One accepted correction per action: a repeated submission gives its outcome back, once.
             again = self.post(f"/tasks/{task_id}/steer", body)
             self.assertEqual((again.status_code, again.json["submission_id"]), (200, "sub-1"))
-            self.assertEqual(session.replies, [correction], "nothing is delivered a second time")
+            self.assertEqual(session.replies, [sent], "nothing is delivered a second time")
             # A stale turn is refused, and the session hears nothing of it.
             stale = self.post(f"/tasks/{task_id}/steer", {**body, "submission_id": "sub-2",
                                                           "corrects_turn_id": "f" * 32})
             self.assertEqual((stale.status_code, stale.json["error"]), (409, CORRECTION_STALE_TURN))
-            self.assertEqual(session.replies, [correction])
+            self.assertEqual(session.replies, [sent])
+            # A queued correction promoted with Send now keeps its reference.
+            queued_id = self.post(f"/tasks/{task_id}/continue",
+                                  {"message": correction, "corrects_turn_id": original, "queue": True}).json["queue_id"]
+            promoted = self.post(f"/tasks/{task_id}/steer", {"turn_id": task["current_turn_id"],
+                                 "submission_id": "sub-3", "queue_id": queued_id, "revision": 0})
+            self.assertEqual(promoted.status_code, 200)
+            self.assertEqual(task_store.steer_records(task["turns"][0])[-1]["corrects_turn_id"], original)
 
         for case in (follow_up, queued, queued_start, stale_turn, rejections, steered):
             with self.subTest(case=case.__name__):

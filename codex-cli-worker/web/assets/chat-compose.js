@@ -1031,6 +1031,8 @@ function buildCorrectionPanel() {
   box.addEventListener("input", () => {
     if (!state.correction) return;
     state.correction.text = box.value;
+    // Changed text is a new action: an old id would report the earlier text as sent and drop this one.
+    state.correction.correction_id = uploadId();
     saveCorrection(state.id, state.correction);
     renderCorrection();
   });
@@ -1129,7 +1131,8 @@ async function sendCorrection(mode) {
       if (data?.state === "refused" || (data?.state !== "delivered to the running turn"
           && data?.state !== "unconfirmed")) {
         // The action was not accepted, so the next press is a fresh action with its own id. The draft stays.
-        record.correction_id = uploadId();
+        // Only a definite refusal frees the id; a reserved delivery keeps it, so a retry sends no second copy.
+        if (data?.state === "refused") record.correction_id = uploadId();
         saveCorrection(id, record);
         showError(new Error(data?.state === "refused"
           ? "Your text was not delivered. Try Send now again or use Queue."
