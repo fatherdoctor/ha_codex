@@ -82,6 +82,16 @@ def task_waits_on_owner(task: dict[str, Any] | None) -> bool:
     return any(isinstance(item, dict) and item.get("status") == "pending" for item in task.get("approvals") or [])
 
 
+def _pending_permission_count(task: dict[str, Any] | None) -> int:
+    """Return how many permission requests are currently pending on an active chat."""
+    if not task or task.get("status") in {"completed", "failed", "cancelled"}:
+        return 0
+    return sum(
+        1 for item in task.get("approvals") or []
+        if isinstance(item, dict) and item.get("status") == "pending"
+    )
+
+
 class Notices:
     """Notifications for waiting chats and unattended runs."""
 
@@ -96,7 +106,7 @@ class Notices:
         schedule_service: Callable[[], Any],
         notify_fn: Callable[..., None],
         notify_question_fn: Callable[[str, str, str, list[str]], None],
-        notify_permission_fn: Callable[[], Callable[[str, dict[str, Any], threading.Event], None]],
+        notify_permission_fn: Callable[[], Callable[[str, dict[str, Any] | None, threading.Event], None]],
     ) -> None:
         """Keep the readers; each reads the name in server.py at the moment of the call."""
         self._state = state
@@ -266,15 +276,28 @@ class Notices:
             self._notify(title, f"{question}{options} Task: {task_id}", still_wanted=still_waiting,
                          notification_id=notice_id, push_tag=notice_id)
 
-    def notify_permission(self, task_id: str, approval: dict[str, Any], withdrawn: threading.Event) -> None:
+    def notify_permission(self, task_id: str, approval: dict[str, Any] | None, withdrawn: threading.Event) -> None:
         """Notify that a task waits for a permission decision.
 
         The notification only points to the chat: the decision needs the complete
-        action, which the chat shows. It carries the already redacted reason and
-        never the command or the diff. `withdrawn` is set once the request no longer
-        waits; a notification not delivered by then is dropped, so it cannot replace
-        a later one about the task's question or failure.
+        action, which the chat shows. A single request carries its kind and already
+        redacted reason, never the command or the diff; while requests overlap
+        (`approval` is None), the notice uses a chat-level review prompt without
+        single reasons. `withdrawn` is set once the notice no longer applies; a
+        notification not delivered by then is dropped, so it cannot replace an
+        overlapping chat prompt or a later notice about the task's question or
+        failure.
         """
+        notice_id = self.wait_notification_id(task_id)
+        if approval is None:
+            self._notify(
+                "Codex needs permission",
+                f"Codex is waiting for your decision in this chat. Open the Codex chat to review what is waiting. Task: {task_id}",
+                still_wanted=lambda: not withdrawn.is_set(),
+                notification_id=notice_id,
+                push_tag=notice_id,
+            )
+            return
         subject = {"file_change": "a file change", "tool": "a tool request",
                    "question": "a question from a tool"}.get(approval.get("kind"), "a command")
         reason = " ".join(str(approval.get("reason") or "").split())
@@ -283,16 +306,15 @@ class Notices:
         if reason and reason[-1] not in ".!?…":
             reason += "."
         detail = f" Reason: {reason}" if reason else ""
-        notice_id = self.wait_notification_id(task_id)
         self._notify(
             "Codex needs permission",
             f"Codex is waiting for your decision on {subject}.{detail} Open the Codex chat to review it. Task: {task_id}",
-            still_wanted=lambda: not withdrawn.is_set(),
+            still_wanted=lambda: not withdrawn.is_set() and _pending_permission_count(self._state.tasks.get(task_id)) <= 1,
             notification_id=notice_id,
             push_tag=notice_id,
         )
 
-    def notify_permission_async(self, task_id: str, approval: dict[str, Any], withdrawn: threading.Event) -> None:
+    def notify_permission_async(self, task_id: str, approval: dict[str, Any] | None, withdrawn: threading.Event) -> None:
         """Send the permission notification from its own thread.
 
         Requests are saved while the worker lock is held, and a slow Home
