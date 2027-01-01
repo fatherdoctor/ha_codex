@@ -22,6 +22,8 @@ function sampleChats() {
     chat("work", 5, { status: "running" }), chat("wait", 6),
   ];
 }
+/** More chats than one read of the list can bring: m0, the newest, to m519. */
+const longList = (fields = {}) => Array.from({ length: 520 }, (_, index) => chat(`m${index}`, index, fields));
 const queued = (id) => ({ task_id: id, queue_id: `q-${id}`, title: `Chat ${id}`, message: "Later", position: 1,
   created_at: "2026-01-01T12:00:00Z" });
 const conflict = { status: 409, json: { ok: false, error: "Stop this task before deleting it." } };
@@ -156,6 +158,51 @@ async function press(it, id, hold) {
   });
   await it.page.waitForTimeout(hold);
   await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
+
+/**
+ * Move m0 out of a list of 520 loaded chats with its own menu, first refused and then done, while a read of the list
+ * from before the move is answered only after it.
+ */
+async function moveFromLongList(it, archived) {
+  const { page, world } = it;
+  const all = longList().map((row) => row.task_id).sort();
+  const others = all.filter((id) => id !== "m0");
+  const listed = async () => (await it.listed()).sort();
+  if (!archived) await page.locator("#archive-list").click();
+  await it.row("m0").waitFor();
+  await page.evaluate(async () => { while (state.next !== null) await loadList(true); });
+  for (const id of ["m0", "m1"]) {
+    await it.openChat(id);
+    await page.evaluate((text) => { $("message").value = text; controls(); }, `Draft of ${id}`);
+  }
+
+  world.reply = () => conflict;
+  await it.menuItem("m0", "archive");
+  await page.locator("#sidebar-error").waitFor();
+  await it.reload();
+  assert.deepEqual(await listed(), all, "a refused move keeps every row");
+
+  world.reply = () => null;
+  const early = gate();
+  world.holdList = early;
+  await page.evaluate(() => { window.earlyRead = loadList(); });
+  for (let wait = 0; wait < 100 && !world.listHeld; wait++) await page.waitForTimeout(20);
+  assert.equal(world.listHeld, true);
+  await it.menuItem("m0", "archive");
+  await it.row("m0").waitFor({ state: "detached" });
+  early.open();
+  await page.evaluate(async () => { await window.earlyRead; });
+  assert.deepEqual(await listed(), others, "the older answer does not put the row back");
+  await it.reload();
+  assert.deepEqual(await listed(), others, "the other rows stay after a refresh");
+  assert.deepEqual(world.sent, [`archived=${archived} m0`, `archived=${archived} m0`]);
+  assert.deepEqual(await page.evaluate(() => [state.id, $("message").value, state.drafts.get("m0")]),
+    ["m1", "Draft of m1", "Draft of m0"], "the open chat and the drafts stay");
+
+  await page.locator("#archive-list").click();
+  await it.row("m0").waitFor();
+  assert.deepEqual((await listed()).filter((id) => all.includes(id)), ["m0"], "only the moved chat is in the other list");
 }
 
 const CASES = [
@@ -319,7 +366,10 @@ const CASES = [
     await it.bar.waitFor({ state: "hidden" });
     assert.deepEqual([world.sent.length, await it.dialog.isVisible()], [2, false]);
   } },
-  { name: "a list of more than 500 rows", queue: [], chats: () => Array.from({ length: 520 }, (_, index) => chat(`m${index}`, index)),
+  { name: "archive one of more than 500 rows from its menu", queue: [], chats: longList, run: (it) => moveFromLongList(it, true) },
+  { name: "restore one of more than 500 rows from its menu", queue: [], chats: () => [chat("c1", 1)],
+    archived: longList({ archived: true }), run: (it) => moveFromLongList(it, false) },
+  { name: "a list of more than 500 rows", queue: [], chats: longList,
     run: async (it) => {
       const { page, world } = it;
       await page.evaluate(async () => { while (state.next !== null) await loadList(true); });

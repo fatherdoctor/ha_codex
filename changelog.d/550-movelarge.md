@@ -1,0 +1,1 @@
+**A chat that you archive or restore leaves its list at once, also when more than 500 chats are loaded.** Before, its row stayed in a long list until you switched lists or loaded the page again. A slow answer from before the move no longer brings the row back. The other loaded chats and the drafts stay as they are, and a chat whose move is refused keeps its row.
