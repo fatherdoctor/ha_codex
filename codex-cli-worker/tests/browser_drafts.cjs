@@ -60,16 +60,22 @@ const OLD_PAGE = [
   }, left: `${OTHER_TEXT}\n\n${TEXT}` },
 ];
 
-// A draft in the slot of an older page that cannot move, because that storage has no room for the new slot.
+// A draft in the slot of an older page whose storage has no room for the new slot; with `swap` there is room for one of
+// the two, so the draft can still move.
 const NO_ROOM = [
   { name: "no room for this window's own draft", where: "sessionStorage", value: TEXT },
   { name: "no room for the shared draft", where: "localStorage", value: RECORD },
+  { name: "room for one copy of this window's own draft", where: "sessionStorage", value: TEXT, swap: true },
+  { name: "room for one copy of the shared draft", where: "localStorage", value: RECORD, swap: true },
 ];
-/** Refuse every new draft slot in one storage, before the page loads. */
-const refuseDrafts = (where) => ({ content: `{
+/** Refuse a new draft slot in one storage, before the page loads: always, or with `swap` while the old slot is taken. */
+const refuseDrafts = (where, swap = false) => ({ content: `{
   const setItem = Storage.prototype.setItem;
+  const prefix = "codex-draft-record:";
   Storage.prototype.setItem = function (key, value) {
-    if (this === window.${where} && key.startsWith("codex-draft-record:")) throw new DOMException("full", "QuotaExceededError");
+    if (this === window.${where} && key.startsWith(prefix)
+      && (!${swap} || this.getItem("codex-draft:" + key.slice(prefix.length)) !== null))
+      throw new DOMException("full", "QuotaExceededError");
     return setItem.call(this, key, value);
   };
 }` });
@@ -138,19 +144,22 @@ async function testDrafts(browser, errors) {
       await context.close();
     }
   }
-  for (const { name, where, value } of NO_ROOM) {
-    const { context, page } = await openPage(browser, errors, refuseDrafts(where));
-    await page.evaluate(([storage, key, text]) => window[storage].setItem(key, text), [where, `codex-draft:${CHAT}`, value]);
-    await page.reload();
-    await page.waitForFunction(() => state.catalog && state.chats.length);
-    await open(page, CHAT);
-    assert.equal(await box(page).inputValue(), TEXT, `${name}: the text still shows`);
-    await box(page).fill("");
-    assert.deepEqual(await oldSlot(page, CHAT), [null, null], `${name}: an emptied box frees the old slot`);
-    await page.reload();
-    await page.waitForFunction((id) => state.id === id && !state.loading, CHAT);
-    assert.equal(await box(page).inputValue(), "", `${name}: an emptied text does not come back`);
-    await context.close();
+  for (const { name, where, value, swap } of NO_ROOM) {
+    for (const next of ["", OTHER_TEXT]) {
+      const { context, page } = await openPage(browser, errors, refuseDrafts(where, swap));
+      await page.evaluate(([storage, key, text]) => window[storage].setItem(key, text), [where, `codex-draft:${CHAT}`, value]);
+      await page.reload();
+      await page.waitForFunction(() => state.catalog && state.chats.length);
+      if (swap) assert.deepEqual(await oldSlot(page, CHAT), [null, null], `${name}: the draft moved out of the old slot`);
+      await open(page, CHAT);
+      assert.equal(await box(page).inputValue(), TEXT, `${name}: the text still shows`);
+      await box(page).fill(next);
+      if (!next) assert.deepEqual(await oldSlot(page, CHAT), [null, null], `${name}: an emptied box frees the old slot`);
+      await page.reload();
+      await page.waitForFunction((id) => state.id === id && !state.loading, CHAT);
+      assert.equal(await box(page).inputValue(), next, `${name}: the replaced text does not come back`);
+      await context.close();
+    }
   }
   for (const { name, setup } of REFUSALS) {
     const { context, page } = await openPage(browser, errors, setup);

@@ -121,12 +121,26 @@ class DraftMap extends Map {
   }
   /**
    * Store a chat's record in one storage. It replaces what a failed move left in the slot of an older page: a text there
-   * goes only after the new slot holds the record, and at once when the box was emptied or sent.
+   * goes only when the new slot holds the record, and at once when the box was emptied or sent. In a full storage the
+   * record gets the room of the old text; when it does not fit there either, the old text is put back.
    */
   store(storage, id, record) {
     const old = OLD_DRAFT_PREFIX + (id || "");
     if (!record.text) storage.removeItem(old);
-    storage.setItem(this.slot(id), JSON.stringify(record));
+    const value = JSON.stringify(record);
+    try {
+      storage.setItem(this.slot(id), value);
+    } catch (error) {
+      const left = storage.getItem(old);
+      if (left === null) throw error;
+      storage.removeItem(old);
+      try {
+        storage.setItem(this.slot(id), value);
+      } catch (_) {
+        storage.setItem(old, left);
+        throw error;
+      }
+    }
     storage.removeItem(old);
   }
   /**
@@ -219,11 +233,13 @@ class DraftMap extends Map {
     this.writeWindow(id, record);
     return record.text;
   }
+  /** Write this window's own copy; false when the storage did not take it. */
   writeWindow(id, record) {
     try {
       this.store(sessionStorage, id, record);
+      return true;
     } catch (_) {
-      /* Storage may be full or disabled. */
+      return false; // Storage may be full or disabled.
     }
   }
   /**
@@ -260,10 +276,12 @@ class DraftMap extends Map {
     const record = { text, revision: this.revisions.get(id) || "", write, carried: this.carried.has(id),
       correction: this.corrections.get(id) };
     super.set(id, record);
-    this.writeWindow(id, { ...record, warned: this.warned.has(id) });
+    const kept = this.writeWindow(id, { ...record, warned: this.warned.has(id) });
     if (text) {
       try {
         this.store(localStorage, id, record);
+        // Only the shared copy has this text: an older one left in this window must not hide it after a reload.
+        if (!kept) for (const key of [this.slot(id), OLD_DRAFT_PREFIX + (id || "")]) sessionStorage.removeItem(key);
       } catch (_) {
         /* Storage may be full or disabled. */
       }
