@@ -845,6 +845,10 @@ details.choice-card.is-answered[open] > summary .permission-headline {
   font-size: calc(12px * var(--text-scale));
   line-height: 1.5;
 }
+/* The words of a stopped answer stand above its stop line, which then says enough. */
+.answer-words:not([hidden]) + .stopped-text {
+  display: none;
+}
 /* The line above the message box while its text corrects an earlier message, and the mark of a correction in the chat. */
 #correction-line,
 .correction-label {

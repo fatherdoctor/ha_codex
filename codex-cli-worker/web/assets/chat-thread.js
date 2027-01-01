@@ -266,6 +266,8 @@ function renderSteered(exchange, turn) {
     exchange.append(item);
   }
 }
+// What the worker saves as the text of a stopped exchange (CANCELLED_TASK_SUMMARY).
+const STOPPED_TEXT = "Task cancelled";
 /** Draw the open chat: every exchange with its answer, saved copies, and steps. */
 function renderTask(force = false) {
   const task = state.task;
@@ -357,7 +359,7 @@ function renderTask(force = false) {
       const card = renderApproval(approval, task.task_id, turn.turn_id, active);
       if (active && approval.status === "pending") {
         hintWaits = true; // The note above the message box stays away while this card waits (studio.js).
-        if (hasAnswer) waitsAboveAnswer = true;
+        if (hasAnswer || wordsFor(turn)) waitsAboveAnswer = true;
         // Bring each new request into view once, even if the owner scrolled up.
         if (!state.approvalsShown.has(approval.approval_id)) {
           state.approvalsShown.add(approval.approval_id);
@@ -366,6 +368,9 @@ function renderTask(force = false) {
       }
       return card;
     });
+    // The place for the words of an answer that is being written, or that a stop cut off; null for any other.
+    const words = heldTurn ? null : wordsBox(turn, latest,
+      Boolean(turn.summary || turn.details || turn.question || configCheck));
     if (hasAnswer) {
       // The steps sit closed behind one "Worked for" line above the answer, as in the desktop app.
       if (latest) exchange.append(activityBlock(), activityText());
@@ -385,7 +390,9 @@ function renderTask(force = false) {
       const fileLinks = chatFileLinks(task);
       const offered = offersChoices(turn);
       const text = offered ? textWithoutQuestion(turn) : turn.summary;
-      if (text) answer.append(renderMarkdown(text, "message", fileLinks));
+      if (words) answer.append(words);
+      // With words above it, the line below them says enough (chat.css).
+      if (text) answer.append(renderMarkdown(text, text === STOPPED_TEXT ? "message stopped-text" : "message", fileLinks));
       if (turn.details && turn.details !== turn.summary)
         answer.append(renderMarkdown(turn.details, "message details", fileLinks));
       if (offered) {
@@ -413,7 +420,7 @@ function renderTask(force = false) {
     } else if (turn.shared_source) {
       exchange.append(textNode("div", labels[turn.status] || turn.status, "turn-meta"));
     }
-    if (!hasAnswer) exchange.append(...cards);
+    if (!hasAnswer) exchange.append(...cards, ...(words ? [words] : []));
     const stopped = renderStoppedEarly(turn);
     if (stopped) exchange.append(stopped);
     area.append(exchange);
@@ -437,7 +444,8 @@ function renderTask(force = false) {
   const toEnd = force || (!waitsAboveAnswer && (nearBottom || newCard));
   // Before the scroll too: the note above the message box can make the chat area lower.
   controls();
-  area.scrollTop = toEnd ? area.scrollHeight : oldScroll;
+  if (toEnd) showChatEnd();
+  else area.scrollTop = oldScroll;
   if (newCard && waitsAboveAnswer) newCard.scrollIntoView({block: "nearest"});
   ensureActivity();
 }
