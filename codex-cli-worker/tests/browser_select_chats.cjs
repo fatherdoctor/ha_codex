@@ -205,7 +205,28 @@ async function moveFromLongList(it, archived) {
   assert.deepEqual((await listed()).filter((id) => all.includes(id)), ["m0"], "only the moved chat is in the other list");
 }
 
+/** Change the number of chats while the 20 loaded rows stay the same; the button for older chats must follow it. */
+async function changeTotal(it, before, after) {
+  const { page, world } = it;
+  const older = page.getByRole("button", { name: "Load older chats", exact: true });
+  const all = longList().slice(0, 21);
+  const ids = all.map((row) => row.task_id);
+  await it.reload();
+  assert.deepEqual([await it.listed(), await older.isVisible()], [ids.slice(0, 20), before > 20], `${before} chats`);
+  world.chats = all.slice(0, after);
+  await it.reload();
+  assert.deepEqual([await it.listed(), await older.isVisible()], [ids.slice(0, 20), after > 20], `${after} chats`);
+  if (after <= 20) return;
+  await older.click();
+  await it.row(ids[20]).waitFor();
+  assert.deepEqual([await it.listed(), await older.isVisible()], [ids, false], "the button brings the restored chat");
+}
+
 const CASES = [
+  ...[[20, 21], [21, 20]].map(([before, after]) => ({
+    name: `the button for older chats, from ${before} to ${after} chats`, queue: [],
+    chats: () => longList().slice(0, before), run: (it) => changeTotal(it, before, after),
+  })),
   { name: "the menu starts the mode and a tap ticks", run: async (it, output, size) => {
     const { page } = it;
     await it.menuItem("c1", "select");
