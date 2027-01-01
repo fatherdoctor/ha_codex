@@ -6,7 +6,6 @@ too. State, locks, and constants stay in server.py.
 """
 from __future__ import annotations
 
-import re
 import threading
 import time
 from pathlib import Path

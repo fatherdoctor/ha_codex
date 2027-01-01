@@ -297,7 +297,7 @@ def refresh_models(worker: WorkerNames) -> None:
             entries = worker.read_codex_models(codex)
             models = parse_codex_models(worker, entries) or None
             default = parse_codex_default(entries, models or ())
-    except Exception as exc:  # noqa: BLE001 - any failure leaves the built-in or last good list in use
+    except Exception as exc:  # any failure leaves the built-in or last good list in use
         print(f"Could not read the model list from Codex: {worker.diagnostic_error(exc)}", flush=True)
     with worker.state.model_list_lock:
         model_list_state = worker.state.model_list_state
@@ -472,7 +472,7 @@ def fetch_codex_usage(worker: WorkerNames) -> dict[str, Any]:
             return {"status": "ok", "error": "", **usage, "source": "rate_limits", "note": "", "rate_limits_error": "",
                     "rate_limits_error_category": ""}
         return usage_unavailable("missing_window")
-    except Exception as exc:  # noqa: BLE001 - any failure leaves usage unavailable
+    except Exception as exc:  # any failure leaves usage unavailable
         # Classify in memory, then discard the upstream text: even a redactor cannot
         # know every account identifier or future credential spelling.
         rejected = rejected_sign_in_error(exc) and worker.record_sign_in_check("rejected", signature)

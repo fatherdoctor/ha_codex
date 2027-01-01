@@ -12,6 +12,7 @@ Local imports let either module load first.
 
 from __future__ import annotations
 
+import types
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
@@ -178,7 +179,7 @@ class SharedHost(codex_host.CodexHost):
                 raise OSError("the page left the shared chat")
             try:
                 line = self.connector(self.socket_path)
-            except Exception as exc:  # noqa: BLE001 - a handshake failure is a start failure, like a dead socket.
+            except Exception as exc:  # a handshake failure is a start failure, like a dead socket.
                 raise OSError(f"the host's socket did not take the connection: {exc}") from exc
             return remote_host.types.SimpleNamespace(line=line, stdin=line, stdout=line, stderr=remote_host.io.StringIO(), poll=lambda: None)
 
@@ -420,7 +421,7 @@ class SharedHost(codex_host.CodexHost):
                     remote_host.tool_threads.CHATS.release(task_id)
         try:
             session.receive(message)
-        except Exception as exc:  # noqa: BLE001 - any error of one session ends that exchange, never the reader.
+        except Exception as exc:  # any error of one session ends that exchange, never the reader.
             with self.lock:
                 self._early = [item for item in self._early if item[0] is not session]
             session.fail(f"The shared permission connection failed: {exc}")

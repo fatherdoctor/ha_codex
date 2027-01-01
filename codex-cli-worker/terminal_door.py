@@ -251,5 +251,5 @@ def still_open(read_options: Options, admin: Admin) -> bool:
     """
     try:
         return enabled(read_options()) and admin("keep the terminal open")[0] is not None
-    except Exception:  # noqa: BLE001 - not knowing closes the terminal
+    except Exception:  # not knowing closes the terminal
         return False

@@ -26,7 +26,7 @@ import subprocess
 import tempfile
 import threading
 import time
-import types
+import types  # noqa: F401 (used by remote_host_parts)
 import urllib.parse
 from collections import deque
 from collections.abc import Callable, Iterator
@@ -36,9 +36,9 @@ from datetime import datetime, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
-import approvals
-import codex_host
-import tool_threads
+import approvals  # noqa: F401 (used by remote_host_parts)
+import codex_host  # noqa: F401 (used by remote_host_parts)
+import tool_threads  # noqa: F401 (used by remote_host_parts)
 
 # remote_host_parts holds the page's connection to the host's socket. This module keeps every name it had before the
 # split, whether its own code uses it or a caller imports it from here.
