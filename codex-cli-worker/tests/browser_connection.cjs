@@ -1,11 +1,12 @@
 // The page says when it lost the connection: one line in the chat and in the list, the buttons of a permission card
 // and of a question card off, and everything back without a tap. An answer that got lost says that it could not be
-// confirmed. Run with tests/web_fixture.py serving the page; browser_smoke.cjs runs this file, and it also runs alone.
+// confirmed. A message that the network drops says so in plain words and stays in the box. Run with tests/web_fixture.py serving the page; browser_smoke.cjs runs this file, and it also runs alone.
 // Every chat and message here is invented.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
+const { pngBuffer } = require("./browser_send_timeout.cjs");
 
 const LINE = "Connection lost. Reconnecting…";
 const badGateway = (route) => route.fulfill({ status: 502, contentType: "text/plain", body: "502: Bad Gateway" });
@@ -97,8 +98,99 @@ async function checkCard(browser, output, errors, card) {
   await context.close();
 }
 
+const reset = (route) => route.abort("connectionreset");
+const hold = (route, held) => { held.push(route); };
+const DROPPED = [/connection dropped/i, /nobody knows whether it arrived/i, /still in the box/i];
+// What happens to a message in the box, and what the user sees. `send` and `read` are how the requests go wrong, `says`
+// is what the error line tells (null: it stays hidden), and `line` is whether the connection line shows. The reads of a
+// reset send are held, so that only the send itself can bring the line at once. `times` is how often it fails in a row.
+const EVENTS = [
+  { name: "a text send is reset, twice", send: reset, read: hold, says: DROPPED, line: true, times: 2 },
+  { name: "a send with a picture is reset, twice", picture: true, send: reset, read: hold, says: DROPPED, line: true, times: 2 },
+  { name: "a send hangs past the limit", send: hold, read: null, line: false, times: 1,
+    says: [/did not answer within 15 seconds/, /nobody knows whether it arrived/i] },
+  { name: "a read fails while the worker is down", send: null, read: reset, says: null, line: true, times: 1 },
+];
+
+/** One event with a message in the box: what shows, what stays, and the one send after the connection is back. */
+async function checkEvent(browser, output, errors, item) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => errors.push(error.message));
+  const world = { read: null, send: null, heldReads: [], heldSends: [], sends: 0 };
+  await page.route(/\/preview\/tasks(?:[/?]|$)/, (route) => {
+    if (route.request().method() === "GET")
+      return world.read ? world.read(route, world.heldReads) : route.continue();
+    world.sends += 1;
+    return world.send ? world.send(route, world.heldSends) : route.continue();
+  });
+  await page.goto("http://127.0.0.1:9137/preview/");
+  await page.locator(".chat-row").first().waitFor({ state: "attached" });
+  await page.evaluate(() => selectChat(null));
+  const text = `A message on a weak network: ${item.name}.`;
+  if (item.picture) {
+    await page.locator("#file-input").setInputFiles({ name: "weak.png", mimeType: "image/png", buffer: pngBuffer() });
+    await page.locator(".pending-file").waitFor();
+  }
+  await page.locator("#message").fill(text);
+  const line = page.locator("#chat-connection");
+  const error = page.locator("#error");
+  const sendIsOn = () => page.waitForFunction(() => !document.querySelector("#send").disabled);
+  /** The text and the picture are in the box, and the box can be used. */
+  const boxIsWhole = async (when) => {
+    assert.equal(await page.locator("#message").inputValue(), text, `${item.name}: the text, ${when}`);
+    assert.equal(await page.locator("#message").isEditable(), true, `${item.name}: the box, ${when}`);
+    assert.equal(await page.locator(".pending-file").count(), item.picture ? 1 : 0, `${item.name}: the files, ${when}`);
+  };
+
+  await sendIsOn();
+  world.read = item.read;
+  world.send = item.send;
+  for (let time = 1; time <= item.times; time += 1) {
+    const when = `failure ${time}`;
+    if (item.send) {
+      await sendIsOn();
+      await page.locator("#send").click();
+      await error.waitFor({ timeout: 30000 });
+      // Read both at once: the line must come with the sentence, not with a later read.
+      const shown = await page.evaluate(() => ({
+        says: document.querySelector("#error").textContent, line: !document.querySelector("#chat-connection").hidden,
+      }));
+      for (const words of item.says) assert.match(shown.says, words, `${item.name}, ${when}`);
+      assert.doesNotMatch(shown.says, /fetch|HTTP|TypeError/i, `${item.name}, ${when}`);
+      assert.equal(shown.line, item.line, `${item.name}: the connection line, ${when}`);
+    } else {
+      await page.evaluate(() => { polls.refresh.run(); });
+      await line.waitFor();
+      assert.equal(await error.isHidden(), true, `${item.name}: the line is the only message`);
+    }
+    await boxIsWhole(when);
+  }
+  await page.screenshot({
+    path: path.join(output, `connection-${item.name.replace(/[^a-z]+/g, "-")}.png`), animations: "disabled",
+  });
+
+  // The connection is back: nobody touches the page, and the repeating reads take the line away.
+  const failed = item.send ? item.times : 0;
+  world.read = world.send = null;
+  for (const route of world.heldReads.splice(0))
+    await route.continue().catch(() => {}); // The page may have ended this read at its own limit.
+  await line.waitFor({ state: "hidden" });
+  await page.waitForTimeout(3500); // Longer than one round of the repeating reads.
+  assert.equal(world.sends, failed, `${item.name}: the page sent something by itself`);
+  await boxIsWhole("after the connection is back");
+  await sendIsOn();
+  await page.locator("#send").click();
+  await page.locator("#messages").getByText(`Preview response: ${text}`, { exact: true }).waitFor();
+  assert.equal(world.sends, failed + 1, `${item.name}: the next send did not go exactly once`);
+  assert.equal(await error.isHidden(), true, `${item.name}: a message that arrives leaves no error`);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await context.close();
+}
+
 async function testConnection(browser, output, errors) {
   for (const card of CARDS) await checkCard(browser, output, errors, card);
+  for (const item of EVENTS) await checkEvent(browser, output, errors, item);
 }
 
 module.exports = testConnection;
@@ -114,7 +206,7 @@ async function main() {
     const errors = [];
     await testConnection(browser, output, errors);
     assert.deepEqual(errors, []);
-    console.log("PASS: a lost, a refused and a late read show one line and switch the answer buttons off, all comes back by itself, and a lost answer says that it could not be confirmed.");
+    console.log("PASS: a lost, a refused and a late read show one line and switch the answer buttons off, all comes back by itself, and a lost answer says that it could not be confirmed; a dropped message says so in plain words with the line, stays in the box with its files, and goes once when it is sent again.");
   } finally {
     await browser.close();
   }

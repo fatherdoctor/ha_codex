@@ -628,6 +628,7 @@ async function testSendTimeout(browser, errors) {
 }
 
 module.exports = testSendTimeout;
+module.exports.pngBuffer = pngBuffer; // browser_connection.cjs sends the same small picture.
 
 if (require.main === module) {
   // "node browser_send_timeout.cjs core" checks the real chat-core.js limits without a browser, a
