@@ -248,6 +248,10 @@ const STEER_STATE_LABELS = {
   refused: "Not delivered to the running turn",
   unconfirmed: "Delivery unconfirmed · not sent again",
 };
+/** Mark a message that corrects an earlier one: an exchange, a text added to a running turn, or a waiting message. */
+function markCorrection(node, message) {
+  if (message.corrects_turn_id) node.append(textNode("p", "Correction of your earlier message.", "correction-label"));
+}
 /** Show texts submitted to a running turn in submission order beneath the original message, with delivery state. */
 function renderSteered(exchange, turn) {
   for (const record of Array.isArray(turn.steered) ? turn.steered : []) {
@@ -255,6 +259,7 @@ function renderSteered(exchange, turn) {
     const item = textNode("div", "", "steered-entry");
     if (record.submission_id) item.dataset.submissionId = record.submission_id;
     item.dataset.steerState = record.state || "";
+    markCorrection(item, record);
     const cls = record.state === "delivered to the running turn" ? "message user steered" : "message user queued steered";
     if (record.text) item.append(renderMarkdown(record.text, cls));
     item.append(textNode("p", STEER_STATE_LABELS[record.state] || String(record.state || ""), "turn-meta steer-state"));
@@ -318,11 +323,16 @@ function renderTask(force = false) {
     const source = turn.task_source || (turn === turns[0] ? task.task_source : null);
     // Chats the removed lead channel started keep their limits but show no lead label.
     if (source === "schedule") exchange.append(textNode("p", "Scheduled run", "muted task-source"));
+    markCorrection(exchange, turn);
     const sent = messageAttachments(turn.prompt_attachments);
     if (sent.length) exchange.append(
       renderAttachments(task.task_id, sent, "Image attached to your message", "attachments user-attachments"));
     // The closed line of the question above already says which choice was taken.
     if (turn.message && !chosenChoice(previous, turn)) exchange.append(renderMarkdown(turn.message, "message user"));
+    // A slash command and an answer to a question cannot be corrected.
+    if (turn.message && !turn.shared_source && !turn.command && !(previous && answersQuestion(previous, turn))
+        && !slashCommand(turn.message, {includeUnavailable: true}))
+      exchange.append(pushButton("Correct", "correct-button subtle", () => correctMessage(turn)));
     renderSteered(exchange, turn);
     if (turn.shared_source) exchange.append(textNode("p",
       turn.shared_source === "remote" ? "Remote Control" : "Shared history", "muted task-source"));
@@ -841,6 +851,7 @@ function renderQueued(area, taskId, entry) {
       : "In queue · not sent yet";
   label.append(queueIcon(), textNode("span", labelText));
   exchange.append(label);
+  markCorrection(exchange, entry);
   const sent = messageAttachments(entry.prompt_attachments);
   if (sent.length) {
     const images = renderAttachments(taskId, sent, "Image attached to your queued message", "attachments user-attachments");

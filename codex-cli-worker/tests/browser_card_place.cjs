@@ -43,17 +43,17 @@ const ONE_WAITS = [request("one", "allowed"), request("two", "pending")];
 const FIRST_WAITS = [request("one", "pending"), request("two", "allowed")];
 const CASES = [
   { name: "finished", turns: [turn("t1", { summary: "Answer", approvals: ANSWERED })],
-    order: ["message", "work", "one", "two", "answer"], even: true, picture: true },
+    order: ["message", "correction control", "work", "one", "two", "answer"], even: true, picture: true },
   { name: "earlier", turns: [turn("t1", { summary: "Answer", approvals: ANSWERED }), turn("t2", { summary: "Later" })],
-    order: ["message", "work", "one", "two", "answer"], even: true },
+    order: ["message", "correction control", "work", "one", "two", "answer"], even: true },
   { name: "running, no answer", turns: [turn("t1", { ...RUNNING, approvals: ONE_WAITS })],
-    order: ["message", "work", "one", "two"] },
+    order: ["message", "correction control", "work", "one", "two"] },
   { name: "running, partial answer", turns: [turn("t1", { ...RUNNING, summary: "Part", approvals: ONE_WAITS })],
-    order: ["message", "work", "one", "two", "answer"] },
+    order: ["message", "correction control", "work", "one", "two", "answer"] },
   { name: "running, the first one waits", turns: [turn("t1", { ...RUNNING, summary: "Part", approvals: FIRST_WAITS })],
-    order: ["message", "work", "one", "two", "answer"] },
+    order: ["message", "correction control", "work", "one", "two", "answer"] },
   { name: "no answer and no work", turns: [turn("t1", { status: "failed", approvals: [request("one", "expired")] })],
-    order: ["message", "one"] },
+    order: ["message", "correction control", "one"] },
 ];
 
 /** Stop the reads that would put the fixture's own chat back over an invented one. */
@@ -89,6 +89,7 @@ function measure(exchange) {
     if (node.matches(".permission-card")) return node.dataset.approvalId.split("-")[2];
     if (node.matches(".answer")) return "answer";
     if (node.matches(".message.user")) return "message";
+    if (node.matches(".correct-button")) return "correction control";
     return node.matches(".activity, .activity-text, .worked-line, .pending") ? "work" : node.className;
   };
   const parts = [...exchange.children]
@@ -97,8 +98,8 @@ function measure(exchange) {
     .sort((a, b) => a.box.top - b.box.top);
   return {
     order: parts.map((part) => part.name).filter((part, i, all) => part !== "work" || all[i - 1] !== "work"),
-    // From the work line down; the message above it has its own, larger gap.
-    gaps: parts.slice(2).map((part, i) => part.box.top - parts[i + 1].box.bottom),
+    // Measure spacing from the work line through the cards and answer.
+    gaps: parts.slice(3).map((part, i) => part.box.top - parts[i + 2].box.bottom),
     wide: [...exchange.querySelectorAll(":scope > *, .permission-card > summary, .permission-headline")]
       .filter((node) => {
         const box = node.getBoundingClientRect();
@@ -191,7 +192,7 @@ async function checkView(page, size) {
   assert.ok(Math.abs(after.scroll - before.scroll) <= 1, `${label}: the answer leaves the scroll position`);
   assert.ok(Math.abs(after.top - before.top) <= 16, `${label}: the closed line stands where the card stood`);
   const measured = await page.locator("#messages .exchange").first().evaluate(measure);
-  assert.deepEqual(measured.order, ["message", "work", "one", "two", "answer"], `${label}: the order stays`);
+  assert.deepEqual(measured.order, ["message", "correction control", "work", "one", "two", "answer"], `${label}: the order stays`);
   assert.deepEqual(measured.wide, [], `${label}: wider than the exchange`);
 }
 

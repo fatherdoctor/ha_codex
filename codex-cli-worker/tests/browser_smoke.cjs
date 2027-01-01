@@ -272,6 +272,7 @@ async function checkPinStays(browser, errors) {
   await fromSecondTab(`tasks/${older}/pin`, { pinned: false });
   await context.close();
 }
+
 (async () => {
   const output =
     process.env.CODEX_CHAT_QA_DIR || path.join(os.tmpdir(), "codex-chat-qa");

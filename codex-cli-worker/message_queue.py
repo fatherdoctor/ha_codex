@@ -63,6 +63,31 @@ STEER_BLOCKED_COMMAND = "Commands cannot be added to a running turn."
 STEER_BLOCKED_CHOICE = "Answers to a question cannot be added to a running turn."
 STEER_BLOCKED_SETTINGS = "This message uses different model or permission settings than the running turn."
 
+# A correction refers to the message it corrects. When that message is not in the chat the request selected, the
+# correction is refused and nothing is sent; the page keeps its draft so the person can choose the message again.
+CORRECTION_STALE_TURN = (
+    "The message this corrects is no longer in this chat. Open the chat again and correct a message that is there."
+)
+CORRECTION_INPUT = (
+    "This is a correction of my earlier message. Work already done for it stands; follow the corrected message in "
+    "place of the earlier one.\n\nEarlier message:\n{original}\n\nCorrected message:\n{text}"
+)
+
+
+def correction_stale(task: dict[str, Any], corrects_turn_id: Any) -> bool:
+    """Whether a request names a message to correct that is not in this chat; a request that names none is fine."""
+    return corrects_turn_id is not None and all(
+        item.get("turn_id") != corrects_turn_id for item in task_store.task_turns(task))
+
+
+def correction_input(turns: Any, corrects_turn_id: str | None, text: str) -> str:
+    """Return what Codex gets: a correction says what it is and quotes its source; other text stays as it is."""
+    if not corrects_turn_id:
+        return text
+    original = next((str(item.get("message") or "") for item in turns or []
+                     if item.get("turn_id") == corrects_turn_id), "")
+    return CORRECTION_INPUT.format(original=original, text=text)
+
 
 class QueueUnreadable(OSError):
     """The stored queue exists but was not loaded, so it must stay as it is; the text tells the person what to do."""
@@ -422,6 +447,7 @@ class MessageQueue:
         task_id: str, title: str, message: str, settings: dict[str, Any],
         uploads: list[tuple[Any, bytes]], *, new_chat: bool, answers_turn_id: str = "",
         permission_mode: str = "default", sent_during_turn_id: str = "", command: str | None = None,
+        corrects_turn_id: str = "",
     ) -> tuple[Response, int]:
         """Hold a message until its chat is free and there is a place for it (start_next_queued).
 
@@ -430,6 +456,8 @@ class MessageQueue:
         turn whose question it answers, and is sent only while that question waits.
         A message sent while its own chat works keeps the turn that ran then, so it
         is never taken for the answer to a question asked later (held_by_question).
+        A correction names the message it corrects; the entry keeps that reference, and the turn it starts carries
+        it into the history.
         """
         try:
             self._require_loaded_queue()
@@ -452,6 +480,8 @@ class MessageQueue:
             entry["sent_during_turn_id"] = sent_during_turn_id
         if command:
             entry["command"] = command
+        if corrects_turn_id:
+            entry["corrects_turn_id"] = corrects_turn_id
         try:
             entry["prompt_attachments"] = self._store_uploads(task_id, entry["turn_id"], uploads)
             queue.append(entry)
@@ -531,6 +561,9 @@ class MessageQueue:
                 "permission_mode": self._parse_permission_mode(entry)}
         if entry.get("command") in COMMAND_STEPS:
             turn["command"] = entry["command"]
+        # A correction that waited keeps its reference: the turn it starts is marked as the correction of that message.
+        if entry.get("corrects_turn_id"):
+            turn["corrects_turn_id"] = entry["corrects_turn_id"]
         try:
             turn["execution_settings"] = self._resolve_chat_settings(settings, self._read_options())
         except ValueError:
@@ -553,7 +586,8 @@ class MessageQueue:
             elif not session_id or not self._session_available(session_id):
                 raise RuntimeError(SESSION_UNAVAILABLE)
             else:
-                self._start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=message)
+                reply = correction_input(task.get("turns"), entry.get("corrects_turn_id"), message)
+                self._start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=reply)
         except Exception as exc:
             return exc
         return None
@@ -597,7 +631,8 @@ class MessageQueue:
         released before the wait. The outcome stays on the source turn, and a repeated submission gives that outcome
         back and writes nothing a second time. The reserved entry is consumed when the text is accepted, and goes back
         to the queue on a definite refusal; on a timeout, or after a restart, it stays out of auto-send until it is
-        reconciled or a person resolves it.
+        reconciled or a person resolves it. `corrects_turn_id` names a message of this chat the text corrects; the
+        delivery record keeps that reference, and a reference outside this chat is refused.
         """
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
@@ -615,6 +650,7 @@ class MessageQueue:
             return jsonify({"ok": False, "error": STEER_BLOCKED_COMMAND}), 409
         if payload.get("choice") is not None:
             return jsonify({"ok": False, "error": STEER_BLOCKED_CHOICE}), 409
+        corrects = payload.get("corrects_turn_id")
         has_text, has_queue = "text" in payload, "queue_id" in payload
         if has_text == has_queue:
             return jsonify({"ok": False, "error": "steer takes either the text or a queue_id with its revision"}), 400
@@ -660,6 +696,8 @@ class MessageQueue:
                     return jsonify({"ok": False, "error": STEER_TURN_REQUIRED}), 409
                 if turn.get("command"):
                     return jsonify({"ok": False, "error": STEER_BLOCKED_COMMAND}), 409
+                if correction_stale(task, corrects):
+                    return jsonify({"ok": False, "error": CORRECTION_STALE_TURN}), 409
                 mode = self._exchange_mode(task)
                 if (mode != self._parse_permission_mode({}, task) or payload.get("permission_mode", mode) != mode
                         or turn.get("permission_mode", mode) != mode
@@ -674,9 +712,12 @@ class MessageQueue:
                     if blocked is not None:
                         return blocked
                     text = str(entry["message"])
+                    corrects = entry.get("corrects_turn_id") or corrects  # A queued correction stays one.
+                sent = correction_input(task.get("turns"), corrects, text)
                 waiter = threading.Event()
                 self._steer_waits[wait_slot] = waiter
-                failure = self._reserve_steer_locked(task, turn, task_id, turn_id, submission_id, text, queue_id, entry)
+                failure = self._reserve_steer_locked(task, turn, task_id, turn_id, submission_id, text, queue_id, entry,
+                                                     corrects or "")
                 if failure is not None:
                     return failure
         if repeat:
@@ -684,7 +725,7 @@ class MessageQueue:
             return self._await_steer(task_id, turn_id, submission_id, waiter)
         on_late = lambda late_reply: self._reconcile_late_steer(task_id, turn_id, submission_id, queue_id, text, late_reply)
         try:
-            state = self._steer_state_of(self._call_session_steer(session, text, on_late))
+            state = self._steer_state_of(self._call_session_steer(session, sent, on_late))
         except (LookupError, ValueError):
             state = STEER_REFUSED  # The chat or the turn is gone: a definite refusal, the entry goes back.
         try:
@@ -745,7 +786,8 @@ class MessageQueue:
         return STEER_REFUSED
 
     def _reserve_steer_locked(self, task: dict[str, Any], turn: dict[str, Any], task_id: str, turn_id: str,
-                              submission_id: str, text: str, queue_id: str, entry: dict[str, Any] | None
+                              submission_id: str, text: str, queue_id: str, entry: dict[str, Any] | None,
+                              corrects_turn_id: str = ""
                               ) -> tuple[Response, int] | None:
         """Reserve the exact entry for one steer submission, durably; call with the lock held.
 
@@ -766,6 +808,9 @@ class MessageQueue:
             turn[task_store.STEER_FIELD] = []
         record = {"submission_id": submission_id, "text": text, "state": STEER_RESERVED,
                   "queue_id": queue_id or None, "created_at": self._utc_now()}
+        if corrects_turn_id:
+            # A correction carried into the running turn keeps its reference on the delivery record.
+            record["corrects_turn_id"] = corrects_turn_id
         turn[task_store.STEER_FIELD].append(record)
         try:
             task_dir = self._get_task_dir(task_id)
@@ -943,4 +988,5 @@ class MessageQueue:
         return jsonify({"ok": True, "task_id": task_id, "turn_id": turn_id,
                         "submission_id": record.get("submission_id"), "state": record.get("state"),
                         "text": record.get("text", ""), "queue_id": record.get("queue_id"),
+                        "corrects_turn_id": record.get("corrects_turn_id", ""),
                         "created_at": record.get("created_at", "")})

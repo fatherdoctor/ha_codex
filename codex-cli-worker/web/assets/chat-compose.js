@@ -606,6 +606,7 @@ $("composer").addEventListener("submit", async (event) => {
         ...(id ? { message } : { prompt: message }),
         ...(typed ? { command: typed.command.name } : {}),
         ...(attachments.length ? { attachments } : {}),
+        corrects_turn_id: correctedTurn(id), // JSON leaves it out when the text corrects nothing.
         chat_settings: selectedSettings(),
         permission_mode: selectedPermissionMode(),
         // If this chat works or no more chats can, the worker holds this message in its queue.
@@ -615,8 +616,7 @@ $("composer").addEventListener("submit", async (event) => {
       attachments.length ? { limitMs: LONG_REQUEST_TIMEOUT_MS } : {},
     );
     accepted = true;
-    state.drafts.discardDraft(id);
-    $("message").value = ""; // Before any controls(), which would save the sent text again.
+    $("message").value = state.drafts.endDraft(id); // Before any controls(), which would save the sent text again.
     state.draftFiles.delete(id);
     state.chatSettings.delete(id);
     // The pick was for the chat sent now; the next new chat starts on the mode the worker keeps.
@@ -826,7 +826,9 @@ async function submitSteer(taskId, turnId, fields, onOutcome) {
   if (state.busy || steerPending.has(taskId) || !taskId || !turnId) return null;
   const slot = steerSubmissionSlot(taskId, turnId, fields);
   const submissionId = getSteerSubmissionId(slot);
-  const pending = { ...fields, expected: $("message").value, restored: "" };
+  const pending = {
+    ...fields, expected: $("message").value, restored: state.drafts.corrections.get(taskId)?.restored || "",
+  };
   steerPending.set(taskId, pending);
   controls();
   showError(null);
@@ -904,10 +906,12 @@ async function submitComposerSteer() {
     controls();
     return;
   }
-  await submitSteer(id, turn.turn_id, { text: draft.trim() }, (data, pending) => {
+  const fields = { text: draft.trim(), corrects_turn_id: correctedTurn(id) };
+  await submitSteer(id, turn.turn_id, fields, (data, pending) => {
     if (data?.state === "delivered to the running turn" || data?.state === "unconfirmed") {
       const open = state.id === id;
       if ((open ? $("message").value : state.drafts.get(id)) === pending.expected) {
+        state.drafts.setCorrection(id, null);
         if (pending.restored) state.drafts.set(id, pending.restored);
         else state.drafts.discardDraft(id);
         if (open) {
@@ -983,4 +987,31 @@ document.addEventListener("chat-view", () => {
     control.disabled = locked;
     control.title = locked ? reason : "";
   }
+});
+
+/** The id of the message that the draft of a chat corrects, or undefined. */
+function correctedTurn(id) {
+  return state.drafts.corrections.get(id)?.turn_id;
+}
+/** Put a text in the message box, as if it was typed there. */
+function fillBox(text) {
+  $("message").value = text;
+  resizeInput();
+  renderSlash();
+  controls();
+  $("message").focus();
+}
+/** Put a message in the box to correct it. The text that was in the box waits beside it. */
+function correctMessage(turn) {
+  const { id, drafts } = state;
+  const restored = drafts.corrections.get(id)?.restored ?? $("message").value;
+  drafts.set(id, ""); // The correction is a new draft, with the chat as it is now.
+  drafts.setCorrection(id, { turn_id: turn.turn_id, restored });
+  fillBox(turn.message);
+}
+$("correction-cancel").onclick = () => fillBox(state.drafts.endDraft(state.id));
+document.addEventListener("chat-view", () => {
+  $("correction-line").hidden = !correctedTurn(state.id);
+  // While the box cannot be edited, its text cannot be exchanged either.
+  for (const button of document.querySelectorAll(".correct-button")) button.disabled = $("message").readOnly;
 });

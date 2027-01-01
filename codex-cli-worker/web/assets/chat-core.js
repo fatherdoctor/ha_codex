@@ -73,6 +73,8 @@ class DraftMap extends Map {
     this.carried = new Set();
     // The chat revision captured when drafting started, by chat id; kept through the edits that follow.
     this.revisions = new Map();
+    // The message that a draft corrects, by chat id: {turn_id, restored}; restored is the text that was in the box.
+    this.corrections = new Map();
     this.writeSeq = 0;
   }
   /** Where a chat's draft is stored. A null id identifies the new-chat box. */
@@ -118,6 +120,7 @@ class DraftMap extends Map {
     if (record.revision) this.revisions.set(id, record.revision);
     if (record.carried) this.carried.add(id);
     if (record.warned) this.warned.add(id);
+    if (record.correction) this.corrections.set(id, record.correction);
   }
   /**
    * Read a chat's draft (readDraft): this window's own copy first. Only when this window has none, and has not
@@ -175,7 +178,8 @@ class DraftMap extends Map {
       return this;
     }
     const write = text ? this.nextWrite() : null;
-    const record = { text, revision: this.revisions.get(id) || "", write, carried: this.carried.has(id) };
+    const record = { text, revision: this.revisions.get(id) || "", write, carried: this.carried.has(id),
+      correction: this.corrections.get(id) };
     super.set(id, record);
     this.writeWindow(id, { ...record, warned: this.warned.has(id) });
     if (text) {
@@ -196,7 +200,8 @@ class DraftMap extends Map {
   restamp(id) {
     const own = super.get(id);
     if (!own) return;
-    const record = { text: own.text, write: own.write, revision: this.revisions.get(id) || "", carried: this.carried.has(id) };
+    const record = { text: own.text, write: own.write, revision: this.revisions.get(id) || "", carried: this.carried.has(id),
+      correction: this.corrections.get(id) };
     super.set(id, record);
     this.writeWindow(id, { ...record, warned: this.warned.has(id) });
     if (!own.write || this.readShared(id)?.write !== own.write) return;
@@ -276,6 +281,20 @@ class DraftMap extends Map {
    */
   discardDraft(id) {
     this.saveDraft(id, "");
+    this.setCorrection(id, null);
+  }
+  /** Tie a chat's draft to the message it corrects, or end that with null. An emptied box alone does not end it. */
+  setCorrection(id, correction) {
+    if (correction) this.corrections.set(id, correction);
+    else if (!this.corrections.delete(id)) return;
+    this.restamp(id);
+  }
+  /** Clear a sent draft or a cancelled correction; return the text that was in the box before, which is the draft again. */
+  endDraft(id) {
+    const restored = this.corrections.get(id)?.restored || "";
+    this.discardDraft(id);
+    if (restored) this.saveDraft(id, restored);
+    return restored;
   }
   /** Clear every shared draft, as a sign-out does. */
   clearDrafts() {
@@ -312,6 +331,7 @@ class DraftMap extends Map {
     this.warned.clear();
     this.carried.clear();
     this.revisions.clear();
+    this.corrections.clear();
   }
   /**
    * Whether the saved draft of a chat is older than the chat's title and turn state: those the page shows, or those of

@@ -845,3 +845,20 @@ details.choice-card.is-answered[open] > summary .permission-headline {
   font-size: calc(12px * var(--text-scale));
   line-height: 1.5;
 }
+/* The line above the message box while its text corrects an earlier message, and the mark of a correction in the chat. */
+#correction-line,
+.correction-label {
+  margin: 6px 0 2px;
+  font-size: calc(12px * var(--text-scale));
+  color: var(--muted);
+}
+.correct-button {
+  display: block;
+  margin: 2px 0 6px;
+  padding: 3px 10px;
+  font-size: calc(11px * var(--text-scale));
+  border-radius: 8px;
+}
+#correction-line .correct-button {
+  display: inline-block;
+}
