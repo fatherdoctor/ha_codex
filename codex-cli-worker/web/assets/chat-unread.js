@@ -526,6 +526,8 @@ function renderList() {
         chatById(entry.task_id) || {
           task_id: entry.task_id,
           title: entry.title,
+          status: entry.status,
+          permission_required: entry.permission_required,
         },
         entry,
       ),
