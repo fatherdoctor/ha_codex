@@ -61,6 +61,7 @@ class LiveCodex:
         self.error_lines = error_lines
         self.spawn_on_turn = spawn_on_turn
         self.steer_delay = steer_delay
+        self.timers: list[threading.Timer] = []  # The late answers that are still on their way.
         self.steer_error = steer_error
         self.steers: list[dict] = []  # The turn/steer requests the process got, in order.
         self.children: list[tuple[str, str]] = []  # The thread of each helper it named, and the turn it runs.
@@ -125,7 +126,8 @@ class LiveCodex:
             answer = partial(self.emit, id=request_id,
                              **({"error": self.steer_error} if self.steer_error else accepted))
             if self.steer_delay:
-                threading.Timer(self.steer_delay, answer).start()
+                self.timers.append(threading.Timer(self.steer_delay, answer))
+                self.timers[-1].start()
             else:
                 answer()
         else:
@@ -237,6 +239,12 @@ class LiveExchangeCase:
     It holds no test of its own, so no test runs from it, and none runs twice.
     """
 
+    def wait_for_late_answers(self) -> None:
+        """No test may leave a thread behind, also one that ends before its late answer."""
+        for process in [*self.spawned, *self.started_alone]:
+            for timer in getattr(process, "timers", []):
+                timer.join(10)
+
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
@@ -271,6 +279,7 @@ class LiveExchangeCase:
         self.next_live = LiveCodex
         self.stack.enter_context(patch.object(server, "spawn_live_process", side_effect=self.spawn))
         self.started_alone: list[StubAppServer] = []
+        self.addCleanup(self.wait_for_late_answers)
         self.stack.enter_context(patch.object(server.subprocess, "Popen", side_effect=self.start_alone))
         self.turn = 0
         self.runners: list[threading.Thread] = []  # The message threads the cases started, so a case can wait them out.
@@ -670,6 +679,7 @@ class SteerStub(StubAppServer):
     def __init__(self, *args, steer_delay: float = 0.0, steer_error: dict | None = None, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.steer_delay = steer_delay
+        self.timers: list[threading.Timer] = []  # The late answers that are still on their way.
         self.steer_error = steer_error
 
     def write(self, line: str) -> int:
@@ -683,7 +693,8 @@ class SteerStub(StubAppServer):
                 self.emit(id=message["id"],
                           **({"error": self.steer_error} if self.steer_error else {"result": {"turn": {"id": expected}}}))
             if self.steer_delay:
-                threading.Timer(self.steer_delay, answer).start()
+                self.timers.append(threading.Timer(self.steer_delay, answer))
+                self.timers[-1].start()
             else:
                 answer()
             return len(line)
