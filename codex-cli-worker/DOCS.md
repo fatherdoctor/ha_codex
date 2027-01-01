@@ -495,9 +495,9 @@ More: [Math](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/ap
   and chats with approved, active schedules stay, and chats show a warning near the cutoff).
 - **Full backup before every message** archives all of `/homeassistant` before each message (off by default because it's
   slow). More: [Backups](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#backups).
-- **Restoring a Home Assistant backup of this app** does not bring back your GitHub sign-in or the SSH folder
-  (`/data/.ssh`), because the app leaves both out of its backups. Connect GitHub again, and set up the SSH connections
-  that Codex made again. More:
+- **Restoring a Home Assistant backup of this app:** Version 0.8 leaves your GitHub sign-in and the SSH folder
+  (`/data/.ssh`) out of its backups; older backups may include them. After a restore, check GitHub and SSH. Connect
+  GitHub again and set up the SSH connections that Codex made again if needed. More:
   [SSH storage and backups](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.1/docs/app-reference.md#storage-backups-and-removal).
 
 ## Model and usage

@@ -7,9 +7,9 @@ This is what changes when you update from 0.7.1 or 0.7.0. If you have 0.7.0, you
 ### Before you update
 
 - **Turn on the backup option in the update window**, so you can go back if you need to.
-- **Do not count on a backup for GitHub and SSH.** The app leaves the GitHub sign-in and the SSH folder out of its backups. After a restore, connect GitHub again and set up the SSH connections that Codex made again.
+- **Do not count on a backup for GitHub and SSH.** Version 0.8 leaves the GitHub sign-in and the SSH folder out of its backups. Older backups may include them. After a restore, check GitHub and SSH; reconnect GitHub and set up the SSH connections that Codex made again if needed.
 - **Restart Home Assistant once after the update, when it suits you.** The chat works before that; new sensors and actions come with the restart. If you installed the integration yourself (Marketplace, HACS or a copy by hand), update it there first.
-- Stored data: 0.7.1 and 0.7.0 can read what this version saves, with these limits. They drop a waiting message that has only files, and they do not show messages from your phone. They can send a waiting message a second time if you used Send now on it and the delivery was not confirmed. A Codex page that stays open can show an unsent draft as raw text until you close it. To go back for sure, restore the backup from before the update.
+- Stored data: 0.7.1 and 0.7.0 can read what this version saves, with these limits. They drop a waiting message that has only files, and they do not show messages from your phone. They can send a waiting message a second time if you used Send now on it and the delivery was not confirmed. A Codex page that stays open can show an unsent draft as raw text until you close it. To restore the earlier stored data, restore the backup from before the update, subject to the GitHub and SSH limits above.
 
 ### New
 
