@@ -183,13 +183,12 @@ class StartTests(RemoteCase):
 
 
 class SignOutTests(RemoteCase):
-    def sign_out(self, host):
-        """Sign out with a `codex logout` that works; return the reply and whether the host was stopped before it."""
-        stop = " ".join(remote_host.STOP)
-        stopped_first = []
+    def sign_out(self):
+        """Sign out with a `codex logout` that works; return the reply and the commands the host got before it."""
+        before = []
 
         def codex_logout(*_args, **_options):
-            stopped_first.append(stop in self.codex.commands)
+            before.append(list(self.codex.commands))
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         with patch.multiple(server, active_task_id=lambda: None, auth_status_payload=lambda: {},
@@ -201,8 +200,8 @@ class SignOutTests(RemoteCase):
                 patch.object(server.subprocess, "run", side_effect=codex_logout), \
                 contextlib.redirect_stdout(io.StringIO()):
             reply = server.logout_codex()
-        self.assertEqual(len(stopped_first), 1)
-        return reply, stopped_first[0]
+        self.assertEqual(len(before), 1)
+        return reply, before[0]
 
     def test_a_sign_out_stops_the_host_and_keeps_the_choice(self) -> None:
         cases = (  # name, saved choice, exit code of the stop, whether the stop runs
@@ -213,15 +212,16 @@ class SignOutTests(RemoteCase):
         for name, choice, stop_code, stops in cases:
             with self.subTest(name):
                 host = self.new_host(choice, stop_code)
-                reply, stopped_first = self.sign_out(host)
+                reply, before = self.sign_out()
                 self.assertTrue(reply["ok"])
-                self.assertEqual(stopped_first, stops)
+                self.assertEqual(before, [], "the host runs until the sign-out is done")
+                self.assertEqual(self.codex.commands, [" ".join(remote_host.STOP)] if stops else [])
                 self.assertEqual(host.enabled(), choice)
 
     def test_a_sign_out_goes_on_when_the_stop_breaks(self) -> None:
         host = self.new_host(True)
         with patch.object(host, "stop_keeping_choice", side_effect=OSError("fixture")):
-            reply, _ = self.sign_out(host)
+            reply, _ = self.sign_out()
         self.assertTrue(reply["ok"])
         self.assertTrue(host.enabled())
 
