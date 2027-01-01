@@ -326,6 +326,9 @@ on Home Assistant's own screens, never in the chat.
   More parallel chats use your quota faster and need more memory. Don't let two chats edit the same files.
 - **Queueing messages:** You can send one follow-up message while a chat is working, or start a message in another chat
   when all slots are busy. Waiting chats show under **In queue** in the chat list, where you can edit or remove them before they start.
+- **Send now:** While a chat is working, **Send now** adds your text to the answer that runs now, and **Queue** keeps it
+  for afterward. **Send now** takes plain text only, with no attached files and no slash command. If Codex doesn't confirm
+  a waiting message you sent this way, it stays in the queue and isn't sent by itself; choose **Move to box** or **Remove**.
 - **Archive or delete several chats:** Open a chat's **⋯** menu — the button in the chat's title row, or a long press
   on the chat in the list, because the list hides that button on a phone — then choose **Select chats**, check idle
   chats, and pick **Archive** or **Delete** (restore archived ones under **Archived chats**; **Delete** asks once and
@@ -474,6 +477,33 @@ when Home Assistant Core updates or every 7 days, and tells Codex which Core ver
 
 LaTeX equations (`\( \)`, `\[ \]`, or `$$ $$`) render as typeset math; anything the page can't render shows as code.
 More: [Math](https://github.com/fatherdoctor/ha_codex/blob/v0.8.0-beta.2/docs/app-reference.md#math).
+
+## Update to 0.8 and go back
+
+**Before the update:** Turn on the backup option in the update window. That backup is the sure way back.
+
+**After the update:** The chat works right away. Restart Home Assistant once, when it suits you, to load the new
+integration. The new **Disk space used** sensor on the **Codex** device appears only after that restart, and it shows
+`unknown` until the first measurement. If you installed the integration yourself (Marketplace, HACS, or by hand), the app
+leaves it alone: update it there to the app's version, then restart Home Assistant.
+
+**Going back with the backup:** Restore the app's backup under **Settings** > **System** > **Backups**, then restart Home
+Assistant when the app asks. If you installed the integration yourself, put back its matching version too. These do not
+come back:
+
+- **The GitHub sign-in:** the card says you are not connected. [Connect GitHub](#connect-github) again.
+- **The SSH folder** (`/data/.ssh`), with its keys and settings: SSH connections that Codex had set up fail. Set them up
+  again with new keys, and remove the old public keys from the other machines.
+- **Files attached to messages.**
+- **What you did after the backup was made,** such as new chats and schedules.
+
+**Going back without the backup** means older code runs on the data that 0.8 saved. 0.7.1 can read it, with these
+exceptions. We did not check 0.7.0, so go back to 0.7.0 only with the backup.
+
+- A waiting message that has only files is dropped, and messages from your phone are not shown.
+- A waiting message that you sent with **Send now** and that was not confirmed can be sent a second time. Remove it from
+  the queue before you go back.
+- A window that is still open can show a saved draft as raw text. Close the window and open the app again.
 
 ## Backups and old chats
 

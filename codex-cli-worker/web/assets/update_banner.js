@@ -1,7 +1,8 @@
 "use strict";
 /**
  * Two banners above the chat, from the worker's /update-status:
- * - "Version X is installed. The chat works now; restart Home Assistant when it suits you to load the integration."
+ * - "Version X is installed. The chat works now; restart Home Assistant when it suits you to load the integration.
+ *   Its new sensors and actions appear only after that restart."
  *   while Home Assistant runs another version of the integration than the one on disk (or none, after the first
  *   install), but only once the sign-in is done: a first install finishes on the sign-in pages first. The reply does
  *   not tell a first install from an update, so the page decides from the sign-in page's showing, and the sentence
@@ -63,7 +64,7 @@ function refreshRestartBanner() {
 /** A first install and an update read alike. */
 function restartWords(version) {
   return `Version ${version} is installed. The chat works now; restart Home Assistant when it suits you to ` +
-    "load the integration.";
+    "load the integration. Its new sensors and actions appear only after that restart.";
 }
 
 /** The restart banner comes and goes with the sign-in page and with the end of the first wait. */

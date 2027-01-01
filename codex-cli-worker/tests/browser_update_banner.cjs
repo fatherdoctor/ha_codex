@@ -39,7 +39,8 @@ async function openSignedOut(context, status) {
 }
 
 /** What the restart banner says about the rest of the work, whichever version it names. */
-const RESTARTS = 'The chat works now; restart Home Assistant when it suits you to load the integration.';
+const RESTARTS = 'The chat works now; restart Home Assistant when it suits you to load the integration. ' +
+ 'Its new sensors and actions appear only after that restart.';
 const NONE = {restart_version: null, update_version: null, info_url: null};
 
 /**

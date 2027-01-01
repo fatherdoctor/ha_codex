@@ -42,4 +42,11 @@ A test build of 0.8 for the maintainer. The changes since 0.8.0-beta.1 are liste
 - **A screen reader hears whether Copy worked.**
 - **The guide has a complete example of an automation that answers a question from Codex.**
 
+### From 0.7 to 0.8, and the way back
+
+- **A restored backup does not bring back GitHub or SSH.** Backups leave out the GitHub sign-in and the SSH folder. After a restore, connect GitHub again and set up the SSH connections that Codex used again.
+- **The new sensor Disk space used needs the restart.** The chat works before it. If you installed the integration yourself (Marketplace, HACS or by hand), update it there first, then restart Home Assistant.
+- **Going back to older code without the backup has two more effects.** A waiting message that you sent with **Send now** and that was not confirmed can be sent a second time. A window that is still open can show a saved draft as raw text until you close it.
+- **Coming from 0.7.0?** The line on stored data above is about 0.7.1. We did not check whether 0.7.0 can read what 0.8 saves, so go back to 0.7.0 only with the backup. What 0.7.1 changed is under Earlier versions.
+
 [Earlier versions](https://github.com/fatherdoctor/ha_codex/releases)

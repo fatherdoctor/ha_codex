@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+import integration_sync
 import worker_constants
 
 
@@ -177,6 +178,19 @@ class IntegrationStatusTests(unittest.TestCase):
         with patch.dict(server.state.tasks, {}, clear=True):
             self.assertEqual(self.client.get("/tasks", headers={"Authorization": "Bearer test-token"}).status_code, 200)
         self.assertEqual(self.state(), "ok")
+
+
+class UpdateNoticeTests(unittest.TestCase):
+    """After an app update, the owner learns that the integration's new parts wait for a restart."""
+
+    def test_each_update_notice_ties_new_sensors_to_the_restart(self):
+        """True for an integration the app updated, and for one that the owner keeps up to date."""
+        for action in ("updated", "foreign"):
+            with self.subTest(action=action):
+                result = integration_sync.SyncResult(action, "0.2.0", "0.1.0")
+                message = integration_sync.notice_for(result, "0.2.0")[2].lower()
+                for fact in ("sensors", "restart"):
+                    self.assertIn(fact, message)
 
 
 if __name__ == "__main__":
