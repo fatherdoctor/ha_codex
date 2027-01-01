@@ -20,7 +20,7 @@ from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
-import model_usage  # noqa: E402  (after test_server, which puts the worker folder on the path)
+import model_usage  # After test_server, which puts the worker folder on the path.
 
 WORKER = Path(__file__).resolve().parents[1]
 

@@ -8,7 +8,6 @@ test_live_exchange_more.py, which takes them from here, so that no test runs twi
 """
 
 import json
-import os
 import queue
 import tempfile
 import threading

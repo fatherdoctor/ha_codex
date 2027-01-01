@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
-import policy as protected_policy  # noqa: E402
+import policy as protected_policy
 
 WORKER = Path(__file__).resolve().parents[1]
 
