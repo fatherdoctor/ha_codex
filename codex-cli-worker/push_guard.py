@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """push_guard.py - refuse a push that carries a secret or a forbidden path. Exit 0 = clean, 1 = refused, 2 = error.
 
-Status: template (O4, 2026-10-14; names list KIT-GRD, 2026-10-23; more shapes, photo location and the shrink check
-KIT-SAFE, 2026-11-01; token values, fewer false refusals and long lines KIT-SAFE.f, 2026-11-02; YAML blocks, binary
-and UTF-16 files, escapes, photos by their bytes and names in paths KIT-XR-GUARD.f, 2026-11-11). Goes to guard/push_guard.py; installed as a
-pre-push hook (see templates/guard/README.md). Standard library only.
+The app runs it for each push Codex asks for (GitRunner.push in github_runner.py, by the `--push` route below). It also
+works as a git pre-push hook. Standard library only.
 
-What it reads. As the pre-push hook (`--pushed-refs`, the hook in templates/guard/README.md), the lines git gives
+What it reads. As the pre-push hook (`--pushed-refs`), the lines git gives
 the hook on standard input: one per ref the push sends (a branch that is not checked out, a tag, every ref of
 `--all` or `--tags`). A ref that is not a commit (a tag of a blob or a tree) is refused. For each other ref, the
 commits from what the remote has of that ref up to the sent commit; for a new ref, the commits the remote has on no
@@ -58,22 +56,21 @@ touched it left it. It scans for:
   - the household's own names: every entry in guard/names.txt (people, street, town; one per line; a line starting
     with `#`, or a ` #` after whitespace, starts a comment), matched as whole words, case-insensitive. The file
     lives next to this script, or `--names PATH`; with no file the check is off and the guard says so. The names
-    file itself (the one `--names` points at) is never scanned; keep it out of git (README, "Household names").
+    file itself (the one `--names` points at) is never scanned; keep it out of git.
     A listed word in a file's path is refused too.
 A YAML block scalar under a secret key (`wifi_password: |-` and the value on the next line) is judged as one line,
 and a line with \\u, \\U or \\x escapes is scanned as written and again with the escapes turned into characters
 (json.dumps writes an accented name that way).
 A file on the shrink list (guard/shrink.txt next to this script, or `--shrink PATH`; one repository path per line,
 `#` comments as in names.txt; no file = off) may not end the push under half its line count at the start when it had
-20 lines or more, nor be deleted: the trace of a truncating write that wiped a shared list (principles/
-change-control.md rule 11 is the same idea for live files). A deliberate cut is pushed with the list entry
-commented out for that one push, and the CHANGELOG says why.
+20 lines or more, nor be deleted: the trace of a truncating write that wiped a shared list. A deliberate
+cut is pushed with the list entry commented out for that one push, and the CHANGELOG says why.
 A line that must stay can carry `guard: allow` with a reason in the same line (a bare marker counts for nothing: the
 reason holds a word of three letters or more); the CHANGELOG says why.
 A line over 4,000 characters is scanned in overlapping pieces, so no shape can stall the hook on a minified file.
 
 The guard's verdict is its EXIT STATUS. Never chain it with something that ignores the status (a grep, `; git push`):
-principles/working-with-the-agent.md rule 9.
+a refused push would then go out.
 """
 import argparse
 import os
@@ -116,19 +113,19 @@ SHAPES = [
         r"^\s*(?:-\s*|export\s+)?['\"]?(?:[\w-]*(?:password|passwd|secret|api_key|apikey)|[\w-]+(?:token|pin|code))"
         r"['\"]?\s*(?::\s*" + _literal("a") + r"|=\s*" + _HAS_DIGIT + _literal("b") + r"|[:=]\s*['\"]"
         + _NOT_A_VALUE + _VAL + r"{4,})", re.I)),
-    # A bare code, pin or token key (KIT-SAFE.f F3): only a quoted value or four to eight digits is a literal;
+    # A bare code, pin or token key: only a quoted value or four to eight digits is a literal;
     # `code = m.group(1)`, `"code": code`, `pin: GPIO18` and `Code: revert the PR` are not.
     ("literal secret", re.compile(
         r"^\s*(?:-\s*|export\s+)?['\"]?(?:code|pin|token)['\"]?\s*[:=]\s*(?:['\"]" + _NOT_A_VALUE + _VAL
         + r"{4,}|\d{4,8}(?![\w.]))", re.I)),
-    # The password kinds anywhere on the line (KIT-SAFE, from the 2026-10-31 sweep: JSON, flow maps, URLs and prose
-    # all went through): a quoted value, or an unquoted one with a digit in it (`the NUT password: they stay` and
+    # The password kinds anywhere on the line (JSON, flow maps, URLs and prose can hold one mid-line): a
+    # quoted value, or an unquoted one with a digit in it (`the NUT password: they stay` and
     # `"password": password}` are words, not values). One finding per kind per line. A longer key counts
-    # (`{"wifi_password": "..."}`, `mqtt_password: ...` mid-line; KIT-SAFE.fc, KIT-SAFE.f2).
+    # (`{"wifi_password": "..."}`, `mqtt_password: ...` mid-line).
     ("literal secret", re.compile(
         r"\b[\w-]{0,40}?(?:password|passwd|pwd)['\"]?\s*[:=]\s*(?:['\"]" + _NOT_A_VALUE + r"[^\s'\"{},]{4,}|" + _HAS_DIGIT
         + _literal("c", r"[^\s'\"{},()\[\]]") + r")", re.I)),
-    # Token and key kinds anywhere on the line (KIT-SAFE.f F2: `{"token": "..."}`, `{"api_key": "..."}` mid-line,
+    # Token and key kinds anywhere on the line (`{"token": "..."}`, `{"api_key": "..."}` mid-line,
     # `auth_token: <32 hex>`): a quoted value of 8 or more with a digit, or an unquoted one of 16 or more.
     ("literal secret", re.compile(
         r"\b(?:token|api_key|apikey|secret|auth_token|access_token|refresh_token|client_secret)['\"]?\s*[:=]\s*"
@@ -138,7 +135,7 @@ SHAPES = [
     ("literal secret", re.compile(
         r"(?:token|key|secret|auth)[\w-]{0,40}['\"]?\s*[:=]\s*['\"]?[0-9a-fA-F]{32,}(?![0-9A-Za-z])",
         re.I)),
-    # A URL's user:password@; the scheme is bounded so a long run of letters cannot make it backtrack (F1).
+    # A URL's user:password@; the scheme is bounded so a long run of letters cannot make it backtrack.
     ("literal secret", re.compile(
         r"\b[a-z][a-z0-9+.-]{0,30}://[^\s/:@]{1,200}:" + _NOT_A_VALUE + r"[^\s/@]{3,200}@", re.I)),
     ("literal secret", re.compile(r"\b(?:password|passcode|passphrase)\s+(?:is|was)\s*:?\s*['\"`]?(?=\S*\d)\S{4,}",
@@ -148,22 +145,22 @@ SHAPES = [
         r"\s*[:=]?\s*['\"`]?\d{4,8}(?![-:/\d]|\.\d)", re.I)),
     ("api key", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{36,}\b")),
     ("api key", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{50,}")),
-    # The digit lookahead is bounded so a long run of `sk-sk-sk-` stays linear (F1).
+    # The digit lookahead is bounded so a long run of `sk-sk-sk-` stays linear.
     ("api key", re.compile(r"\bsk-(?=[A-Za-z0-9_-]{0,80}\d)[A-Za-z0-9_-]{20,}")),
     ("api key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),  # an AWS access key id
     ("literal secret", re.compile(r"\bAuthorization:\s*Basic\s+[A-Za-z0-9+/]{12,}={0,2}", re.I)),
     ("long hex", re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{40,}(?![0-9A-Za-z])")),
     ("phone", re.compile(r"(?<![\w.])(\+\d{1,3}[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?![\w.])")),
     ("phone", re.compile(r"(?<![\w+.-])\+[1-9]\d{9,14}(?![\w.])")),
-    # Ten bare digits only after a phone word (F5): alone they are as often a datestamp, a model or a firmware number.
+    # Ten bare digits only after a phone word: alone they are as often a datestamp, a model or a firmware number.
     ("phone", re.compile(r"\b(?:call|phone|tel|text|cell|mobile|sms|fax|number)\b[^\w\n]{0,4}(?<![\w.+-])"
                          r"[2-9]\d{2}[2-9]\d{6}(?![\w.-])", re.I)),
 ]
 # Masked before the shapes are tried (the rest of the line is still scanned): a full commit id in a GitHub link, an
 # Actions step pinned to a commit (the safe way to use an action; a tag can be moved), a 40-hex value under a key
 # that names a commit or ref (`"repo_commit": ...`, `"live_export": ...`), and a 64-hex value under a key that names
-# a digest (`"sha256": ...`): a data file of checksums cannot carry an allow mark per line (F3).
-# The key that may carry a masked value (KIT-SAFE.fc R1): the key word stands alone in it (`repo_commit`, `live_export`,
+# a digest (`"sha256": ...`): a data file of checksums cannot carry an allow mark per line.
+# The key that may carry a masked value: the key word stands alone in it (`repo_commit`, `live_export`,
 # `commit_sha`, `sha256`; not `refresh_`, `shared_`, `hashed_`) and nothing in the key names a secret (`export_token`,
 # `api_key_ref`, `commit_token` are not masked). Bounded, so a long run of word characters stays linear.
 _HEX_KEY = r"(?<![\w-])(?![\w-]{0,40}?(?:token|secret|key|pass|pwd|auth|cred))[\w-]{0,40}?(?<![a-z])"
@@ -176,30 +173,30 @@ HEX_EXCEPTIONS = [
                r"(?:sha256:)?)[0-9a-f]{64}(?![0-9a-fA-F])", re.I),
 ]
 # A longer line (a minified file, a base64 blob, a data URL) is scanned in pieces of this many characters that
-# overlap by OVERLAP, so no shape's work grows with the square of the line (F1) and nothing past the cut is skipped.
+# overlap by OVERLAP, so no shape's work grows with the square of the line and nothing past the cut is skipped.
 LONG_LINE = 4000
 OVERLAP = 300
 IMAGE_EXT = re.compile(r"\.(jpe?g|png|tiff?|heic|heif|webp)$", re.I)
 SHRINK_FILE = "shrink.txt"
 BINARY_FILE = "binary.txt"
-# A path item whose third slot is BINARY is a file git calls binary that the guard could not read as text (KIT-XR-GUARD
-# F2): its bytes are looked at in scan (a photo by its bytes, F4; anything else of an unknown kind is refused).
+# A path item whose third slot is BINARY is a file git calls binary that the guard could not read as text:
+# its bytes are looked at in scan (a photo is known by its bytes; anything else of an unknown kind is refused).
 BINARY = type("Binary", (), {"__repr__": lambda self: "BINARY"})()
-# Containers the guard knows by their first bytes (F4: a photo renamed photo.dat is still a photo).
+# Containers the guard knows by their first bytes (a photo renamed photo.dat is still a photo).
 _IMAGE_MAGIC = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"II*\x00", b"MM\x00*")
 _HEIF_BRANDS = (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif")
 # Binary kinds that hold no text to leak (fonts, GIF, icons): passed without a finding.
 _SAFE_MAGIC = (b"wOFF", b"wOF2", b"\x00\x01\x00\x00", b"OTTO", b"GIF87a", b"GIF89a", b"\x00\x00\x01\x00")
-# A YAML key that names a secret, set to a block scalar (`wifi_password: |-`); its value is on the next lines (F1).
+# A YAML key that names a secret, set to a block scalar (`wifi_password: |-`); its value is on the next lines.
 # YAML allows node properties between the colon and the block indicator: a tag (`!`, `!!str`, `!<tag:...>`, `!foo`)
-# and an anchor (`&a`), in either order (KIT-PUBr.f.pr2 F3). A named local tag (`!secret`, `!vault`) is kept with
+# and an anchor (`&a`), in either order. A named local tag (`!secret`, `!vault`) is kept with
 # the value, so the line shapes still treat it as a reference; a non-specific or standard tag and an anchor are not.
 _BLOCK_KEY = re.compile(
     r"^(?P<indent>\s*(?:-\s+)?)(?P<key>['\"]?(?:[\w-]*(?:password|passwd|secret|api_key|apikey)|[\w-]*(?:token|pin|code))"
     r"['\"]?\s*:)\s*(?P<props>(?:(?:!\S*|&\S+)\s+){0,2})[|>][1-9+-]{0,2}\s*(?:#.*)?$", re.I)
 _NAMED_TAG = re.compile(r"(?<!\S)![A-Za-z][\w-]*(?!\S)")
 YAML_EXT = re.compile(r"\.ya?ml$", re.I)
-# The escapes JSON, YAML and most languages write for a character (F3): é, \U0001f600, \x41.
+# The escapes JSON, YAML and most languages write for a character: é, \U0001f600, \x41.
 _ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})|\\x([0-9a-fA-F]{2})")
 
 
@@ -216,7 +213,7 @@ def is_image(data):
 
 
 def decode_text(data):
-    """The text of a file git calls binary, or None when it is not text the guard can read (F2). A byte-order mark
+    """The text of a file git calls binary, or None when it is not text the guard can read. A byte-order mark
     names UTF-8, UTF-16 or UTF-32; without one, NUL bytes in a UTF-16 or UTF-32 pattern are tried as those, and a file
     with no NUL byte is UTF-8 (Latin-1 when it is not valid UTF-8, as git itself shows it)."""
     if data is None:
@@ -245,7 +242,7 @@ def decode_text(data):
 
 # Characters that print as nothing: a byte-order mark (U+FEFF, also at the start of a UTF-8 file that git reads as
 # text), zero-width spaces and joiners, a soft hyphen. One before `alarm_pin` stops a line-start shape from matching,
-# so each line is also judged with them removed (KIT-PUBr.f.pr2 F2).
+# so each line is also judged with them removed.
 _INVISIBLE = re.compile("[\u00ad\u180e\u200b-\u200f\u2060-\u2064\ufeff]")
 
 
@@ -255,7 +252,7 @@ def visible(text):
 
 
 # What YAML reads as a line break. A bare carriage return is one, so a block key and its value can share one line
-# of the diff (KIT-PUBr.f.pr F2).
+# of the diff.
 _YAML_BREAK = re.compile("\r\n|[\r\x85\u2028\u2029]")
 
 
@@ -263,7 +260,7 @@ def block_values(text):
     """(lineno, joined, key_lineno) for each YAML block scalar under a secret key: the key and the first line of its
     value as one line (`wifi_password: <value>`), numbered as the line of the file that holds the value, so the line
     shapes judge it with their usual exceptions (a `!secret` reference, a placeholder, a variable). key_lineno is the
-    line that holds the key: a change to the key alone makes an old value a secret (KIT-PUBr.f.pr2 F1), so a caller
+    line that holds the key: a change to the key alone makes an old value a secret, so a caller
     judges the pair when either line is new. Lines start at 1. The key and the value are found on YAML's own lines,
     which a bare carriage return also ends, after the characters that print as nothing are removed."""
     lines = [(n, visible(piece)) for n, line in enumerate(text_lines(text), 1) for piece in _YAML_BREAK.split(line)]
@@ -303,7 +300,7 @@ def has_gps(data):
     in a WebP EXIF chunk (8 bytes after its name), or as a TIFF file. A damaged block is treated as no GPS; the point is phones' default location tags, not a forensic tool."""
     starts = [i + 6 for i in _find_all(data, b"Exif\x00\x00")]
     starts += [i + 4 for i in _find_all(data, b"eXIf")]
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":  # a WebP EXIF chunk holds the TIFF header bare (F4)
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":  # a WebP EXIF chunk holds the TIFF header bare
         starts += [i + 8 for i in _find_all(data, b"EXIF")]
     if data[:4] in (b"II*\x00", b"MM\x00*"):
         starts.append(0)
@@ -357,7 +354,7 @@ def load_names(path):
     return [re.compile(r"(?<!\w)" + re.escape(e) + r"(?!\w)", re.I) for e in entries]
 
 
-# core.quotePath=false: git writes a path with a non-ASCII letter as it is, not as "caf\303\251.md" (KIT-GUARD-FIX4).
+# core.quotePath=false: git writes a path with a non-ASCII letter as it is, not as "caf\303\251.md".
 # Paths are read as UTF-8 whatever the locale (a hook may run under LANG=C); a byte that is not UTF-8 survives as a
 # surrogate and goes back to git unchanged.
 GIT = ["git", "-c", "core.quotePath=false"]
@@ -365,7 +362,7 @@ GIT = ["git", "-c", "core.quotePath=false"]
 
 def git(repo, *args):
     # Bytes first, then decoded: text mode would turn a bare carriage return into a new line, and the part of an
-    # added line after it would lose its `+` mark and go unscanned (KIT-PUBr F3).
+    # added line after it would lose its `+` mark and go unscanned.
     out = subprocess.run([*GIT, "-C", repo, *args], capture_output=True, check=True).stdout
     return out.decode("utf-8", "surrogateescape")
 
@@ -373,14 +370,14 @@ def git(repo, *args):
 def text_lines(text):
     """The lines of a text, split on \n only (a Windows \r\n ending loses its \r). str.splitlines() also splits on
     a bare \r and other separators, which would show a line the way an editor does but number it wrongly; scan()
-    looks at each piece between those separators instead (KIT-PUBr F3)."""
+    looks at each piece between those separators instead."""
     lines = text.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
-# Characters that an editor or `cat` may show as a line break inside one line of the file (KIT-PUBr F3).
+# Characters that an editor or `cat` may show as a line break inside one line of the file.
 LINE_SEPARATORS = re.compile("[\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
 
 
@@ -421,7 +418,7 @@ def unquote_path(text):
 
 def range_args(rng):
     """The range as git arguments. The remote in `<tip> --not --remotes=<remote>` is one argument even with a space in
-    it (the hook's $1 is a URL or path when the remote has no name; KIT-GUARD-FIX4); a range given by hand is split
+    it (the hook's $1 is a URL or path when the remote has no name); a range given by hand is split
     on spaces."""
     tip, marker, remote = rng.partition(NOT_ON + "=")
     if marker and tip and " " not in tip:
@@ -459,16 +456,16 @@ def resolve_range(repo, rng, remote=None):
 
 def pushed_ranges(repo, remote, lines):
     """The ranges a push sends, from the lines git gives a pre-push hook on standard input
-    (`<local ref> <local sha> <remote ref> <remote sha>`, one per ref; KIT-PUBr F2). A push of another branch, of a
+    (`<local ref> <local sha> <remote ref> <remote sha>`, one per ref). A push of another branch, of a
     tag, `--all` or `--tags` sends refs that are not the checked-out branch, so each line is scanned on its own:
       - a delete (local sha all zeros) sends nothing;
       - an update of a ref the remote has, at a commit this clone holds: `<remote sha>..<local sha>`;
       - a new ref, or a remote commit this clone does not hold (a force push): the commits the remote has not got,
         `<local sha> --not --remotes=<remote>` (a remote given as a URL or path matches no branch: all of history);
       - a ref that is not a commit when its tags are peeled (a tag of a blob or a tree): no range; it goes to
-        `refused` as (ref, None, kind), because the guard reads commits (KIT-PUBr.f.pr F1);
+        `refused` as (ref, None, kind), because the guard reads commits;
       - an annotated tag: its tag object, and any tag it points through, goes to `tags`, so the caller scans the
-        tag message; a tag of a commit the remote already has still sends that message (KIT-PUBr.f.pr3 F2).
+        tag message; a tag of a commit the remote already has still sends that message.
     Returns (ranges, refused, tags)."""
     out, refused, tags = [], [], []
     for line in lines:
@@ -494,7 +491,7 @@ def pushed_ranges(repo, remote, lines):
 
 
 def hook_lines(repo, remote, refs):
-    """The by-hand route (KIT-PUBr.f.pr3 F1): the lines a pre-push hook would get for `git push <remote> <refs>`, and
+    """The by-hand route: the lines a pre-push hook would get for `git push <remote> <refs>`, and
     the refspecs that push exactly those objects. A ref is a branch or tag name, `HEAD`, or `<src>:<dst>`; a leading
     `+` forces. Each source is resolved to its object id now, so the push sends what was checked, not the branch
     checked out and not a commit made later. The remote's side of each ref is read with ls-remote.
@@ -582,7 +579,7 @@ def changes(repo, rng):
             except (FileNotFoundError, IsADirectoryError):
                 yield path, None, None
                 continue
-            # Read as bytes, so a UTF-16 file is decoded and a file that is not text is looked at (F2).
+            # Read as bytes, so a UTF-16 file is decoded and a file that is not text is looked at.
             text = None if is_image(data) else decode_text(data)
             yield path, None, (BINARY if text is None else None)
             if text is None:
@@ -604,25 +601,25 @@ def changes(repo, rng):
         for item in _commit_changes(repo, commit):
             key = (item[0], item[2])
             if item[2] is BINARY or (item[2] is None and IMAGE_EXT.search(item[0])):
-                key += (commit,)  # every version of a photo or a binary file is pushed, so each is read (F3)
+                key += (commit,)  # every version of a photo or a binary file is pushed, so each is read
             if key not in seen:  # the same path or line in several commits is scanned once
                 seen.add(key)
                 yield item if item[2] is not None else (item[0], commit, None)
 
 
-# A signed tag's signature: one armored block at the very end of the message, holding base64 lines only
-# (KIT-PUBr.f.pr4 F2). Text a person can type into a message never matches it, so it cannot end the scan early.
+# A signed tag's signature: one armored block at the very end of the message, holding base64 lines only.
+# Text a person can type into a message never matches it, so it cannot end the scan early.
 TAG_SIGNATURE = re.compile(r"(?:\A|\n)-----BEGIN (PGP SIGNATURE|SSH SIGNATURE|SIGNED MESSAGE)-----\n"
                            r"[A-Za-z0-9+/=\n]*-----END \1-----\n?\Z")
 
 
 def message_lines(repo, sha, kind):
     """(label, lineno, line) for each line of a commit's or an annotated tag's message. The message travels with the
-    push like a file does, so it is scanned with the same shapes (KIT-PUBr.f.pr3 F2). The label stands in for a path:
+    push like a file does, so it is scanned with the same shapes. The label stands in for a path:
     `commit 1a2b3c4d5e6f message`. The header (tree, parents, author and committer names) is not scanned: the
     owner's own name is on the names list and on every commit. A commit's signature is in its header, so the whole
     commit message is scanned. A signed tag's signature ends its message; only a well-formed block at the end is left
-    out (TAG_SIGNATURE). A signature marker anywhere else is text like any other line (KIT-PUBr.f.pr4 F2)."""
+    out (TAG_SIGNATURE). A signature marker anywhere else is text like any other line."""
     raw = git(repo, "cat-file", kind, sha)
     _, _, body = raw.partition("\n\n")
     if kind == "tag":
@@ -638,7 +635,7 @@ MAX_TAG_DEPTH = 20
 def tag_objects(repo, sha):
     """The annotated tag objects a ref points through, outermost first (a tag of a tag gives two); none for a commit.
     A chain longer than MAX_TAG_DEPTH raises ValueError, so the push is refused: git sends every tag in the chain,
-    and a tag the guard has not read must not go through (KIT-PUBr.f.pr4 F3)."""
+    and a tag the guard has not read must not go through."""
     out = []
     while git(repo, "cat-file", "-t", sha).strip() == "tag":
         if len(out) == MAX_TAG_DEPTH:
@@ -666,7 +663,7 @@ def _commit_changes(repo, commit):
 
 def _binary_paths(repo, base, commit):
     """The paths git shows as binary between base and commit (numstat `-`): a UTF-16 file, a photo, or a text file
-    a .gitattributes `-diff` hides. Their lines never reach the text diff, so their bytes are read instead (F2)."""
+    a .gitattributes `-diff` hides. Their lines never reach the text diff, so their bytes are read instead."""
     out, fields = set(), git(repo, "diff", "--numstat", "-z", "--no-renames", "--no-textconv", "--no-ext-diff",
                              base, commit).split("\0")
     for record in fields:
@@ -694,7 +691,7 @@ def _diff_changes(repo, base, commit):
     # Paths from --name-only, so an empty new file (no hunk) is still seen.
     paths = git_paths(repo, "diff", "--name-only", "--diff-filter=ACMR", base, commit)
     binary = _binary_paths(repo, base, commit) & set(paths)
-    added, texts = {}, {}  # path -> {lineno: line}; path -> its text at the commit (read for a YAML block, F1)
+    added, texts = {}, {}  # path -> {lineno: line}; path -> its text at the commit (read for a YAML block)
     for path in paths:
         if path in binary:
             text, numbers = _decoded_lines(repo, base, commit, path)
@@ -716,16 +713,16 @@ def _diff_changes(repo, base, commit):
         if text is None:
             text = decode_text(git_bytes(repo, "show", f"{commit}:{path}")) or ""
         for n, joined, key_n in block_values(text):
-            if n in lines or key_n in lines:  # a new value, or an old value under a changed key (pr2 F1)
+            if n in lines or key_n in lines:  # a new value, or an old value under a changed key
                 yield path, n, joined
 
 
 def _text_diff(repo, base, commit, added):
     """(path, lineno, line) for each line the text diff adds; each is also recorded in added[path]."""
     # A `+++ ` line is a file header only between a `diff ` line and that file's first hunk: inside a hunk it is an
-    # added line that starts with `++ ` (KIT-GUARD-FIX3), which must not end the file or rename it.
+    # added line that starts with `++ `, which must not end the file or rename it.
     # No textconv or external diff: a local diff driver must not change what is scanned. The prefixes are set here,
-    # so a preference such as diff.noprefix or diff.mnemonicPrefix cannot hide every path (KIT-PUBr.f.pr F3).
+    # so a preference such as diff.noprefix or diff.mnemonicPrefix cannot hide every path.
     path, n, header = None, 0, False
     for line in git(repo, "diff", "--no-color", "--no-textconv", "--no-ext-diff", "--no-relative", "--src-prefix=a/",
                     "--dst-prefix=b/", "--unified=0", base, commit).split("\n"):
@@ -755,13 +752,13 @@ def scan(items, names=(), names_path=None, read=None, notes=None, binary_ok=()):
     long_lines = 0
     for path, n, line in items:
         if line is None or line is BINARY:
-            if path != names_path and any(rx.search(path) for rx in names):  # F5: a listed word in a file name
+            if path != names_path and any(rx.search(path) for rx in names):  # a listed word in a file name
                 findings.append((path, None, "household name in the path"))
             if any(p.search(path) for p in FORBIDDEN_PATHS):
                 findings.append((path, None, "forbidden path"))
             elif read and (IMAGE_EXT.search(path) or line is BINARY):
-                # F3: as the commit that touched it left it (n), not at the tip: a copy stripped in a later commit
-                # does not take the first one out of the pushed history. A photo is known by its bytes too (F4).
+                # Read as the commit that touched it left it (n), not at the tip: a copy stripped in a later commit
+                # does not take the first one out of the pushed history. A photo is known by its bytes too.
                 data = read(path, n) if n else read(path)
                 if data and (IMAGE_EXT.search(path) or is_image(data)):
                     if has_gps(data):
@@ -773,18 +770,18 @@ def scan(items, names=(), names_path=None, read=None, notes=None, binary_ok=()):
         split_line = bool(LINE_SEPARATORS.search(line))
         if ALLOW_RX.search(line) and not split_line:
             continue
-        # F3: an escaped character (`"password"`, a name as json.dumps writes it) is scanned as its character too.
+        # An escaped character (`"password"`, a name as json.dumps writes it) is scanned as its character too.
         variants = [line]
         if "\\" in line:
             plain = unescape(line)
             if plain != line:
                 variants.append(plain)
-        # F3 (KIT-PUBr): a bare carriage return or another separator inside the line starts what an editor shows as
+        # A bare carriage return or another separator inside the line starts what an editor shows as
         # a new line; each piece is judged on its own, so a key at the start of a piece is still at a line start.
         for text in list(variants):
             if LINE_SEPARATORS.search(text):
                 variants.extend(piece for piece in LINE_SEPARATORS.split(text) if piece and piece not in variants)
-        # pr2 F2: a byte-order mark or a zero-width character in front of a key hides it from the line-start shapes.
+        # A byte-order mark or a zero-width character in front of a key hides it from the line-start shapes.
         variants.extend(v for v in (visible(text) for text in list(variants)) if v not in variants)
         if split_line:  # an allow marker covers only the piece it is in, not the pieces shown as other lines
             variants = [text for text in variants if not ALLOW_RX.search(text)]
@@ -824,7 +821,7 @@ def main(argv=None):
                          "scan each one (the hook mode)")
     ap.add_argument("--push", nargs="+", metavar=("REMOTE", "REF"),
                     help="the by-hand route: check exactly what pushing these refs to REMOTE sends, the same way the "
-                         "hook does, and push those commits only when the check is clean (KIT-PUBr.f.pr3 F1)")
+                         "hook does, and push those commits only when the check is clean")
     ap.add_argument("--names", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), NAMES_FILE),
                     help="household names file; default names.txt next to this script")
     ap.add_argument("--shrink", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), SHRINK_FILE),
@@ -873,10 +870,10 @@ def main(argv=None):
         return 1
     print("push_guard: clean")
     if push_specs:
-        # The objects checked above, by their ids, so a commit made after the check is not sent (pr3 F1).
+        # The objects checked above, by their ids, so a commit made after the check is not sent.
         # --no-verify: this route is for a computer that cannot run the hook, and the check has just run.
         # --no-follow-tags and --recurse-submodules=no: push.followTags would add annotated tags, and
-        # push.recurseSubmodules other repositories, that the check did not read (KIT-PUBr.f.pr4 F1).
+        # push.recurseSubmodules other repositories, that the check did not read.
         r = subprocess.run([*GIT, "-C", a.repo, "push", "--no-verify", "--no-follow-tags", "--recurse-submodules=no",
                             a.remote, *push_specs])
         return 0 if r.returncode == 0 else 2
