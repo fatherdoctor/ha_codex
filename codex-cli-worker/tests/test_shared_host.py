@@ -18,12 +18,12 @@ from unittest.mock import Mock, patch
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
 # isort: split
-import approvals
+import approvals  # noqa: F401  (test_shared_host_third.py uses it from here)
 import codex_host
 import hass_mcp
 import remote_host
 import remote_host_parts
-import websocket
+import websocket  # noqa: F401  (test_shared_host_third.py uses it from here)
 import worker_constants
 
 SOCKET = Path("/kept/app-server-control/app-server-control.sock")

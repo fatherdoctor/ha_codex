@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import base64
-import io
 import json
 import tempfile
 import unittest
@@ -185,7 +184,7 @@ class ServerLifecycleAndRouteTests(unittest.TestCase):
 
     def test_create_task_start_failure_advances_queue(self) -> None:
         """If start_background_task fails in create_task while another message is queued, the queue advances."""
-        with patch.object(server, "start_background_task") as runner:
+        with patch.object(server, "start_background_task"):
             first = self.client.post("/tasks", json={"prompt": "Busy"}, headers=AUTH_HEADERS)
             self.assertEqual(first.status_code, 200)
             busy_id = first.get_json()["task_id"]

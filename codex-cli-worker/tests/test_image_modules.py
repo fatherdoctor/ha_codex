@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 WORKER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WORKER))
 
-import ha_ws  # noqa: E402
+import ha_ws
 
 
 def root_copies(dockerfile):

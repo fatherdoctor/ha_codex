@@ -1,13 +1,11 @@
 """Regression checks for scheduled runs."""
 from datetime import datetime
 from html.parser import HTMLParser
-import importlib.util
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 from unittest.mock import patch
 
@@ -94,7 +92,7 @@ class ReviewStoreTests(unittest.TestCase):
         self.assertFalse(self.store.schedules())
 
     def test_busy_after_reservation_preserves_one_off_and_retries(self):
-        item = self.store.save(proposal(spec={'kind':'once','at':NOW+60}), owner=True, now=NOW)
+        self.store.save(proposal(spec={'kind':'once','at':NOW+60}), owner=True, now=NOW)
         worker = FakeWorker(); engine = scheduling.Engine(self.store, worker)
         with patch.object(worker, 'submit', side_effect=scheduling.Busy('race')): engine.tick(NOW+61)
         current = self.store.schedules()[0]
