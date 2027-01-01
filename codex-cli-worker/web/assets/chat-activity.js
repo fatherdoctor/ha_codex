@@ -212,6 +212,15 @@ function wordsBox(turn, latest, answered) {
   return box;
 }
 /**
+ * Put the end of the chat in view and keep the height that it was drawn for. The chat area can grow and then shrink
+ * before the observer in chat-unread.js runs, and that one compares only with the height it knows.
+ */
+function showChatEnd() {
+  const area = $("messages");
+  area.scrollTop = area.scrollHeight;
+  messagesHeight = area.clientHeight;
+}
+/**
  * Show these words in the box. The blocks that did not change stay as they are, so only the end of a growing answer is
  * drawn again. The chat follows the words when its end was in view; else its scroll position stays.
  */
