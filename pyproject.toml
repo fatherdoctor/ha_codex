@@ -1,0 +1,6 @@
+[tool.ruff]
+required-version = "==0.17.8"
+extend-exclude = ["guard"]
+
+[tool.ruff.lint]
+select = ["F401", "F811", "F821", "F841", "E9", "B006", "RUF100"]
