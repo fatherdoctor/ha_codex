@@ -74,6 +74,12 @@ CORRECTION_INPUT = (
 )
 
 
+def correction_stale(task: dict[str, Any], corrects_turn_id: Any) -> bool:
+    """Whether a request names a message to correct that is not in this chat; a request that names none is fine."""
+    return corrects_turn_id is not None and all(
+        item.get("turn_id") != corrects_turn_id for item in task_store.task_turns(task))
+
+
 def correction_input(turns: Any, corrects_turn_id: str | None, text: str) -> str:
     """Return what Codex gets: a correction says what it is and quotes its source; other text stays as it is."""
     if not corrects_turn_id:
@@ -441,7 +447,7 @@ class MessageQueue:
         task_id: str, title: str, message: str, settings: dict[str, Any],
         uploads: list[tuple[Any, bytes]], *, new_chat: bool, answers_turn_id: str = "",
         permission_mode: str = "default", sent_during_turn_id: str = "", command: str | None = None,
-        corrects_turn_id: str = "", correction_id: str = "",
+        corrects_turn_id: str = "",
     ) -> tuple[Response, int]:
         """Hold a message until its chat is free and there is a place for it (start_next_queued).
 
@@ -476,8 +482,6 @@ class MessageQueue:
             entry["command"] = command
         if corrects_turn_id:
             entry["corrects_turn_id"] = corrects_turn_id
-        if correction_id:
-            entry["correction_id"] = correction_id
         try:
             entry["prompt_attachments"] = self._store_uploads(task_id, entry["turn_id"], uploads)
             queue.append(entry)
@@ -560,8 +564,6 @@ class MessageQueue:
         # A correction that waited keeps its reference: the turn it starts is marked as the correction of that message.
         if entry.get("corrects_turn_id"):
             turn["corrects_turn_id"] = entry["corrects_turn_id"]
-        if entry.get("correction_id"):
-            turn["correction_id"] = entry["correction_id"]
         try:
             turn["execution_settings"] = self._resolve_chat_settings(settings, self._read_options())
         except ValueError:
@@ -649,8 +651,6 @@ class MessageQueue:
         if payload.get("choice") is not None:
             return jsonify({"ok": False, "error": STEER_BLOCKED_CHOICE}), 409
         corrects = payload.get("corrects_turn_id")
-        if corrects is not None and (not isinstance(corrects, str) or not corrects.strip()):
-            return jsonify({"ok": False, "error": "corrects_turn_id must be the id of a message in this chat"}), 400
         has_text, has_queue = "text" in payload, "queue_id" in payload
         if has_text == has_queue:
             return jsonify({"ok": False, "error": "steer takes either the text or a queue_id with its revision"}), 400
@@ -696,11 +696,8 @@ class MessageQueue:
                     return jsonify({"ok": False, "error": STEER_TURN_REQUIRED}), 409
                 if turn.get("command"):
                     return jsonify({"ok": False, "error": STEER_BLOCKED_COMMAND}), 409
-                # A correction names the message it corrects; the reference is checked in this chat, the one selected.
-                if corrects is not None:
-                    corrects = corrects.strip()
-                    if corrects not in {item.get("turn_id") for item in task.get("turns") or []}:
-                        return jsonify({"ok": False, "error": CORRECTION_STALE_TURN}), 409
+                if correction_stale(task, corrects):
+                    return jsonify({"ok": False, "error": CORRECTION_STALE_TURN}), 409
                 mode = self._exchange_mode(task)
                 if (mode != self._parse_permission_mode({}, task) or payload.get("permission_mode", mode) != mode
                         or turn.get("permission_mode", mode) != mode

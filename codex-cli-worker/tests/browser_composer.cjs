@@ -10,9 +10,103 @@ const cases = [
   {width: 1280, height: 900, touch: true, state: 'delivered to the running turn'},
 ];
 
+// A correction goes out with the buttons of the box: as a follow-up of an idle chat, by Queue and by Send now.
+const CORRECTIONS = [
+  {name: 'follow-up', working: [], button: '#send', marked: false}, // The mock adds no new exchange to mark.
+  {name: 'Queue', working: ['chat-a'], button: '#send', marked: true},
+  {name: 'Send now', working: ['chat-a'], button: '#steer-send', marked: true},
+];
+const DELIVERED = 'delivered to the running turn';
+
+/** One way to send a correction: Cancel, a chat switch, a reload, a refusal, and then the accepted send. */
+async function checkCorrection(browser, {name, working, button, marked}) {
+  const page = await browser.newPage({viewport: {width: 1280, height: 900}});
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const worker = new MockWorker();
+  worker.reset(working);
+  worker.deliveries = [];
+  const bodies = [];
+  const send = worker.send.bind(worker);
+  worker.send = (id, body) => {
+    bodies.push(body);
+    const answer = send(id, body);
+    if (answer.status === 'in_queue') worker.queue.at(-1).corrects_turn_id = body.corrects_turn_id;
+    return answer;
+  };
+  worker.deliver = (route, id, body) => {
+    bodies.push(body);
+    worker.deliveries.push({task_id: id, ...body, state: DELIVERED});
+    return route.fulfill({json: {ok: true, ...body, state: DELIVERED}});
+  };
+  await page.route(/\/preview\/tasks(\?|\/)/, route => worker.answer(route));
+  const loaded = id => page.waitForFunction(
+    chat => state.catalog && state.task?.task_id === chat && !state.loading && !state.busy, id);
+  const open = async id => {
+    await page.evaluate(chat => selectChat(chat), id);
+    await loaded(id);
+  };
+  const shows = async (text, correcting, when) => assert.deepEqual(
+    [await page.locator('#message').inputValue(), await page.locator('#correction-line').isVisible()],
+    [text, correcting], `${name}: ${when}`);
+  const correct = page.locator('#messages .correct-button').first();
+  const [before, original, revised] = ['A text that was there', 'Message of chat-a', 'The corrected message'];
+
+  await page.goto('http://127.0.0.1:9137/preview/');
+  await page.waitForFunction(() => state.catalog && state.chats.length === 3);
+  await open('chat-a');
+  await page.locator('#message').fill(before);
+  await correct.click();
+  await shows(original, true, 'the box holds the text to correct');
+  await page.locator('#correction-cancel').click();
+  await shows(before, false, 'Cancel brings the earlier text back');
+
+  await correct.click();
+  await page.locator('#message').fill(revised);
+  await open('chat-b');
+  await shows('', false, 'another chat has no correction');
+  await open('chat-a');
+  await shows(revised, true, 'the correction is kept on a chat switch');
+  await page.reload();
+  await loaded('chat-a');
+  await shows(revised, true, 'the correction is kept on a reload');
+
+  await page.route(/\/preview\/tasks\/chat-a\/(continue|steer)$/, route => route.fulfill(
+    {status: 409, json: {ok: false, error: 'The message is not in this chat.'}}), {times: 1});
+  await page.locator(button).click();
+  await page.locator('#error').filter({hasText: 'The message is not in this chat.'}).waitFor();
+  await shows(revised, true, 'a refusal keeps the correction');
+  assert.equal(bodies.length, 0, `${name}: nothing was accepted so far`);
+
+  await page.locator(button).click();
+  await page.waitForFunction(text => document.querySelector('#message').value === text &&
+    document.querySelector('#correction-line').hidden, before);
+  await shows(before, false, 'the earlier text is back after the send');
+  assert.deepEqual(bodies.map(body => [body.message ?? body.text, body.corrects_turn_id]), [[revised, '0'.repeat(32)]],
+    `${name}: one message names the one it corrects`);
+  if (marked) await page.locator('#messages .correction-label').waitFor();
+
+  // Only the plain message can be corrected: not the answer to its question, and not a slash command.
+  await loaded('chat-a');
+  assert.equal(await page.evaluate(() => {
+    const turns = [
+      {message: 'Turn on a lamp', status: 'waiting_for_input', question: 'Which lamp do you mean?'},
+      {message: 'The porch lamp', status: 'completed', summary: 'Done'},
+      {message: '/compact', command: 'compact', status: 'completed', summary: 'Done'},
+    ].map((turn, index) => ({turn_id: String(index).repeat(32), ...turn}));
+    state.task = {...state.task, status: 'completed', turns, queued_message: null};
+    renderTask(true);
+    return document.querySelectorAll('#messages .correct-button').length;
+  }), 1, `${name}: messages that can be corrected`);
+  assert.deepEqual(errors, [], `${name}: page errors`);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch({executablePath: process.env.BROWSER_EXECUTABLE});
   try {
+    for (const item of CORRECTIONS) await checkCorrection(browser, item);
     for (const {width, height, touch, state: outcome} of cases) {
       const page = await browser.newPage({viewport: {width, height}, hasTouch: touch});
       page.setDefaultTimeout(8000);

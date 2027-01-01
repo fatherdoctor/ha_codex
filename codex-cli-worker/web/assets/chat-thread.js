@@ -248,6 +248,10 @@ const STEER_STATE_LABELS = {
   refused: "Not delivered to the running turn",
   unconfirmed: "Delivery unconfirmed · not sent again",
 };
+/** Mark a message that corrects an earlier one: an exchange, a text added to a running turn, or a waiting message. */
+function markCorrection(node, message) {
+  if (message.corrects_turn_id) node.append(textNode("p", "Correction of your earlier message.", "correction-label"));
+}
 /** Show texts submitted to a running turn in submission order beneath the original message, with delivery state. */
 function renderSteered(exchange, turn) {
   for (const record of Array.isArray(turn.steered) ? turn.steered : []) {
@@ -255,8 +259,7 @@ function renderSteered(exchange, turn) {
     const item = textNode("div", "", "steered-entry");
     if (record.submission_id) item.dataset.submissionId = record.submission_id;
     item.dataset.steerState = record.state || "";
-    if (record.corrects_turn_id)
-      item.append(textNode("p", "Correction of your earlier message. The work already done stands.", "correction-label"));
+    markCorrection(item, record);
     const cls = record.state === "delivered to the running turn" ? "message user steered" : "message user queued steered";
     if (record.text) item.append(renderMarkdown(record.text, cls));
     item.append(textNode("p", STEER_STATE_LABELS[record.state] || String(record.state || ""), "turn-meta steer-state"));
@@ -320,24 +323,16 @@ function renderTask(force = false) {
     const source = turn.task_source || (turn === turns[0] ? task.task_source : null);
     // Chats the removed lead channel started keep their limits but show no lead label.
     if (source === "schedule") exchange.append(textNode("p", "Scheduled run", "muted task-source"));
+    markCorrection(exchange, turn);
     const sent = messageAttachments(turn.prompt_attachments);
     if (sent.length) exchange.append(
       renderAttachments(task.task_id, sent, "Image attached to your message", "attachments user-attachments"));
     // The closed line of the question above already says which choice was taken.
     if (turn.message && !chosenChoice(previous, turn)) exchange.append(renderMarkdown(turn.message, "message user"));
-    // A correction is marked as one, under the message it corrects: the original stays in the chat.
-    if (turn.corrects_turn_id)
-      exchange.insertBefore(textNode("p", "Correction of your earlier message. The work already done stands.",
-        "correction-label"), exchange.firstChild);
-    // Every message of the page can be corrected: the button opens a separate draft with the original text.
-    if (turn.message && !turn.shared_source && turn.turn_id) {
-      const correct = textNode("button", "Correct", "correct-button subtle");
-      correct.type = "button";
-      correct.dataset.correctTurn = turn.turn_id;
-      correct.title = "Send a correction below this message; the original stays in the chat";
-      correct.onclick = () => openCorrection(turn.turn_id);
-      exchange.append(correct);
-    }
+    // A slash command and an answer to a question cannot be corrected.
+    if (turn.message && !turn.shared_source && !turn.command && !(previous && answersQuestion(previous, turn))
+        && !slashCommand(turn.message, {includeUnavailable: true}))
+      exchange.append(pushButton("Correct", "correct-button subtle", () => correctMessage(turn)));
     renderSteered(exchange, turn);
     if (turn.shared_source) exchange.append(textNode("p",
       turn.shared_source === "remote" ? "Remote Control" : "Shared history", "muted task-source"));
@@ -442,8 +437,6 @@ function renderTask(force = false) {
   const toEnd = force || (!waitsAboveAnswer && (nearBottom || newCard));
   // Before the scroll too: the note above the message box can make the chat area lower.
   controls();
-  // The open correction draft reads its choice from the chat at every draw: a changed turn asks for a fresh one.
-  renderCorrection();
   area.scrollTop = toEnd ? area.scrollHeight : oldScroll;
   if (newCard && waitsAboveAnswer) newCard.scrollIntoView({block: "nearest"});
   ensureActivity();
@@ -858,9 +851,7 @@ function renderQueued(area, taskId, entry) {
       : "In queue · not sent yet";
   label.append(queueIcon(), textNode("span", labelText));
   exchange.append(label);
-  // A correction that waits keeps its mark: the queue entry carries the message it corrects.
-  if (entry.corrects_turn_id)
-    exchange.append(textNode("p", "Correction of your earlier message.", "correction-label"));
+  markCorrection(exchange, entry);
   const sent = messageAttachments(entry.prompt_attachments);
   if (sent.length) {
     const images = renderAttachments(taskId, sent, "Image attached to your queued message", "attachments user-attachments");

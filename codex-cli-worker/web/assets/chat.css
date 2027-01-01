@@ -845,57 +845,8 @@ details.choice-card.is-answered[open] > summary .permission-headline {
   font-size: calc(12px * var(--text-scale));
   line-height: 1.5;
 }
-/* The correction draft: a separate draft above the message box, with the original text and a clear correction
- * label. The message it corrects keeps its place in the chat; the correction is sent as a new message below it. */
-.correction-panel {
-  margin: 0 0 10px;
-  padding: 10px 14px;
-  border: 1.5px dashed var(--accent);
-  border-radius: 14px;
-}
-.correction-title {
-  margin: 0 0 4px;
-  font-size: calc(13px * var(--text-scale));
-}
-.correction-note {
-  margin: 0 0 8px;
-  font-size: calc(12px * var(--text-scale));
-  line-height: 1.5;
-  color: var(--muted);
-}
-#correction-text {
-  display: block;
-  width: 100%;
-  min-height: 52px;
-  margin-bottom: 8px;
-  padding: 10px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg);
-  resize: none;
-}
-.correction-choice {
-  margin: 0 0 8px;
-  font-size: calc(12px * var(--text-scale));
-  color: var(--muted);
-}
-.correction-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-.correction-actions button {
-  padding: 5px 12px;
-  font-size: calc(12px * var(--text-scale));
-  border-radius: 8px;
-}
-.correction-panel .queued-note {
-  margin: 6px 0 0;
-  text-align: right;
-}
-/* The mark of a correction in the history: under the message it corrects, the new message reads as one. */
+/* The line above the message box while its text corrects an earlier message, and the mark of a correction in the chat. */
+#correction-line,
 .correction-label {
   margin: 6px 0 2px;
   font-size: calc(12px * var(--text-scale));
@@ -907,4 +858,7 @@ details.choice-card.is-answered[open] > summary .permission-headline {
   padding: 3px 10px;
   font-size: calc(11px * var(--text-scale));
   border-radius: 8px;
+}
+#correction-line .correct-button {
+  display: inline-block;
 }
