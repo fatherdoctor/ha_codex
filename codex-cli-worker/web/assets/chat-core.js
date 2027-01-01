@@ -56,7 +56,9 @@ const UPLOAD_MAX_EDGE = 2048;
 // parlor_room/web/lib/device-prefs.js lines 73-119 (readDraft, saveDraft, clearDrafts) and
 // parlor_room/web/composer/box.js lines 40-41 and 59-66 (restore once per window).
 // MIT License, Copyright (c) 2026 the Parlor Room contributors. The full notice is in web/NOTICE.
-const DRAFT_PREFIX = "codex-draft:";
+const DRAFT_PREFIX = "codex-draft-record:";
+// Where an older page keeps a draft as plain text, and shows whatever is there as text. Nothing new is stored here.
+const OLD_DRAFT_PREFIX = "codex-draft:";
 const CHANGED_CHAT_NOTICE = "The chat changed while you were typing, so press Send again to send this draft.";
 /**
  * The typed text of each chat by its id, null for a new chat. Every edit is written to two places: the tab's
@@ -76,6 +78,57 @@ class DraftMap extends Map {
     // The message that a draft corrects, by chat id: {turn_id, restored}; restored is the text that was in the box.
     this.corrections = new Map();
     this.writeSeq = 0;
+    this.takeOldSlots();
+  }
+  /** The stored names with this prefix, or none when storage is blocked. open() returns the storage. */
+  static keys(open, prefix) {
+    try {
+      const storage = open();
+      return Array.from({ length: storage.length }, (_, i) => storage.key(i)).filter((key) => key?.startsWith(prefix));
+    } catch (_) {
+      return [];
+    }
+  }
+  /**
+   * Move every draft out of the slots of an older page, once per page load, so a page that goes back to the older
+   * version finds them free. They hold plain text, or a record when an earlier build of this code wrote it.
+   */
+  takeOldSlots() {
+    for (const key of DraftMap.keys(() => localStorage, OLD_DRAFT_PREFIX)) this.takeOldSlot(localStorage, key, true);
+    for (const key of DraftMap.keys(() => sessionStorage, OLD_DRAFT_PREFIX)) this.takeOldSlot(sessionStorage, key, false);
+  }
+  takeOldSlot(storage, key, shared) {
+    const id = key.slice(OLD_DRAFT_PREFIX.length) || null;
+    let record = null;
+    try {
+      const old = DraftMap.parse(storage.getItem(key));
+      if (!old) return;
+      record = DraftMap.join(old, DraftMap.parse(storage.getItem(this.slot(id))));
+      const unshared = Boolean(record.text) && !record.write;
+      if (unshared) record = { ...record, write: this.nextWrite() };
+      if (record.text || !shared) storage.setItem(this.slot(id), JSON.stringify(record));
+      storage.removeItem(key); // Only after the new slot holds the text.
+      if (!shared && record.text) this.shareTaken(id, record, unshared);
+    } catch (_) {
+      // Storage may be full: the old slot keeps the text for the next load, and this page shows it now.
+      if (record && !shared) this.adopt(id, record);
+    }
+  }
+  /** Join the draft of an older page with the one in the new slot: two different texts both stay, the old page's first. */
+  static join(old, now) {
+    if (!now) return old;
+    if (!old.text || old.text === now.text) return now;
+    return now.text ? { ...now, text: `${old.text}\n\n${now.text}` } : old;
+  }
+  /** Keep a taken text past the close of the app too, but never over the shared draft of another window. */
+  shareTaken(id, record, unshared) {
+    const shared = this.readShared(id);
+    if (unshared ? shared?.text : shared?.write !== record.write) return;
+    try {
+      localStorage.setItem(this.slot(id), JSON.stringify({ ...record, warned: false }));
+    } catch (_) {
+      /* Storage may be full or disabled. */
+    }
   }
   /** Where a chat's draft is stored. A null id identifies the new-chat box. */
   slot(id) {
@@ -298,28 +351,12 @@ class DraftMap extends Map {
   }
   /** Clear every shared draft, as a sign-out does. */
   clearDrafts() {
-    const keys = [];
-    try {
-      for (let i = 0; i < localStorage.length; i += 1) {
-        const key = localStorage.key(i);
-        if (key && key.startsWith(DRAFT_PREFIX)) keys.push(key);
-      }
-    } catch (_) {
-      return;
-    }
-    for (const key of keys) DraftMap.removeShared(key, true);
+    for (const prefix of [DRAFT_PREFIX, OLD_DRAFT_PREFIX])
+      for (const key of DraftMap.keys(() => localStorage, prefix)) DraftMap.removeShared(key, true);
   }
   /** Clear this window's own drafts, as a sign-out does. */
   clearWindow() {
-    let keys = [];
-    try {
-      for (let i = 0; i < sessionStorage.length; i += 1) {
-        const key = sessionStorage.key(i);
-        if (key && key.startsWith(DRAFT_PREFIX)) keys.push(key);
-      }
-    } catch (_) {
-      keys = [];
-    }
+    const keys = [DRAFT_PREFIX, OLD_DRAFT_PREFIX].flatMap((prefix) => DraftMap.keys(() => sessionStorage, prefix));
     for (const key of keys) {
       try {
         sessionStorage.removeItem(key);
