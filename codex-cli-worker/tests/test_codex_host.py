@@ -351,6 +351,8 @@ class ProcessTests(HostTest):
         self.assertEqual(len(self.processes), 2)
         self.assertEqual(self.host.live_chats(), ["chat-a"])
         self.assertEqual([m["params"]["threadId"] for m in self.codex.methods("thread/resume")], [thread_a])
+        self.assertIs(self.codex.methods("thread/resume")[0]["params"]["excludeTurns"], True)
+        self.assertNotIn("excludeTurns", self.processes[0].methods("thread/start")[0]["params"])
 
     def test_a_crash_fails_every_running_exchange_and_starts_a_new_process(self) -> None:
         self.start()

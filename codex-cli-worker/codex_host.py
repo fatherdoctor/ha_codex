@@ -407,7 +407,13 @@ class CodexHost(HostChats, HostReader):
             return self._generation if self.process is not None else -1
 
     def _call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        """Check for other replies before treating a slow thread load as a crash."""
+        """Check for other replies before treating a slow thread load as a crash.
+
+        A thread/resume leaves out the turns: nothing here reads them, and those of a long chat can take many
+        megabytes, so the answer came too late.
+        """
+        if method == "thread/resume":
+            params = {**params, "excludeTurns": True}
         with self.lock:
             generation = self._generation
             replies = self._reply_count

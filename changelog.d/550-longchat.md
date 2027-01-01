@@ -1,0 +1,1 @@
+**A message or a scheduled task in a long chat starts again while Remote Control is on.** The app asked Codex for the whole history of the chat each time it opened it. In a long chat that took longer than the app waits, and the message failed.
