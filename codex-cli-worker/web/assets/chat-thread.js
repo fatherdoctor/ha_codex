@@ -975,8 +975,13 @@ async function saveEdit() {
     if (state.edit === edit) state.edit = null;
   } catch (error) {
     edit.saving = false;
-    if (error.status === 404) recoverQueuedEdit(edit);
-    else if (state.id === edit.taskId) showError(error);
+    // A chat switch closes the editor, and a 404 means the message started: both keep the text as a draft.
+    const closed = state.edit !== edit;
+    if (closed || error.status === 404) recoverQueuedEdit(edit);
+    if (error.status !== 404)
+      showError(closed && edit.text !== edit.original
+        ? new Error(`Your edit was not saved. It is in the message box of its chat. ${error.message || ""}`.trim())
+        : error);
     if (state.id === edit.taskId) renderTask(true);
   }
   await reloadQueue();
