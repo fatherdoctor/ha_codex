@@ -182,6 +182,7 @@ function renderChip() {
 function choiceLocked() {
   return (
     !state.catalog ||
+    (state.id === null && defaultsNeedRead) ||
     state.loading ||
     state.busy ||
     state.settingsBusy ||
@@ -243,7 +244,7 @@ function keepNewChatMode(mode) {
   newChatModeSave = newChatModeSave
     .catch(() => {}) // The pick that failed has shown its own error.
     .then(() => api("chat-options/new-chat", { permission_mode: mode }))
-    .then(() => loadChatOptions(true));
+    .then(readOptionsAfterSave);
   return newChatModeSave;
 }
 // While the chat works, a mode is held for the next message. Seen before the button's own action, which saves it.
@@ -311,7 +312,8 @@ async function saveSelection(settings) {
     if (saved && state.task) state.task.chat_settings = settings;
     state.chatSettings.set(id, settings);
     // The worker decides what the next new chat starts on: an add-on option can set the model or the level.
-    await loadChatOptions(true);
+    await readOptionsAfterSave();
+    if (data.warning) showError(data.warning);
   } catch (error) {
     if (previous) state.chatSettings.set(id, previous);
     else state.chatSettings.delete(id);
@@ -505,6 +507,8 @@ $("model-options").addEventListener("keydown", (event) => {
   options[next].focus();
 });
 let optionsRequest = 0;
+let defaultsNeedRead = false;
+let defaultsRetry;
 /**
  * Load the models, defaults, and settings the UI needs into state.catalog and
  * update the controls. With quiet, a failed request shows no error.
@@ -514,12 +518,33 @@ async function loadChatOptions(quiet = false) {
   const request = ++optionsRequest;
   try {
     const catalog = await api("chat-options");
-    if (request === optionsRequest) state.catalog = catalog;
+    if (request === optionsRequest) {
+      state.catalog = catalog;
+      defaultsNeedRead = false;
+    }
   } catch (error) {
     if (!quiet) showError(error);
   }
   controls();
 }
+
+/** A successful write makes the cached defaults unsafe to use until read back. */
+function readOptionsAfterSave() {
+  defaultsNeedRead = true;
+  return loadChatOptions(true);
+}
+
+async function ensureFreshDefaults() {
+  // A mode picked in a running chat can still be saving when New chat opens.
+  await newChatModeSave.catch(() => {});
+  if (defaultsNeedRead) {
+    defaultsRetry ||= loadChatOptions(true).finally(() => { defaultsRetry = null; });
+    await defaultsRetry;
+  }
+  return !defaultsNeedRead;
+}
+
+const defaultsRetryMessage = "New chat settings could not be loaded. Open New chat again or press Send to retry.";
 /**
  * Make the message box tall, or small again so that it fits its text. The
  * list of messages stays where it was scrolled to.
@@ -598,6 +623,10 @@ $("composer").addEventListener("submit", async (event) => {
         data: await encodeUpload(upload),
       })),
     );
+    if (id === null && !(await ensureFreshDefaults())) {
+      showError(defaultsRetryMessage);
+      return;
+    }
     // The message send that carries attached files is known to take longer: a large upload needs more
     // than the short limit. A send without files keeps the default REQUEST_TIMEOUT_MS.
     const result = await api(

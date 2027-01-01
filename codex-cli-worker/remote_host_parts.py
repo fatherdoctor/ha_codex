@@ -69,7 +69,10 @@ class HostLine:
         raw.settimeout(timeout)
         try:
             raw.connect(str(path))
-            connection = websocket.create_connection("ws://localhost/", socket=raw, timeout=timeout)
+            # The library checks the text of a frame byte by byte in Python, which takes seconds for a large one. Its
+            # own decode of the text refuses bad bytes too.
+            connection = websocket.create_connection("ws://localhost/", socket=raw, timeout=timeout,
+                                                     skip_utf8_validation=True)
         except BaseException:
             raw.close()
             raise

@@ -272,7 +272,7 @@ class HostLineTests(unittest.TestCase):
         acceptor.start()
         self.addCleanup(acceptor.join, 5)
 
-        def handshake(_url: str, socket=None, timeout=None):
+        def handshake(_url: str, socket=None, timeout=None, skip_utf8_validation=False):
             socket.settimeout(timeout)  # What the library leaves on the socket, as the proof saw.
             return FakeConnection()
 
@@ -280,6 +280,7 @@ class HostLineTests(unittest.TestCase):
             line = remote_host.HostLine.connect(path)
         self.addCleanup(line.close)
         self.assertEqual(create.call_args.args, ("ws://localhost/",))
+        self.assertTrue(create.call_args.kwargs["skip_utf8_validation"], "a large frame is not checked byte by byte")
         raw = create.call_args.kwargs["socket"]
         self.assertEqual(raw.family, socket.AF_UNIX, "the library takes the open Unix socket")
         self.assertIsNone(raw.gettimeout(), "the reader waits until the connection closes, not until a timeout")

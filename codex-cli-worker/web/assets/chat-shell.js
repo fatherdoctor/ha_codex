@@ -67,6 +67,10 @@ async function selectChat(id, restoring = false, keepSidebar = false) {
     $("chat-status").textContent = "Your Home Assistant, with a little help.";
     $("messages").innerHTML = welcome; // Static, application-owned welcome content only.
     document.dispatchEvent(new Event("chat-view"));
+    const generation = state.generation;
+    if (!(await ensureFreshDefaults()) && state.id === null && state.generation === generation) {
+      showError(defaultsRetryMessage);
+    }
     return;
   }
   $("chat-title").textContent =

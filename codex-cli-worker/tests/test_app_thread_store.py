@@ -80,6 +80,7 @@ class ProtocolTests(unittest.TestCase):
         thread, turn = self.requests("thread")
         self.assertEqual(thread["method"], "thread/resume")
         self.assertEqual(thread["params"]["threadId"], "thread")
+        self.assertIs(thread["params"]["excludeTurns"], True, "the answer leaves out the turns of a long chat")
         self.assertEqual(thread["params"]["developerInstructions"], server.PAGE_INSTRUCTIONS)
         # A chat from before 0.6 resumes in Codex's working folder and is told what its old /config/ paths mean.
         self.assertEqual(thread["params"]["cwd"], server.codex_workdir())

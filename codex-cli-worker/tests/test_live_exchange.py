@@ -133,6 +133,12 @@ class LiveCodex:
             self.emit(id=request_id, result={})
         return len(line)
 
+    def answer_steer_now(self) -> None:
+        """Give the late answer to turn/steer now, so a test can look at the state before it, however slow it runs."""
+        timer = self.timers[-1]
+        timer.cancel()
+        timer.function()
+
     def start_turn(self, request_id, thread_id: str) -> None:
         self.turns += 1
         turn = {"id": f"live-turn-{self.turns}"}
@@ -846,7 +852,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         bg.assert_not_called()
 
     def test_write_error_after_delivery_keeps_entry_until_reply(self):
-        self.next_live = lambda: LiveCodex(hold=True, steer_delay=0.3)
+        self.next_live = lambda: LiveCodex(hold=True, steer_delay=60)
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
@@ -869,6 +875,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
                                        queue_id=queued.json["queue_id"], revision=0)
         self.assertEqual(response.json["state"], "unconfirmed")
         self.assertEqual(server.state.message_queue[0]["steer"]["state"], "unconfirmed")
+        live.answer_steer_now()
         self.wait_for(lambda: not server.state.message_queue)
         self.assertEqual(task_store.steer_records(task["turns"][0])[0]["state"], "delivered to the running turn")
         live.answer(thread_id, codex_turn)
@@ -906,7 +913,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
     def test_a_late_acceptance_after_timeout_is_reconciled(self):
         """A steer wait times out as unconfirmed; when Codex's acceptance arrives later on the running turn, it is
         retained, the source turn and activity update to delivered, and the unconfirmed queue entry is consumed."""
-        self.next_live = lambda: LiveCodex(hold=True, steer_delay=0.3)
+        self.next_live = lambda: LiveCodex(hold=True, steer_delay=60)
         self.stack.enter_context(patch.object(approvals, "STEER_TIMEOUT", 0.05))
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
@@ -924,7 +931,8 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         response = self.steer_post("task", turn_id, "sub-late", queue_id=queue_id, revision=0)
         self.assertEqual((response.status_code, response.json["state"]), (200, "unconfirmed"))
         self.assertEqual(server.state.message_queue[0]["steer"]["state"], "unconfirmed")
-        # Wait for the late reply from Codex to reconcile the unconfirmed delivery and update activity.
+        # The late reply from Codex reconciles the unconfirmed delivery and updates the activity.
+        live.answer_steer_now()
         self.wait_for(lambda: (
             task_store.steer_records(server.state.tasks["task"]["turns"][0])[0]["state"]
             == "delivered to the running turn"
