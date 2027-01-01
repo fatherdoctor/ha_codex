@@ -42,6 +42,7 @@ async function answer(route, world) {
   const [, id, part] = /\/tasks(?:\/([^/]+)(?:\/(.+))?)?$/.exec(url.pathname);
   if (!id) {
     if (world.listFails) return route.abort();
+    if (world.listRefusal) return route.fulfill(world.listRefusal);
     const rows = url.searchParams.get("archived") === "true" ? world.archived : world.chats;
     const from = Number(url.searchParams.get("offset") || 0);
     const json = {
@@ -55,6 +56,7 @@ async function answer(route, world) {
       world.listHeld = true;
       await held.wait;
     }
+    if (world.listWait) await world.listWait; // Every read waits, also one that the page repeats by itself.
     return route.fulfill({ json });
   }
   const all = [...world.chats, ...world.archived];
@@ -85,7 +87,7 @@ async function open(browser, size, errors, fields = {}) {
   page.on("pageerror", (error) => errors.push(error.message));
   const world = {
     chats: sampleChats(), archived: [], queue: [queued("wait")], sent: [], reply: () => null,
-    holdList: null, listHeld: false, listFails: false, ...fields,
+    holdList: null, listHeld: false, listWait: null, listFails: false, listRefusal: null, ...fields,
   };
   await page.route(/\/preview\/tasks(?:[/?]|$)/, (route) =>
     answer(route, world).catch((error) => { if (!world.closing) throw error; })); // A poll may be under way at the end.
@@ -222,7 +224,51 @@ async function changeTotal(it, before, after) {
   assert.deepEqual([await it.listed(), await older.isVisible()], [ids, false], "the button brings the restored chat");
 }
 
+/** How the first read of the other list can go, and the line that then tells of it. */
+const SWITCH_READS = [
+  { name: "is slow", set: { listWait: true } },
+  { name: "is lost", set: { listFails: true }, line: "#list-connection" },
+  { name: "is refused", set: { listRefusal: { status: 409, json: { ok: false, error: "The list is not ready." } } },
+    line: "#sidebar-error" },
+];
+/** Two lists of 22 chats each, so that both have older chats to load; one recent chat waits in the queue. */
+const switchChats = (name, fields = {}) => Array.from({ length: 22 }, (_, index) => chat(`${name}${index}`, index, fields));
+
+/** Go to the archived chats and back while the read of the other list does not bring its rows; then Refresh does. */
+async function switchLists(it, { set, line }) {
+  const { page, world } = it;
+  const older = page.locator("#load-more");
+  // The queue is the same in both lists and comes first.
+  const rowsOf = (rows) => ["r5", ...rows.slice(0, 20).map((row) => row.task_id).filter((id) => id !== "r5")];
+  const shown = async () => [await it.listed(), await page.locator("#chat-list button").count() > 0, await older.isVisible()];
+  assert.deepEqual(await shown(), [rowsOf(world.chats), true, true], "the recent chats at the start");
+  for (const [rows, first, action] of [[world.archived, "a0", "Restore"], [world.chats, "r0", "Archive"]]) {
+    const slow = gate();
+    Object.assign(world, set, { listWait: set.listWait ? slow.wait : null });
+    await page.locator("#archive-list").click();
+    assert.deepEqual(await shown(), [[], false, false], `no old row or button before ${first}`);
+    if (line) {
+      await page.locator(line).waitFor();
+      assert.deepEqual(await shown(), [[], false, false], `no old row or button after the failure before ${first}`);
+    }
+    Object.assign(world, { listWait: null, listFails: false, listRefusal: null });
+    await page.locator("#refresh").click();
+    await it.row(first).waitFor();
+    slow.open();
+    await it.reload();
+    assert.deepEqual(await shown(), [rowsOf(rows), true, true], `only the rows of the list with ${first}`);
+    await it.pick(first); // Through the menu of the row.
+    assert.equal(await page.locator("#select-archive").getAttribute("aria-label"), action);
+    await page.locator("#select-close").click();
+    await it.bar.waitFor({ state: "hidden" });
+  }
+}
+
 const CASES = [
+  ...SWITCH_READS.map((read) => ({
+    name: `the other list ${read.name}`, queue: [queued("r5")], chats: () => switchChats("r"),
+    archived: switchChats("a", { archived: true }), run: (it) => switchLists(it, read),
+  })),
   ...[[20, 21], [21, 20]].map(([before, after]) => ({
     name: `the button for older chats, from ${before} to ${after} chats`, queue: [],
     chats: () => longList().slice(0, before), run: (it) => changeTotal(it, before, after),

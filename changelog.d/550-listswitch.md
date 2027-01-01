@@ -1,0 +1,1 @@
+**Switching between recent and archived chats takes the old rows away at once.** Before, the rows and the Load older chats button of the list you left stayed until the other list had loaded, and they stayed for good when that failed. An error still shows, and Refresh loads the list you chose.

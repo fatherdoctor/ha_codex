@@ -493,10 +493,12 @@ function renderRow(chat, queued = null) {
  * Redraw the sidebar chat list, under Pinned and Recent headings when any chat
  * is pinned. Leaves the rows alone when they are unchanged; otherwise keeps the
  * focus and an open chat actions menu on the rows that replace the old ones.
+ * The queue stays away until the list that shows now has loaded.
  */
 function renderList() {
   dismissStalePinMenu();
   syncPicks();
+  const queue = chatBatch.listPending ? [] : state.queue;
   // The number of chats can change while the loaded rows stay the same.
   $("load-more").hidden = state.next === null;
   const signature = JSON.stringify([
@@ -504,7 +506,7 @@ function renderList() {
     state.chats.map(chatUnread),
     state.id,
     menu.id,
-    state.queue,
+    queue,
     [...state.activeIds],
     pickSignature(),
   ]);
@@ -516,11 +518,11 @@ function renderList() {
   const focusMenu = Boolean(focused?.dataset.menuFor);
   list.replaceChildren();
   // Chats with a waiting message are listed once, in the order they will start.
-  const waiting = new Set(state.queue.map((entry) => entry.task_id));
+  const waiting = new Set(queue.map((entry) => entry.task_id));
   const chats = state.chats.filter((chat) => !waiting.has(chat.task_id));
   const pinned = chats.filter((chat) => chat.pinned);
-  if (state.queue.length) list.append(textNode("p", "In queue", "list-group"));
-  for (const entry of state.queue)
+  if (queue.length) list.append(textNode("p", "In queue", "list-group"));
+  for (const entry of queue)
     list.append(
       renderRow(
         chatById(entry.task_id) || {
@@ -531,7 +533,7 @@ function renderList() {
       ),
     );
   const groups =
-    pinned.length || state.queue.length
+    pinned.length || queue.length
       ? [
           ["Pinned", pinned],
           ["Recent", chats.filter((chat) => !chat.pinned)],
@@ -559,7 +561,7 @@ function renderList() {
       if (!$("chat-menu").classList.contains("sheet")) positionChatMenu();
     } else closeChatMenu();
   }
-  $("list-empty").hidden = state.chats.length + state.queue.length > 0;
+  $("list-empty").hidden = state.chats.length + queue.length > 0;
 }
 /**
  * The worker confirmed that one chat was archived or restored: take its row out of the list it left. A refresh of more
