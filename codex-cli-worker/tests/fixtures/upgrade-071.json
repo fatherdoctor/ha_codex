@@ -7,7 +7,7 @@
         "cancellation_event_emitted": false,
         "title": "Check the hallway light",
         "chat_settings": {"model": "gpt-6.1-terra", "reasoning_effort": "high", "fast": true},
-        "permission_mode": "auto-review",
+        "permission_mode": "full-access",
         "current_turn_id": "33333333333333333333333333333333",
         "created_at": "@180m@",
         "updated_at": "@50m@",
@@ -76,14 +76,14 @@
       "title": "Check the hallway light",
       "prompt": "When does the hallway light turn off?",
       "chat_settings": {"model": "gpt-6.1-terra", "reasoning_effort": "high", "fast": true},
-      "permission_mode": "auto-review",
+      "permission_mode": "full-access",
       "turns": [
         {
           "turn_id": "11111111111111111111111111111111",
           "message": "When does the hallway light turn off?",
           "created_at": "@180m@",
           "status": "completed",
-          "permission_mode": "auto-review",
+          "permission_mode": "full-access",
           "execution_settings": {"model": "gpt-6.1-terra", "reasoning_effort": "high", "fast": true},
           "prompt_attachments": [],
           "summary": "The hallway light turns off after five minutes.",
@@ -135,7 +135,7 @@
           "message": "Keep the hallway light on longer.",
           "created_at": "@60m@",
           "status": "waiting_for_input",
-          "permission_mode": "auto-review",
+          "permission_mode": "full-access",
           "execution_settings": {"model": "gpt-6.1-terra", "reasoning_effort": "high", "fast": true},
           "prompt_attachments": [],
           "summary": "How long should the hallway light stay on?",
@@ -260,7 +260,7 @@
         "title": "Check the hallway light",
         "message": "Then check the porch light.",
         "chat_settings": {"model": "gpt-6.1-terra", "reasoning_effort": "high", "fast": true},
-        "permission_mode": "auto-review",
+        "permission_mode": "full-access",
         "turn_id": "66666666666666666666666666666666",
         "prompt_attachments": [],
         "created_at": "@55m@",
@@ -292,6 +292,15 @@
     },
     "config-path-scan.json": "{\"version\": \"0.6\", \"found\": 0}\n",
     "starter_skills_added": "",
+    "full_access.json": {
+      "enabled": true,
+      "warning": "full-access-warning-2",
+      "changed_at": 1797854400,
+      "changed_by": "owner"
+    },
+    "remote_control.json": {
+      "enabled": true
+    },
     "options.json": {
       "model_choice": "Account default",
       "codex_model": "default",
@@ -318,7 +327,7 @@
     "id": "cccccccccccccccccccccccccccccccc",
     "name": "Morning check",
     "prompt": "Check that the hallway light is off.",
-    "mode": "auto-review",
+    "mode": "full-access",
     "spec": {"kind": "cron", "expression": "0 7 * * *"},
     "approved": true,
     "enabled": true,

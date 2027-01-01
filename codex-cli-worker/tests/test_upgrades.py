@@ -1,7 +1,7 @@
 """An update from 0.6.0 or 0.7.1 keeps the chats, the schedules, the options, the sign-in and the waiting messages.
 
 fixtures/upgrade-071.json holds what a busy 0.7.1 install has saved before the first start of this version: two open
-questions with a follow-up behind each, the last model and mode, and an Approve for me schedule with its runs. Its
+questions with a follow-up behind each, the last model and mode, a Full access chat and schedule, and Remote Control. Its
 @<n>m@ becomes the time n minutes before the test. UpdateFrom071 starts twice on it. The rest is about 0.6.0:
 
 fixtures/data_0_6_0.json holds the files that 0.6.0 leaves in /data, one key for each file, with invented content.
@@ -27,6 +27,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+import tomllib
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -35,6 +36,7 @@ from zoneinfo import ZoneInfo
 
 from app_folders import isolated_app_folders
 from chat_stores import own_runners
+from test_remote_paused import FakeCodex
 from test_server import SHIPPED_SIMULTANEOUS_CHATS, server
 import app_paths
 
@@ -131,11 +133,14 @@ class UpdateCase(unittest.TestCase):
             app_paths.link_owner_skills(server.paths.codex_home, self.skills)
             app_paths.add_starter_skills(WORKER / "starter_skills", self.skills, self.data / "starter_skills_added")
             server.migrate_task_folders()
-            server.ensure_runtime_files()
+            self.prepare_runtime_files()
             server.load_task_index()
             server.load_message_queue()
             self.schedules = server.scheduling.Store(self.data / "schedules.sqlite3", zone=ZONE)
             server.migrate_attachments()
+
+    def prepare_runtime_files(self):
+        server.ensure_runtime_files()
 
     def request(self, method, path, **kwargs):
         """Call the worker API with the token that the start made."""
@@ -189,6 +194,14 @@ class UpdateFrom071(UpdateCase):
         self.enterContext(patch.object(server, "codex_local_login_status", side_effect=self.local_sign_in))
         self.new_login = self.enterContext(patch.object(server, "start_codex_login_flow"))
         self.notice = self.enterContext(patch.object(server, "create_persistent_notification"))
+        self.requirements = self.data.parent / "requirements.toml"
+        self.shipped_requirements = WORKER / "gate" / "requirements.toml"
+        self.enterContext(patch.multiple(server.full_access, SETTING_PATH=self.data / "full_access.json",
+                                         REQUIREMENTS_PATH=self.requirements,
+                                         IMAGE_REQUIREMENTS=self.shipped_requirements))
+        self.enterContext(patch.object(server, "remote_control_supervisor"))
+        self.enterContext(patch.object(server.state, "host_inputs", {}))
+        self.enterContext(patch.object(server, "begin_shared_handoff"))  # The command stand-in has no page socket.
 
     def write_data(self):
         """Write the data folder as 0.7.1 left it; the sign-in is made here, so no fixture holds one."""
@@ -218,11 +231,25 @@ class UpdateFrom071(UpdateCase):
                 "status_known": True, "message": ""}
 
     def start(self):
-        """Start as main() does, with the sign-in check and the waiting messages after the data is loaded."""
+        """Start with the image's strict rules and a fresh Remote Control host."""
+        shutil.copyfile(self.shipped_requirements, self.requirements)
+        self.codex = FakeCodex()
+        host = server.make_remote_host()
+        host.run = self.codex
+        server.remote_control_supervisor = host
         super().start()
         server.state.auth_state["status"] = "idle"
         server.auto_start_login_if_needed()
+        with patch.object(host, "watch"):
+            server.resume_remote_control()
+        deadline = time.monotonic() + 2
+        while host.snapshot()["state"] == "starting" and time.monotonic() < deadline:
+            time.sleep(0.01)
         server.start_next_queued()
+
+    def prepare_runtime_files(self):
+        super().prepare_runtime_files()
+        server.write_full_access_requirements_at_start()
 
     def test_going_back_after_send_now(self):
         """An early 0.8 inline marker must move out of reach of the 0.7 reader on startup."""
@@ -259,6 +286,17 @@ class UpdateFrom071(UpdateCase):
 
                 options = self.request("GET", "/chat-options").json
                 self.assertEqual((options["new_chat_settings"], options["new_chat_permission_mode"]), (last_choice, last_mode))
+
+                full_access = self.request("GET", "/full-access").json["full_access"]
+                self.assertIs(full_access["enabled"], True)
+                rules = tomllib.loads(self.requirements.read_text(encoding="utf-8"))
+                self.assertIn("danger-full-access", rules["allowed_sandbox_modes"])
+                self.assertTrue({"on-request", "never"}.issubset(rules["allowed_approval_policies"]))
+
+                remote = self.request("GET", "/remote-control").json["remote_control"]
+                self.assertIs(remote["enabled"], True)
+                self.assertEqual(remote["state"], "ready")
+                self.assertEqual(self.codex.commands.count(" ".join(server.remote_host.START)), 1)
 
                 # The mode, the chat it continues and the next run are in the row.
                 self.assertEqual(self.schedules.schedules(), [self.schedule])
