@@ -136,7 +136,7 @@ class MessageSession:
         needs_yes_steps: Callable[[list[dict[str, Any]]], bool],
         current_turn: Callable[[dict[str, Any]], dict[str, Any]],
         update_task: Callable[..., bool],
-        notify_permission_async: Callable[[str, dict[str, Any], Any], None],
+        notify_permission_async: Callable[[str, dict[str, Any] | None, Any], None],
         record_activity_event: Callable[[str, dict[str, Any]], None],
         extract_session_id: Callable[[dict[str, Any]], str | None],
         task_mode_settings: Callable[[str, dict[str, Any] | None], dict[str, str]],
@@ -371,18 +371,25 @@ class MessageSession:
                     and str(task.get("current_turn_id") or "") == turn_id
                     and holder is proc and proc.poll() is None)
 
-        # For each announced request: set once it no longer waits, which withdraws its notification.
+        # Set once a single-request or overlapping chat notice no longer applies, withdrawing a delayed send.
         alerts: dict[str, Any] = {}
+        overlap_alert: Any = None
         threading_mod = self._threading()
 
         def save_approvals(records: list[dict[str, Any]]) -> None:
             """Save display-only decisions on the matching exchange, including expiration, and announce a new request."""
+            nonlocal overlap_alert
             self._forget_secret_diffs(records)
             self._record_diagnostic("approvals", task_id, records)
-            # Before anything can fail: an answered or expired request must not be announced late.
-            for item in records:
-                if item["status"] != "pending" and item["approval_id"] in alerts:
-                    alerts.pop(item["approval_id"]).set()
+            pending = [item for item in records if item["status"] == "pending"]
+            pending_ids = {item["approval_id"] for item in pending}
+            # Before anything can fail: an answered, expired, or superseded notice must not be announced late.
+            for approval_id in list(alerts):
+                if len(pending) > 1 or approval_id not in pending_ids:
+                    alerts.pop(approval_id).set()
+            if not pending and overlap_alert is not None:
+                overlap_alert.set()
+                overlap_alert = None
             task = self._state.tasks.get(task_id, {})
             if str(task.get("current_turn_id") or "") != turn_id:
                 return
@@ -406,10 +413,14 @@ class MessageSession:
                                      **({"status": "cancelled"} if task.get("cancellation_requested") else {})):
                 return
             # The task now waits for the user, who may not have the chat open.
-            for item in records:
-                if item["status"] == "pending" and item["approval_id"] not in previous:
-                    alerts[item["approval_id"]] = threading_mod.Event()
-                    self._notify_permission_async(task_id, item, alerts[item["approval_id"]])
+            if not any(item["approval_id"] not in previous for item in pending):
+                return
+            if len(pending) == 1 and overlap_alert is None:
+                alerts[pending[0]["approval_id"]] = alert = threading_mod.Event()
+                self._notify_permission_async(task_id, pending[0], alert)
+            elif overlap_alert is None:
+                overlap_alert = threading_mod.Event()
+                self._notify_permission_async(task_id, None, overlap_alert)
 
         def event(event: dict[str, Any]) -> None:
             """Record one event in the task log and the chat's steps, without logging raw RPC requests.

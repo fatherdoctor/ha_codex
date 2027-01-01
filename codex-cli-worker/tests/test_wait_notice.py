@@ -6,6 +6,8 @@ under the chat's own id, and the notice is dismissed when the owner answers, the
 deleted, or the wait ends in another way.
 """
 
+import copy
+import io
 import tempfile
 import threading
 import unittest
@@ -14,6 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import dismiss_wait_notice_async, server
+from approvals import COMMAND_APPROVAL, FILE_APPROVAL
 from chat_stores import own_runners
 import ha_client
 
@@ -31,14 +34,14 @@ class WaitNoticeTests(unittest.TestCase):
         """Give each test an empty worker with temporary storage and a stand-in Home Assistant."""
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         self.stack.enter_context(patch.dict(server.state.tasks, clear=True))
         for name, value in (("running_processes", {}),
                             ("approval_sessions", {})):
             self.stack.enter_context(patch.object(server.state, name, value))
         self.stack.enter_context(own_runners(server))
-        self.stack.enter_context(patch.object(server, "task_root", return_value=root / "tasks"))
-        self.stack.enter_context(patch.object(server.paths, "task_state_file", root / "index.json"))
+        self.stack.enter_context(patch.object(server, "task_root", return_value=self.root / "tasks"))
+        self.stack.enter_context(patch.object(server.paths, "task_state_file", self.root / "index.json"))
         self.stack.enter_context(patch.object(server, "read_options", return_value={}))
         self.calls = []
         self.patch_service(lambda service, data: self.calls.append((service, data)) or (True, "ok"))
@@ -246,6 +249,125 @@ class WaitNoticeTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertNotIn("data", sent[0])
         self.assertEqual(self.dismissed(), [NOTICE_ID])
+
+    def permission_session(self):
+        """Start a live approval session for TASK_ID on a fake process."""
+        proc = type("Process", (), {"stdin": io.StringIO(), "poll": lambda _: None})()
+        server.update_task(
+            TASK_ID,
+            status="running",
+            current_turn_id=TURN_ID,
+            turns=[{"turn_id": TURN_ID, "status": "running"}],
+        )
+        server.state.running_processes[TASK_ID] = proc
+        session = server.create_approval_session(
+            TASK_ID, proc, "Check sensors", self.root / "final", None, {}, dict(server.state.default_options),
+        )
+        session.thread_id, session.turn_id = "thread", "turn"
+        return session
+
+    def test_overlapping_permission_requests_use_and_keep_a_chat_prompt(self):
+        """Overlapping requests switch to one chat-level prompt, survive a delayed send and partial decision, and clear last."""
+        first_reason = "Inspect porch history"
+        second_reason = "Update garage timer"
+        later_reason = "Read hallway state"
+        cases = (
+            ("persistent, first then second", "", ("first", "second"), False),
+            ("persistent, second then first", "", ("second", "first"), False),
+            ("phone push, first then second", PHONE, ("first", "second"), False),
+            ("phone push, second then first", PHONE, ("second", "first"), False),
+            ("plain service, delayed single send", "notify.family", ("second", "first"), True),
+            ("phone push, delayed single send", PHONE, ("first", "second"), True),
+            ("persistent, delayed single send", "", ("second", "first"), True),
+        )
+        for label, service, order, delayed in cases:
+            with self.subTest(case=label):
+                self.calls.clear()
+                server.state.tasks.clear()
+                server.state.running_processes.clear()
+                queued = []
+
+                def send_async(task_id, approval, withdrawn):
+                    if delayed and approval is not None and not queued:
+                        queued.append((task_id, copy.deepcopy(approval), withdrawn))
+                        return
+                    server.notify_permission(task_id, approval, withdrawn)
+
+                expected_service = service or "persistent_notification.create"
+                with (
+                    patch.object(server, "read_options", return_value={"notify_service": service} if service else {}),
+                    patch.object(server, "notify_permission_async", side_effect=send_async),
+                ):
+                    session = self.permission_session()
+                    session.receive({"id": 1, "method": COMMAND_APPROVAL, "params": {
+                        "threadId": "thread", "turnId": "turn", "itemId": "item-1",
+                        "command": "curl https://example.test/1", "cwd": "/homeassistant", "reason": first_reason,
+                    }})
+                    first_id = server.state.tasks[TASK_ID]["approvals"][-1]["approval_id"]
+                    alerts = [data for target, data in self.calls
+                              if target == expected_service and data.get("message") != "clear_notification"]
+                    if delayed:
+                        self.assertEqual(len(queued), 1)
+                        self.assertEqual(alerts, [])
+                    else:
+                        self.assertEqual(len(alerts), 1)
+                        self.assertIn(first_reason, alerts[-1]["message"])
+
+                    session.receive({"method": "item/started", "params": {
+                        "threadId": "thread", "turnId": "turn", "item": {
+                            "id": "item-2", "type": "fileChange", "status": "inProgress",
+                            "changes": [{"path": "/homeassistant/automations.yaml",
+                                         "kind": {"type": "update"}, "diff": "+# check\n"}],
+                        },
+                    }})
+                    session.receive({"id": 2, "method": FILE_APPROVAL, "params": {
+                        "threadId": "thread", "turnId": "turn", "itemId": "item-2", "reason": second_reason,
+                    }})
+                    second_id = server.state.tasks[TASK_ID]["approvals"][-1]["approval_id"]
+                    if delayed:
+                        server.notify_permission(*queued[0])
+                    alerts = [data for target, data in self.calls
+                              if target == expected_service and data.get("message") != "clear_notification"]
+                    self.assertEqual(len(alerts), 1 if delayed else 2)
+                    overlap = alerts[-1]
+                    self.assertIn(TASK_ID, overlap["message"])
+                    self.assertNotIn(first_reason, overlap["message"])
+                    self.assertNotIn(second_reason, overlap["message"])
+                    if service == "":
+                        self.assertEqual(overlap["notification_id"], NOTICE_ID)
+                    elif service == PHONE:
+                        self.assertEqual(overlap["data"]["tag"], NOTICE_ID)
+
+                    ids = {"first": first_id, "second": second_id}
+                    session.decide(ids[order[0]], "allow")
+                    if delayed:
+                        # After a partial decision, the delayed single send still must not replace the chat prompt.
+                        server.notify_permission(*queued[0])
+                    after_partial = [data for target, data in self.calls
+                                     if target == expected_service and data.get("message") != "clear_notification"]
+                    self.assertEqual(after_partial, alerts)
+                    self.assertEqual(self.dismissed(), [])
+                    if service == PHONE:
+                        self.assertFalse(any(push.get("message") == "clear_notification" for push in self.pushes()))
+
+                    session.decide(ids[order[1]], "deny")
+                    after_last = [data for target, data in self.calls
+                                  if target == expected_service and data.get("message") != "clear_notification"]
+                    self.assertEqual(after_last, alerts)
+                    self.assertEqual(self.dismissed(), [NOTICE_ID])
+                    if service == PHONE:
+                        clears = [push for push in self.pushes() if push.get("message") == "clear_notification"]
+                        self.assertEqual([push["data"]["tag"] for push in clears], [NOTICE_ID])
+
+                    # Once the overlap clears, a single request keeps its detail again.
+                    session.receive({"id": 3, "method": COMMAND_APPROVAL, "params": {
+                        "threadId": "thread", "turnId": "turn", "itemId": "item-3",
+                        "command": "curl https://example.test/3", "cwd": "/homeassistant", "reason": later_reason,
+                    }})
+                    after_later = [data for target, data in self.calls
+                                   if target == expected_service and data.get("message") != "clear_notification"]
+                    self.assertEqual(len(after_later), len(alerts) + 1)
+                    self.assertIn(later_reason, after_later[-1]["message"])
 
     def test_waits_on_owner(self):
         """A question or a pending request waits; a finished chat never does, whatever its saved requests say."""
