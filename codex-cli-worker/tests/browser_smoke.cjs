@@ -366,9 +366,8 @@ async function checkPinStays(browser, errors) {
         usage?.status === "ok" ? unreported : missing,
         missing,
       ]);
-      assert.equal(
-        await page.locator("#usage-note").textContent(),
-        usage?.status === "ok" ? "" : "Quota is currently unavailable.", );
+      const note = await page.locator("#usage-note").textContent();
+      assert.match(note, usage?.status === "ok" ? /^$/ : /^Quota is currently unavailable\. .*few minutes/);
     }
     // A failed read shows the worker's reason in place of the general note.
     const reason = "Codex usage is unavailable. Codex is not signed in.";
