@@ -304,7 +304,8 @@ function controls() {
   else if (task?.queued_message?.steer?.state === "unconfirmed")
     notice = "Resolve the unconfirmed delivery above before queueing another message.";
   else if (waiting)
-    notice = "Edit or remove the waiting message above before queueing another.";
+    notice =
+      "This chat's message is waiting in the queue and has not been sent yet. You can edit or remove it above.";
   else if (working)
     // The in-chat "Working on your request" line says that the chat works; here only another choice shows.
     notice = nextChoiceNote();
@@ -325,7 +326,9 @@ function controls() {
       : (waiting || delivery) ? notice : "Type a message or attach a file to queue it.";
     $("send").title = reason;
     $("send").setAttribute("aria-description", reason);
-    if (!notice.includes(reason)) notice = `${notice} Queue: ${reason}`.trim();
+    // An empty box needs no line of its own: the button carries that reason.
+    const empty = !$("message").value.trim() && !state.files.length && !blocked && !waiting && !delivery;
+    if (!empty && !notice.includes(reason)) notice = `${notice} Queue: ${reason}`.trim();
   } else $("send").removeAttribute("aria-description");
   const words = stopWords();
   if (words) notice = words === STOPPING ? words : `${words} ${notice}`.trim();
