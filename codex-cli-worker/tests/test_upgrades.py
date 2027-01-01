@@ -224,6 +224,20 @@ class UpdateFrom071(UpdateCase):
         server.auto_start_login_if_needed()
         server.start_next_queued()
 
+    def test_going_back_after_send_now(self):
+        """An early 0.8 inline marker must move out of reach of the 0.7 reader on startup."""
+        held, ordinary = self.waiting
+        held["steer"] = {"state": "unconfirmed", "submission_id": "send-now"}
+        self.write_files({"message_queue.json": self.waiting})
+        self.start()
+        self.assertEqual([entry["queue_id"] for entry in server.state.message_queue],
+                         [held["queue_id"], ordinary["queue_id"]])
+        saved = json.loads((self.data / "message_queue.json").read_text(encoding="utf-8"))
+        fields = ("queue_id", "task_id", "turn_id", "message")
+        eligible = [entry["queue_id"] for entry in saved
+                    if all(isinstance(entry.get(field), str) and entry[field] for field in fields)]
+        self.assertEqual(eligible, [ordinary["queue_id"]])
+
     def test_two_starts_keep_all_that_was_saved(self):
         last_choice = dict(self.files["last_chat_settings.json"])
         last_mode = last_choice.pop("permission_mode")

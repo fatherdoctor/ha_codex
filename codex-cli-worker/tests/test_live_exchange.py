@@ -904,7 +904,8 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
             response = self.steer_post("task", task["current_turn_id"], "sub-save",
                                        queue_id=queued.json["queue_id"], revision=0)
         self.assertEqual(response.json["state"], "unconfirmed")
-        saved = json.loads(server.paths.message_queue_file.read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(server.paths.message_queue_file.read_text(encoding="utf-8")), [])
+        saved = json.loads(server.paths.steer_queue_file.read_text(encoding="utf-8"))
         self.assertEqual(saved[0]["steer"]["state"], "unconfirmed")
         self.assertEqual(saved[0]["message"], "Check the gate")
         live.answer(thread_id, codex_turn)

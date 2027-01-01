@@ -69,6 +69,11 @@ class WorkerPaths:
     integration_manifest_path: Path = CONFIG_ROOT / "custom_components" / "codex_cli" / "manifest.json"
     web_root: Path = Path(__file__).resolve().parent / "web"
 
+    @property
+    def steer_queue_file(self) -> Path:
+        """Messages kept out of the queue that older workers dispatch."""
+        return self.message_queue_file.with_name("steer_queue.json")
+
 
 @dataclass
 class WorkerState:

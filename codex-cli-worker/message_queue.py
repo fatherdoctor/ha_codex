@@ -260,14 +260,70 @@ class MessageQueue:
                 print(f"Chat retention failed: {self._redact(str(exc))}", flush=True)
             self._time().sleep(CHAT_RETENTION_INTERVAL_SECONDS)
 
-    def save_message_queue(self) -> None:
-        """Write the queue to disk so waiting messages survive a worker restart.
+    @staticmethod
+    def _read_queue(path: Path) -> list:
+        """Only a missing file counts as an empty queue."""
+        try:
+            entries = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        if not isinstance(entries, list):
+            raise ValueError("the file does not hold a list")
+        return entries
 
-        Raises QueueUnreadable, and leaves the file alone, when the stored queue could not be loaded.
-        """
+    def save_message_queue(self) -> None:
+        """Keep possible deliveries out of the list older workers start automatically."""
         with self._state.lock:
             self._require_loaded_queue()
-            task_store.atomic_json_write(self._paths.message_queue_file, self._state.message_queue)
+            waiting = []
+            held = []
+            for position, entry in enumerate(self._state.message_queue):
+                if entry.get("steer"):
+                    held.append({**entry, "position": position})
+                else:
+                    waiting.append(entry)
+
+            # Copy before removing in either direction. The ordinary list commits the move:
+            # until it drops a reservation Codex cannot be called, and only a refusal puts it back.
+            path = self._paths.steer_queue_file
+            try:
+                previous = self._read_queue(path)
+            except ValueError as exc:
+                raise QueueUnreadable from exc
+            waiting_ids = {entry["queue_id"] for entry in waiting if isinstance(entry.get("queue_id"), str)}
+            returning = [entry for entry in previous if isinstance(entry, dict)
+                         and isinstance(entry.get("queue_id"), str) and entry["queue_id"] in waiting_ids]
+            if held + returning != previous:
+                task_store.atomic_json_write(path, held + returning)
+            task_store.atomic_json_write(self._paths.message_queue_file, waiting)
+            if returning:
+                try:
+                    task_store.atomic_json_write(path, held)
+                except OSError as exc:
+                    # The committed list wins over a duplicate on the next load.
+                    print(f"Could not clear returned messages from the steer queue: {exc}", flush=True)
+
+    def _read_saved_messages(self) -> tuple[list, bool]:
+        """Restore the original order and flag old inline markers or interrupted moves for cleanup."""
+        entries = self._read_queue(self._paths.message_queue_file)
+        held = self._read_queue(self._paths.steer_queue_file)
+        ids = {item["queue_id"] for item in entries
+               if isinstance(item, dict) and isinstance(item.get("queue_id"), str)}
+        changed = any(isinstance(item, dict) and item.get("steer") for item in entries)
+        for item in held:
+            if not isinstance(item, dict) or not isinstance(item.get("steer"), dict) or not item["steer"]:
+                raise ValueError("missing steer reservation")
+            if not isinstance(item.get("queue_id"), str):
+                raise ValueError("missing queue id")
+            if item["queue_id"] in ids:
+                changed = True
+                continue
+            ids.add(item["queue_id"])
+            position = item.pop("position", len(entries))
+            if not isinstance(position, int) or position < 0:
+                raise ValueError("invalid queue position")
+            entries.insert(min(position, len(entries)), item)
+        return entries, changed
 
     def load_message_queue(self) -> None:
         """Restore the queue after a restart, skipping messages that already started or lost their chat.
@@ -281,12 +337,7 @@ class MessageQueue:
         with self._state.lock:
             self._unread_file = queue_file
             try:
-                # Read without asking exists() first: that can call a file missing which only failed to answer.
-                loaded = json.loads(queue_file.read_text(encoding="utf-8"))
-                if not isinstance(loaded, list):
-                    raise ValueError("the file does not hold a list")
-            except FileNotFoundError:
-                loaded = []
+                loaded, queue_changed = self._read_saved_messages()
             except Exception as exc:
                 print(f"Could not load the message queue: {exc}. {QUEUE_UNREADABLE}", flush=True)
                 return
@@ -321,7 +372,6 @@ class MessageQueue:
                 queue.append(entry)
             # A reservation whose wait died with the worker is reconciled at load: the entry stays in the queue but
             # out of auto-send, and the delivery record on its turn reads unconfirmed, until a person resolves it.
-            queue_changed = False
             for entry in queue.copy():
                 marker = entry.get("steer")
                 if isinstance(marker, dict):
@@ -331,6 +381,10 @@ class MessageQueue:
                                     and r.get("submission_id") == marker.get("submission_id")), {})
                     if outcome.get("state") == STEER_DELIVERED:
                         queue.remove(entry)
+                        queue_changed = True
+                        continue
+                    if outcome.get("state") == STEER_REFUSED:
+                        entry.pop("steer")
                         queue_changed = True
                         continue
                 if isinstance(marker, dict) and marker.get("state") == STEER_RESERVED:

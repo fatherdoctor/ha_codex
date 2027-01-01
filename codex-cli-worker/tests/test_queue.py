@@ -6,16 +6,18 @@ import copy
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from app_folders import isolated_app_folders
 from test_server import server
 from chat_stores import own_runners
 import worker_constants
+from approvals import STEER_NO_ANSWER
 
 PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32).decode()
 
@@ -325,6 +327,54 @@ class QueueTests(QueueCase, unittest.TestCase):
         self.assertEqual(len(server.prompt_attachment_paths(kept["task_id"], turn)), 1)
         with self.client.get(url, headers=self.headers) as served:
             self.assertEqual(served.status_code, 200)
+
+    def test_send_now_at_restart(self):
+        """Stop with three chats in different delivery states and restore their messages in order."""
+        self.enterContext(patch.dict(server.state.default_options, {"simultaneous_chats": 3}))
+        self.enterContext(patch.dict(server.state.approval_sessions))
+        entered = threading.Event()
+        release = threading.Event()
+
+        def answer(text, on_late=None):
+            if text == "reserved":
+                entered.set()
+                release.wait(5)
+            return {"error": {"message": STEER_NO_ANSWER if text != "refused" else "Turn ended"}}
+
+        cases = [
+            ("unconfirmed", False, "unconfirmed"),
+            ("refused", True, None),
+            ("reserved", False, "unconfirmed"),
+        ]
+        chats = {state: self.create() for state, _, _ in cases}
+        for state, chat in chats.items():
+            server.update_task(chat, status="running", session_id=self.session_id)
+            turn = server.state.tasks[chat]["current_turn_id"]
+            session = Mock()
+            session.steer.side_effect = answer
+            server.state.approval_sessions[chat] = session
+            queued = self.post(f"/tasks/{chat}/continue", {"message": state, "queue": True})
+            self.assertEqual(queued.status_code, 202)
+            body = {"turn_id": turn, "submission_id": state, "queue_id": queued.json["queue_id"], "revision": 0}
+            path = f"/tasks/{chat}/steer"
+            if state == "reserved":
+                sender = threading.Thread(target=self.post, args=(path, body))
+                sender.start()
+                self.addCleanup(sender.join, 5)
+                self.addCleanup(release.set)
+                self.assertTrue(entered.wait(5))
+            else:
+                self.assertEqual(self.post(path, body).json["state"], state)
+
+        saved = json.loads(server.paths.message_queue_file.read_text(encoding="utf-8"))
+        self.assertEqual([item["message"] for item in saved], [name for name, visible, _ in cases if visible])
+        self.restart()
+        restored = self.get("/queue")["queue"]
+        self.assertEqual([(item["message"], item.get("steer", {}).get("state")) for item in restored],
+                         [(name, outcome) for name, _, outcome in cases])
+        server.start_next_queued()
+        self.runner.assert_called_once_with(chats["refused"], "Review my automation", session_id=self.session_id,
+                                            reply="refused")
 
     def test_queue_survives_a_restart_and_resumes(self):
         """Waiting messages are restored after a restart, without stale or malformed entries."""
