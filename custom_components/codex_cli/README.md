@@ -134,7 +134,7 @@ data:
 
 ## Events
 
-When a task completes, fails, is cancelled, or needs input, the app fires the `codex_cli_task_result` event (in addition to any notification). In an automation, `trigger.event.data` includes `task_id`, `turn_id`, `status`, `summary`, `question`, `choices`, `details`, `attachments`, and the nested `response` object.
+When a task completes, fails, is cancelled, or needs input, the app fires the `codex_cli_task_result` event (in addition to any notification). In an automation, `trigger.event.data` includes `task_id`, `turn_id`, `status`, `summary`, `question`, `choices`, `details`, `attachments`, and the nested `response` object. A task cut off by a restart of the app is reported as `failed` once the app runs again, but after a start of the whole box that event can be lost, because Home Assistant may not be ready for it yet.
 
 When Codex blocks a turn for safety, the app fires `codex_cli_safety_blocked` with `task_id` and `turn_id`.
 

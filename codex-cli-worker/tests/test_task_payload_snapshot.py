@@ -164,6 +164,13 @@ class TaskPayloadSnapshotTests(unittest.TestCase):
                     turn["completed_at"] = "<time>"
                 if name in {"completed", "question", "reply", "timeout"}:
                     turn["codex_turn_id"] = StubAppServer.turn_id
+        # It also predates the keys that a cancel and a failed start share with every other result event.
+        if name in {"cancelled", "failed"}:
+            for event in expected["events"]:
+                for key, value in (("turn_id", "<turn-1>"), ("choices", []), ("verification", []),
+                                   ("verification_attachments", [])):
+                    event["data"].setdefault(key, value)
+                event["data"]["response"].setdefault("choices", [])
         self.assertEqual(json.loads(json.dumps(record)), expected)
 
     def test_placeholders_keep_turns_apart(self):

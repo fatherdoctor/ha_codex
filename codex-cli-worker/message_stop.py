@@ -7,6 +7,8 @@ too. State, locks, and constants stay in server.py.
 from __future__ import annotations
 
 import re
+import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -16,6 +18,46 @@ from worker_constants import (
     SIGN_IN_LOG_STREAMS, TASK_LOG_LINE_RE,
 )
 from worker_state import WorkerState
+
+# How often, and how many seconds apart, the events of tasks cut off by a restart are tried: under a minute of waits.
+START_EVENT_ATTEMPTS = 6
+START_EVENT_RETRY_SECONDS = 10
+
+
+def end_event(task_id: str, turn_id: str, status: str, summary: str, *, details: str = "", rc: int | None = None,
+              session_id: str = "", completed_at: str = "") -> dict[str, Any]:
+    """Return the codex_cli_task_result data of a task that ended without an answer from Codex.
+
+    It has every key of the event that message_run.py sends after an answer.
+    """
+    return {
+        "task_id": task_id,
+        "turn_id": turn_id,
+        "status": status,
+        "codex_status": status,
+        "summary": summary,
+        "question": "",
+        "choices": [],
+        "details": details, "returncode": rc,
+        "session_id": session_id,
+        "completed_at": completed_at,
+        "changes": {"added": [], "changed": [], "deleted": []},
+        "validation_errors": [],
+        "lovelace_results": [],
+        "attachments": [],
+        "config_check": dict(EMPTY_CONFIG_CHECK),
+        "recovery_files": [],
+        "backups": [],
+        "verification": [],
+        "verification_attachments": [],
+        "response": {
+            "status": status,
+            "summary": summary,
+            "question": "",
+            "choices": [],
+            "details": details,
+        },
+    }
 
 
 class MessageStop:
@@ -174,40 +216,58 @@ class MessageStop:
             self._save_stopped_task(task_id, task)
             final_task = dict(task)
 
-        changes = final_task.get("changes") or {"added": [], "changed": [], "deleted": []}
-        validation_errors = final_task.get("validation_errors") or []
-        lovelace_results = final_task.get("lovelace_results") or []
-        summary = CANCELLED_TASK_SUMMARY
-        event_data = {
-            "task_id": task_id,
-            "status": "cancelled",
-            "codex_status": "cancelled",
-            "summary": summary,
-            "question": "",
-            "details": "",
-            "returncode": final_task.get("returncode"),
-            "session_id": str(final_task.get("session_id") or ""),
-            "completed_at": str(final_task.get("completed_at") or ""),
-            "changes": changes,
-            "validation_errors": validation_errors,
-            "lovelace_results": lovelace_results,
-            "attachments": [],
-            "config_check": dict(EMPTY_CONFIG_CHECK),
-            "recovery_files": [],
-            "backups": [],
-            "response": {
-                "status": "cancelled",
-                "summary": summary,
-                "question": "",
-                "details": "",
-            },
-        }
+        event_data = end_event(
+            task_id, str(final_task.get("current_turn_id") or ""), "cancelled", CANCELLED_TASK_SUMMARY,
+            rc=final_task.get("returncode"),
+            session_id=str(final_task.get("session_id") or ""),
+            completed_at=str(final_task.get("completed_at") or ""),
+        )
+        for key in ("changes", "validation_errors", "lovelace_results"):
+            event_data[key] = final_task.get(key) or event_data[key]
         ok, detail = self._fire_ha_event("codex_cli_task_result", event_data)
         if not ok:
             print(f"Codex task result event failed: {detail}", flush=True)
         # No notification: the owner cancels a task on purpose, so the cancel does not need the owner.
         self._refresh_usage_status_async(force=True)
         return True
+
+    def report_interrupted_tasks(self, task_ids: list[str]) -> threading.Thread | None:
+        """Send the result event of each task that this start marked as failed; return the thread that sends them.
+
+        The events are made now, so a message that starts next in the same chat does not change them. They are sent
+        on a thread of their own, because Home Assistant may not answer yet and the start must not wait for it.
+        """
+        events = []
+        with self._state.lock:
+            for task_id in task_ids:
+                task = self._state.tasks.get(task_id)
+                if task is not None:
+                    events.append(end_event(
+                        task_id, str(task.get("current_turn_id") or ""), "failed", str(task.get("summary") or ""),
+                        details=str(task.get("details") or ""), rc=task.get("returncode"),
+                        session_id=str(task.get("session_id") or ""),
+                        completed_at=str(task.get("completed_at") or "")))
+        if not events:
+            return None
+        thread = threading.Thread(target=self._send_start_events, args=(events,), daemon=True, name="start-events")
+        thread.start()
+        return thread
+
+    def _send_start_events(self, events: list[dict[str, Any]]) -> None:
+        """Send each event once, trying again for a short time; an event that never goes out is logged."""
+        for attempt in range(START_EVENT_ATTEMPTS):
+            if attempt:
+                time.sleep(START_EVENT_RETRY_SECONDS)
+            unsent = []
+            for event_data in events:
+                ok, detail = self._fire_ha_event("codex_cli_task_result", event_data)
+                if not ok:
+                    unsent.append((event_data, detail))
+            if not unsent:
+                return
+            events = [event_data for event_data, _detail in unsent]
+        for event_data, detail in unsent:
+            print(f"Codex task result event failed for interrupted task {event_data['task_id']}: {detail}", flush=True)
 
     def note_task_sign_in(self, task_id: str) -> None:
         """Note the sign-in and the log length a task's exchange starts with, so a refusal is tied to that sign-in."""
@@ -285,10 +345,11 @@ class MessageStop:
         if self._task_failed_on_sign_in(task_id, details):
             summary = self._sign_in_expired_summary()
         with self._state.lock:
-            existing_session_id = str(self._state.tasks.get(task_id, {}).get("session_id") or "")
+            task = self._state.tasks.get(task_id, {})
+            existing_session_id = str(task.get("session_id") or "")
+            turn_id = str(task.get("current_turn_id") or "")
         resolved_session_id = str(session_id or existing_session_id)
         self._write_task_log(task_id, "worker", details)
-        empty_check = dict(EMPTY_CONFIG_CHECK)
         task_updates: dict[str, Any] = {
             "status": "failed",
             "completed_at": completed_at,
@@ -301,7 +362,7 @@ class MessageStop:
             "validation_errors": [],
             "lovelace_results": [],
             "attachments": [],
-            "config_check": dict(empty_check),
+            "config_check": dict(EMPTY_CONFIG_CHECK),
             "recovery_files": [],
             "backups": [],
         }
@@ -309,30 +370,8 @@ class MessageStop:
             task_updates["session_id"] = resolved_session_id
         if self._update_task(task_id, **task_updates) is False:
             return
-        event_data = {
-            "task_id": task_id,
-            "status": "failed",
-            "codex_status": "failed",
-            "summary": summary,
-            "question": "",
-            "details": details,
-            "returncode": None,
-            "session_id": resolved_session_id,
-            "completed_at": completed_at,
-            "changes": {"added": [], "changed": [], "deleted": []},
-            "validation_errors": [],
-            "lovelace_results": [],
-            "attachments": [],
-            "config_check": dict(empty_check),
-            "recovery_files": [],
-            "backups": [],
-            "response": {
-                "status": "failed",
-                "summary": summary,
-                "question": "",
-                "details": details,
-            },
-        }
+        event_data = end_event(task_id, turn_id, "failed", summary, details=details,
+                               session_id=resolved_session_id, completed_at=completed_at)
         ok, detail = self._fire_ha_event("codex_cli_task_result", event_data)
         if not ok:
             print(f"Codex task result event failed: {detail}", flush=True)
@@ -394,12 +433,15 @@ class MessageStop:
         if self._task_cancellation_requested(task_id):
             return
         self._write_task_log(task_id, "worker", f"Remote Control holds this chat's thread ({self._redact(str(exc))}).")
-        result = {"status": "failed", "summary": PHONE_HAS_CHAT, "question": "", "details": ""}
-        if not self._update_task(task_id, **result, completed_at=self._utc_now(), returncode=None,
-                                 error="", phone_holds_chat=True):
+        completed_at = self._utc_now()
+        if not self._update_task(task_id, status="failed", summary=PHONE_HAS_CHAT, question="", details="",
+                                 completed_at=completed_at, returncode=None, error="", phone_holds_chat=True):
             return
+        with self._state.lock:
+            task = self._state.tasks.get(task_id, {})
+            turn_id, session_id = (str(task.get(key) or "") for key in ("current_turn_id", "session_id"))
         # An automation that waits for the result gets one, as after any other failure.
-        ok, detail = self._fire_ha_event("codex_cli_task_result", {
-            "task_id": task_id, "codex_status": "failed", "returncode": None, **result, "response": result})
+        ok, detail = self._fire_ha_event("codex_cli_task_result", end_event(
+            task_id, turn_id, "failed", PHONE_HAS_CHAT, session_id=session_id, completed_at=completed_at))
         if not ok:
             print(f"Codex task result event failed: {detail}", flush=True)
