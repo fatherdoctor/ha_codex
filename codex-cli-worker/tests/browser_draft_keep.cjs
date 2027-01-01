@@ -10,7 +10,7 @@ const BASE = "http://127.0.0.1:9137/preview/";
 const CHAT = "preview-14";
 const TEXT = "Which invented lights are on the porch?";
 const OTHER_TEXT = "A different invented question";
-// The format the release branch kept the window's own copy in: plain text under the chat's key.
+// The format an older page keeps the window's own copy in: plain text under the chat's old key.
 const LEGACY = "A draft kept before this change";
 const SIGNED_IN = { status: "authenticated", pending: false,
   codex_login: { status_ok: true, has_auth_file: true, message: "Signed in" } };
@@ -22,7 +22,8 @@ const VIEWPORTS = [
 ];
 
 const box = (page) => page.locator("#message");
-const slotFor = (id) => `codex-draft:${id || ""}`;
+const slotFor = (id) => `codex-draft-record:${id || ""}`;
+const oldSlotFor = (id) => `codex-draft:${id || ""}`;
 /** Open a chat, or a new one for null, and wait until it is loaded. */
 const open = async (page, id) => {
   await page.evaluate((chat) => selectChat(chat), id);
@@ -166,8 +167,8 @@ const ROWS = [
   {
     name: "a draft an earlier version kept as plain text still comes back",
     run: async ({ browser, viewport, errors, label }) => {
-      // A chat belonging to this row alone. The release branch stored the window's own copy as plain text under
-      // the chat's key; seed that format before the page's own scripts run, then open the chat.
+      // A chat belonging to this row alone. An older page stores the window's own copy as plain text under the
+      // chat's old key; seed that format before the page's own scripts run, then open the chat.
       const id = label === "phone" ? "preview-19" : "preview-20";
       const context = await browser.newContext({ viewport });
       const page = await context.newPage();
@@ -176,13 +177,16 @@ const ROWS = [
         ([key, text]) => {
           sessionStorage.setItem(key, text);
         },
-        [slotFor(id), LEGACY],
+        [oldSlotFor(id), LEGACY],
       );
       await page.goto(BASE);
       await page.waitForFunction(() => state.catalog && state.chats.length);
       await open(page, id);
       assert.equal(await box(page).inputValue(), LEGACY, `${label}: the plain-text draft of an earlier version is read`);
-      assert.equal(await stored(page, "local", id), null, `${label}: reading the old copy writes no shared draft`);
+      // The window closes with its own copy, so only a shared draft can bring the text back. The new window has no seed.
+      const again = await reopen(context, page, errors);
+      await open(again, id);
+      assert.equal(await box(again).inputValue(), LEGACY, `${label}: the text comes back after the app closes`);
       await context.close();
     },
   },
