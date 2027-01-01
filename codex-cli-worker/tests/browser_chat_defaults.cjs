@@ -32,9 +32,69 @@ async function open(page, id) {
 const shown = (page) =>
   page.evaluate(() => ({ settings: { ...selectedSettings() }, mode: selectedPermissionMode() }));
 
+/** Simulate a failed defaults write while letting the fixture save the chat. */
+async function checkSaveWarnings(page, id, model, initial) {
+  const cases = [
+    {
+      button: "#permission-button",
+      choice: `[data-mode="${MODE}"]`,
+      dialog: "#permissions-dialog",
+      name: "permission mode",
+      saved: (current) => current.mode === MODE,
+    },
+    {
+      button: "#picker-button",
+      choice: `[data-model="${model.id}"]`,
+      dialog: "#model-popover",
+      name: "model picker settings",
+      saved: (current) => current.settings.model === model.id,
+    },
+  ];
+  const defaults = {
+    chat_settings: initial.new_chat_settings || NOTHING,
+    permission_mode: initial.new_chat_permission_mode,
+  };
+  const path = `**/preview/tasks/${id}/settings`;
+  for (const test of cases) {
+    await open(page, id);
+    await page.route(path, async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      assert.ok(data.ok);
+      await worker(page, "chat-options/new-chat", defaults);
+      await route.fulfill({
+        response,
+        json: { ...data, warning: `Could not carry over the ${test.name}. Try again in New chat.` },
+      });
+    }, { times: 1 });
+    await page.locator(test.button).click();
+    await page.locator(test.choice).click();
+    await page.locator(`${test.button}:enabled`).waitFor();
+    if (await page.locator(test.dialog).isVisible()) await page.keyboard.press("Escape");
+    await page.locator(test.dialog).waitFor({ state: "hidden" });
+    const notice = page.locator("#error");
+    await notice.waitFor({ state: "visible" });
+    const warning = await notice.textContent();
+    assert.match(warning, new RegExp(test.name, "i"));
+    assert.match(warning, /new chat/i);
+    assert.ok(test.saved(await shown(page)), "the saved choice is still selected");
+
+    await open(page, null);
+    assert.ok(!test.saved(await shown(page)), "New chat still uses its previous default");
+    await page.locator(test.button).click();
+    await page.locator(test.choice).click();
+    if (test.button === "#permission-button") await page.locator(test.dialog).waitFor({ state: "hidden" });
+    await page.locator(`${test.button}:enabled`).waitFor();
+    if (await page.locator(test.dialog).isVisible()) await page.keyboard.press("Escape");
+    assert.ok(test.saved(await shown(page)), "making the choice in New chat succeeds");
+    await worker(page, "chat-options/new-chat", defaults);
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({
     headless: true,
+    executablePath: process.env.CHROMIUM_PATH,
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
   });
   const errors = [];
@@ -84,6 +144,23 @@ const shown = (page) =>
       assert.deepEqual(await shown(page), { settings: choiceB, mode: MODE }, "a new chat gets B's choice and A's mode");
       await open(page, b);
       assert.deepEqual(await shown(page), { settings: choiceB, mode: "default" }, "chat B is unchanged");
+
+      const initial = await worker(page, "chat-options");
+      initial.new_chat_permission_mode = "default";
+      for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+        await page.setViewportSize(viewport);
+        await save(page, a, { chat_settings: choiceA, permission_mode: "default" });
+        await worker(page, "chat-options/new-chat", {
+          chat_settings: choiceA,
+          permission_mode: initial.new_chat_permission_mode,
+        });
+        await page.reload();
+        await started(page);
+        await checkSaveWarnings(page, a, second, {
+          new_chat_settings: choiceA,
+          new_chat_permission_mode: initial.new_chat_permission_mode,
+        });
+      }
     } finally {
       for (const [id, saved] of earlier) await save(page, id, saved);
       await worker(page, "chat-options/new-chat", {

@@ -403,13 +403,27 @@ class ChatRoutes:
                 return jsonify({"ok": False, "error": "Could not save conversation settings. Try again."}), 500
             self._state.tasks[task_id] = updated
             self._save_task_index()
+        warning = self._keep_saved_chat_choice(settings if "chat_settings" in payload else None,
+                                               permission_mode if "permission_mode" in payload else None)
+        result = {"ok": True, "chat_settings": settings, "permission_mode": permission_mode}
+        if warning:
+            result["warning"] = warning
+        return jsonify(result)
+
+    def _keep_saved_chat_choice(self, settings: dict[str, Any] | None, permission_mode: str | None) -> str | None:
+        """Keep the new-chat defaults and report a failed write separately from the saved chat."""
         try:
-            self._remember_chat_settings(settings if "chat_settings" in payload else None,
-                                         permission_mode if "permission_mode" in payload else None)
-        except OSError as exc:
-            # The chat keeps its choice; only the next new chat does not start on it.
-            print(f"Could not keep the choice for new chats: {exc.strerror or exc}", flush=True)
-        return jsonify({"ok": True, "chat_settings": settings, "permission_mode": permission_mode})
+            self._remember_chat_settings(settings, permission_mode)
+        except OSError:
+            print("Could not keep the choice for new chats.", flush=True)
+            choices = []
+            if settings is not None:
+                choices.append("model picker settings")
+            if permission_mode not in (None, protected_policy.FULL_ACCESS_MODE):
+                choices.append("permission mode")
+            choice = " and ".join(choices)
+            return f"This chat was saved. Could not carry over the {choice}. Open New chat and choose again to retry."
+        return None
 
     def archive_task(self, task_id):
         """Hide or restore an inactive conversation; never delete its session or files."""
