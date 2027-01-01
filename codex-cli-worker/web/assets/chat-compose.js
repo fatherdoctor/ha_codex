@@ -192,9 +192,9 @@ function choiceLocked() {
  * Say what the next message uses when that differs from the running answer, or
  * "" when nothing differs, the chat does not work or a message waits already.
  */
-function nextChoiceNote() {
+function nextChoiceNote({ includeQueued = false } = {}) {
   const task = state.task;
-  if (!task || !chatWorking() || task.queued_message) return "";
+  if (!task || !chatWorking() || (!includeQueued && task.queued_message)) return "";
   const now = task.chat_settings || NO_SELECTION;
   const next = selectedSettings();
   const own = state.catalog?.default_model;
@@ -764,6 +764,7 @@ const STEER_SUBMISSIONS_STORE = "codex-steer-submissions";
 const STEER_REQUEST_TIMEOUT_MS = 40000;
 let steerSubmissionsLoaded = false;
 const steerSubmissions = new Map();
+const steerPending = new Map();
 
 function loadSteerSubmissions() {
   if (steerSubmissionsLoaded) return;
@@ -821,11 +822,12 @@ function pruneSteerSubmissions(task) {
   if (changed) saveSteerSubmissions();
 }
 /** Submit text or a queued entry to the running turn, retaining submission_id across reconnects until settled. */
-async function submitSteer(taskId, turnId, fields) {
-  if (state.busy || !taskId || !turnId) return null;
+async function submitSteer(taskId, turnId, fields, onOutcome) {
+  if (state.busy || steerPending.has(taskId) || !taskId || !turnId) return null;
   const slot = steerSubmissionSlot(taskId, turnId, fields);
   const submissionId = getSteerSubmissionId(slot);
-  state.busy = true;
+  const pending = { ...fields, expected: $("message").value, restored: "" };
+  steerPending.set(taskId, pending);
   controls();
   showError(null);
   try {
@@ -835,50 +837,66 @@ async function submitSteer(taskId, turnId, fields) {
       "POST",
       { limitMs: STEER_REQUEST_TIMEOUT_MS },
     );
-    clearSteerSubmissionId(slot);
+    if (data.state !== "reserved") clearSteerSubmissionId(slot);
+    onOutcome?.(data, pending);
     return data;
   } catch (error) {
     if (error.status >= 400 && error.status < 500) {
       clearSteerSubmissionId(slot);
-      showError(error);
-    } else {
+      if (state.id === taskId) showError(error);
+    } else if (state.id === taskId) {
       showError(new Error(
         "Delivery could not be confirmed. Try again after reconnecting to check without sending a second copy.",
       ));
     }
     return null;
   } finally {
-    state.busy = false;
+    await refreshAfterSteer(taskId);
+    steerPending.delete(taskId);
     controls();
   }
 }
-function canSteerComposer() {
+function steerBlockReason() {
   const task = state.task;
   const turn = currentPageTurn();
-  return Boolean(
-    state.id && task?.status === "running" && turn && !turn.command && !task.queued_message &&
-    !state.files.length && !nextChoiceNote() && !slashCommand($("message").value),
-  );
+  if (steerPending.has(state.id)) return "Wait for the current delivery to finish.";
+  if (connectionLost()) return "Reconnect to send text to the current answer.";
+  if (state.busy || state.loading || state.settingsBusy || chatBatch.busy || deletingHere.has(state.id))
+    return "Wait for the current action to finish.";
+  if (task?.status !== "running" || !task.current_turn_id || turn?.turn_id !== task.current_turn_id)
+    return "Wait for this chat to start answering.";
+  if (task.permission_required) return "Review the permission request above first.";
+  if (turn.command) return "Wait for the running command to finish.";
+  return "";
 }
-const steerButton = pushButton("Send now", "subtle steer-send", () => submitComposerSteer());
+function composerSteerReason() {
+  const queueAction = state.task?.queued_message
+    ? "Handle the waiting message before using Queue."
+    : "Use Queue instead.";
+  return steerBlockReason() ||
+    (state.files.length || preparingCount(state.files) ? `Remove attachments. ${queueAction}` : "") ||
+    (slashCommand($("message").value, { includeUnavailable: true }) ? "Clear the command to send plain text." : "") ||
+    (nextChoiceNote({ includeQueued: true }) ? `Change the settings to match the current answer. ${queueAction}` : "") ||
+    (!$("message").value.trim() ? "Type text to add to the current answer." : "");
+}
+const steerButton = pushButton("Send now", "subtle steer-send", submitComposerSteer);
 steerButton.id = "steer-send";
 steerButton.hidden = true;
-steerButton.setAttribute("aria-label", "Send to running turn");
-steerButton.title = "Add this text to the running turn now";
+steerButton.setAttribute("aria-describedby", "steer-help");
 $("send").before(steerButton);
 
-function updateSteerButton() {
-  const show = canSteerComposer();
-  steerButton.hidden = !show;
-  steerButton.disabled = !show || state.busy || state.loading || state.settingsBusy ||
-    chatBatch.busy || connectionLost() || !$("message").value.trim();
+function describeSteer(button, help, reason) {
+  button.disabled = Boolean(reason);
+  button.title = reason || "Add the text to the current answer";
+  help.textContent = reason ? `Send now: ${reason}` : "";
+  help.hidden = !reason;
 }
+
 async function submitComposerSteer() {
-  if (steerButton.disabled || !canSteerComposer()) return;
+  if (steerButton.hidden || composerSteerReason()) return;
   const id = state.id;
   const turn = currentPageTurn();
-  const text = $("message").value.trim();
-  if (!id || !turn?.turn_id || !text) return;
+  const draft = $("message").value;
   closeStatus();
   if (state.drafts.warned.has(id)) state.drafts.confirm(id);
   else if (state.drafts.isStale(id)) {
@@ -886,24 +904,83 @@ async function submitComposerSteer() {
     controls();
     return;
   }
-  const data = await submitSteer(id, turn.turn_id, { text });
-  if (data && data.state !== "refused") {
-    state.drafts.discardDraft(id);
-    $("message").value = "";
-    setTallBox(false);
-    renderSlash();
-    resizeInput();
-  } else if (data?.state === "refused") {
-    showError("Could not deliver the added text to the running turn.");
-  }
+  await submitSteer(id, turn.turn_id, { text: draft.trim() }, (data, pending) => {
+    if (data?.state === "delivered to the running turn" || data?.state === "unconfirmed") {
+      const open = state.id === id;
+      if ((open ? $("message").value : state.drafts.get(id)) === pending.expected) {
+        if (pending.restored) state.drafts.set(id, pending.restored);
+        else state.drafts.discardDraft(id);
+        if (open) {
+          $("message").value = pending.restored;
+          setTallBox(false);
+          renderSlash();
+          resizeInput();
+          controls();
+        }
+      }
+    } else if (data?.state === "refused" && state.id === id) {
+      showError("Your text was not delivered. Try Send now again or use Queue.");
+    }
+  });
+}
+async function refreshAfterSteer(id) {
+  await Promise.allSettled([loadList()]);
+  if (state.id !== id) return;
   state.generation++;
-  await Promise.allSettled([loadList(), fetchSelected(true)]);
+  await Promise.allSettled([fetchSelected(true)]);
+}
+function queuedSteerReason(entry) {
+  if (entry.steer?.state === "reserved") return "Wait for Codex to confirm delivery.";
+  if (entry.steer?.state === "unconfirmed") return "Resolve the unconfirmed delivery above.";
+  const blocked = steerBlockReason();
+  if (blocked) return blocked;
+  const task = state.task;
+  const turn = currentPageTurn();
+  if (entry.sent_during_turn_id !== turn.turn_id)
+    return "Let this message start from the queue, or type new text to send now.";
+  if (entry.prompt_attachments?.length) return "Leave messages with attachments in the queue.";
+  if (entry.command || entry.answers_turn_id) return "Leave commands and answers to questions in the queue.";
+  if (!entry.message?.trim()) return "Edit the waiting message to add text.";
+  const mode = turn.permission_mode || task.permission_mode || "default";
+  const current = task.chat_settings || NO_SELECTION;
+  const next = entry.chat_settings || NO_SELECTION;
+  if ((entry.permission_mode || mode) !== mode ||
+      ["model", "reasoning_effort", "fast"].some(field => (current[field] ?? null) !== (next[field] ?? null)))
+    return "Leave this message in the queue to use its own model and permission settings.";
+  return "";
+}
+async function steerQueued(taskId, entry) {
+  if (state.id !== taskId || state.task?.queued_message?.queue_id !== entry.queue_id ||
+      state.task.queued_message.steer || queuedSteerReason(entry)) return;
+  const data = await submitSteer(taskId, currentPageTurn().turn_id, {
+    queue_id: entry.queue_id, revision: entry.revision ?? 0,
+  });
+  if (data?.state === "refused" && state.id === taskId)
+    showError("The message is back in the queue. Try Send now again or let it start from the queue.");
+}
+function recoverQueuedEdit(edit) {
+  if (state.edit === edit) state.edit = null;
+  if (!edit.text.trim() || edit.text === edit.original) return;
+  returnMessage(edit.taskId, edit.text);
+  if (state.id === edit.taskId) {
+    renderSlash();
+    showError("The waiting message changed. Your unsaved edit is in the message box.");
+  }
 }
 document.addEventListener("chat-view", () => {
   if (state.task) pruneSteerSubmissions(state.task);
-  const delivery = state.task?.queued_message?.steer?.state;
-  if (delivery && !stopWords() && !state.task.permission_required &&
-      !state.drafts.warned.has(state.id) && !heldByQuestion(state.task))
-    $("notice").textContent = STEER_STATE_LABELS[delivery];
-  updateSteerButton();
+  steerButton.hidden = state.task?.status !== "running";
+  describeSteer(steerButton, $("steer-help"), steerButton.hidden ? "" : composerSteerReason());
+  const button = $("queued-steer");
+  const entry = state.task?.queued_message;
+  if (!button) return;
+  const current = entry && button.dataset.queueId === entry.queue_id;
+  const reason = current ? queuedSteerReason(entry) : "Wait for the queue to refresh.";
+  describeSteer(button, $("queued-steer-help"), reason);
+  const locked = !current || Boolean(entry.steer) || steerPending.get(state.id)?.queue_id === entry.queue_id;
+  for (const control of [$("queued-edit-button"), $("queued-remove")]) {
+    if (!control) continue;
+    control.disabled = locked;
+    control.title = locked ? reason : "";
+  }
 });

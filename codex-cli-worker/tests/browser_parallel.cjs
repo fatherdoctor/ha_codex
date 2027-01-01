@@ -34,7 +34,7 @@ class MockWorker {
   }
 
   reset(working, {places = 2, old = false} = {}) {
-    Object.assign(this, {working, places, old, queue: [], sent: [], stopped: [], asks: null, unread: []});
+    Object.assign(this, {working, places, old, queue: [], sent: [], stopped: [], asks: null, unread: [], started: null});
   }
 
   /** Put one message in the queue, behind the others. */
@@ -49,10 +49,15 @@ class MockWorker {
     const question = asks === 'question' ? 'Which lamp do you mean?' : '';
     const turn = {turn_id: String(CHATS.indexOf(id)).repeat(32), message: `Message of ${id}`, status, created_at: TIME,
       summary: status === 'running' ? '' : `Answer of ${id}`, question};
+    const turns = [{...turn, steered: this.deliveries?.filter(record => record.task_id === id)}];
+    if (this.started?.task_id === id) {
+      turns[0].status = 'completed';
+      turns.push({...turn, turn_id: '3'.repeat(32), message: this.started.message});
+    }
     return {task_id: id, title: `Synthetic ${id}`, status, created_at: TIME, updated_at: TIME, summary: turn.summary,
       question, pinned: false, archived: false, can_continue: true, permission_required: asks === 'permission',
       unread: this.unread.includes(id),
-      history_incomplete: false, turns: [turn], current_turn_id: turn.turn_id,
+      history_incomplete: false, turns, current_turn_id: turns.at(-1).turn_id,
       queued_message: this.queue.find(entry => entry.task_id === id) || null};
   }
 
@@ -80,6 +85,7 @@ class MockWorker {
     if (!id) return route.fulfill({json: this.list()});
     if (action === 'activity') return route.fulfill({json: {ok: true, steps: [], seq: 0,
       turn_id: this.task(id).current_turn_id, running: this.working.includes(id), elapsed_ms: 1000}});
+    if (action === 'steer') return this.deliver(route, id, request.postDataJSON());
     if (action === 'continue') return route.fulfill({json: this.send(id, request.postDataJSON())});
     if (action === 'cancel') {
       this.stopped.push(id);
@@ -90,8 +96,9 @@ class MockWorker {
   }
 }
 
-(async () => {
-  const browser = await chromium.launch({headless: true});
+module.exports = {MockWorker, FOLLOW_UP};
+if (require.main === module) (async () => {
+  const browser = await chromium.launch({executablePath: process.env.BROWSER_EXECUTABLE});
   try {
     for (const [width, height] of [[390, 844], [1280, 900]]) {
       const page = await browser.newPage({viewport: {width, height}});
@@ -215,6 +222,27 @@ class MockWorker {
         assert.notEqual(await page.locator('#queued-note').textContent(), 'Starts when a chat finishes.',
           `${width} ${name}: waiting line`);
       }
+
+      // The worker starts the waiting message while its editor is still open.
+      worker.reset(['chat-a']);
+      worker.enqueue(FOLLOW_UP);
+      await open('chat-a');
+      await page.locator('#message').fill('Existing draft');
+      await page.locator('#queued-edit-button').click();
+      const editor = page.locator('#queued-edit');
+      await editor.fill('');
+      assert(await page.locator('#queued-save').isDisabled(), 'An empty edit cannot be saved');
+      assert(await page.locator('#queued-edit-help').isVisible(), 'The editor explains how to enable Save');
+      await editor.fill('Unsaved edit');
+      [worker.started] = worker.queue;
+      worker.queue = [];
+      await page.locator('#refresh').evaluate(button => button.click());
+      await editor.waitFor({state: 'detached'});
+      await page.locator('.message.user').filter({hasText: FOLLOW_UP.message}).waitFor();
+      assert.equal(await page.locator('#message').inputValue(), 'Unsaved edit\n\nExisting draft');
+      await open('chat-b');
+      await open('chat-a');
+      assert.match(await page.locator('#message').inputValue(), /Unsaved edit/);
 
       assert.deepEqual(errors, [], `${width} page errors`);
       await page.close();
