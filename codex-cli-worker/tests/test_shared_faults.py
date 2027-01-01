@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 from test_live_exchange import LiveCodex, LiveExchangeCase, server
 from test_codex_host import FakeSession
-from test_shared_host import SocketPeer, build_host
+from test_shared_host import PAGE_TURN, THREAD, LockedConnection, SocketPeer, build_host
+import remote_host_parts
 
 
 class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
@@ -119,3 +120,72 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
                     task = self.message()
                 self.assertEqual(task["status"], "failed")
                 self.assertIn("history", task["summary"].lower())
+
+    def test_a_load_on_a_silent_line_is_tried_once_more_and_a_turn_starts_at_most_once(self):
+        """Each line waits as the WebSocket library does, so a close of a silent one must not wait for the host."""
+        def join_shared_threads():
+            for thread in threading.enumerate():
+                if thread.name.startswith("shared-host-"):
+                    thread.join(5)
+
+        self.addCleanup(join_shared_threads)  # Last of all: the threads end after their host and their peers.
+        self.stack.enter_context(patch.object(remote_host_parts, "CLOSE_SECONDS", 0.2))
+        self.stack.enter_context(patch.object(server, "live_tool_programs", return_value=[]))
+        cases = (  # label, the saved chat, the lines that answer no load, the start's reply is lost, status, loads, starts
+            ("a new chat, the first line is silent", None, 1, False, "completed", 2, 1),
+            ("a saved chat, the first line is silent", THREAD, 1, False, "completed", 2, 1),
+            ("every line is silent", THREAD, 99, False, "failed", 2, 0),
+            ("the reply to turn/start is lost", None, 0, True, "failed", 1, 1),
+        )
+        for label, saved, silent, lost, status, loads, starts in cases:
+            with self.subTest(label=label), patch.dict(server.state.tasks, clear=True):
+                peers: list[SocketPeer] = []
+
+                def end_peers(peers=peers):
+                    for peer in peers:
+                        peer.stop()
+                        peer.connection.shutdown(0)
+
+                def connector(_path, peers=peers, silent=silent, lost=lost):
+                    peer = SocketPeer(LockedConnection())
+                    if len(peers) < silent:
+                        peer.silent = {"thread/start", "thread/resume", "thread/loaded/list"}
+                    answer = peer._answer
+
+                    def serve(message):
+                        if message.get("method") != "turn/start":
+                            answer(message)
+                        elif lost:
+                            peer.served.append(message)
+                            peer.end()
+                        else:
+                            answer(message)
+                            thread = message["params"]["threadId"]
+                            peer.notice("item/completed", {"threadId": thread, "turnId": PAGE_TURN, "item": {
+                                "id": "answer", "type": "agentMessage", "phase": "final_answer",
+                                "text": json.dumps({"status": "completed", "summary": "Done"})}})
+                            peer.notice("turn/completed", {
+                                "threadId": thread, "turn": {"id": PAGE_TURN, "status": "completed"}})
+
+                    peer._answer = serve
+                    peers.append(peer)
+                    return peer.line
+
+                host = build_host(connector, reply_timeout=0.5)
+                self.addCleanup(end_peers)
+                self.addCleanup(host.close)
+                ended: list[dict] = []
+                with patch.object(server.state, "live_codex", host):
+                    runner = threading.Thread(target=lambda: ended.append(self.message(saved)), daemon=True)
+                    runner.start()
+                    runner.join(30)
+                    self.assertFalse(runner.is_alive(), "the message ended without an answer of the silent line")
+                task = ended[0]
+                self.assertEqual(task["status"], status, task.get("error"))
+                served = [message for peer in peers for message in peer.served]
+                self.assertEqual(len([m for m in served if m.get("method") in ("thread/start", "thread/resume")]), loads)
+                turns = [m["params"]["threadId"] for m in served if m.get("method") == "turn/start"]
+                self.assertEqual(turns, [THREAD] * starts, "one turn at most, on the chat the load returned")
+                self.assertEqual(self.started_alone, [], "no process beside the host")
+                if not starts:
+                    self.assertEqual(task["summary"], server.SHARED_NOT_READY)

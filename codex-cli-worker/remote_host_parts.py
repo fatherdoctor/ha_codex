@@ -28,6 +28,9 @@ TOOL_STATUS = {"connected": "ready", "failed": "failed", "cancelled": "cancelled
 TOOL_POLL_SECONDS = 0.25
 # Codex's refusal while a thread unloads; _ask_open sends the request again until the thread has closed.
 CLOSING = "is closing; retry"
+# How long a close waits for the connection's own close, and then once more after it shut the socket down. A test
+# replaces it in this module.
+CLOSE_SECONDS = 2.0
 
 
 class HostLine:
@@ -36,17 +39,25 @@ class HostLine:
     The host speaks WebSocket over its Unix socket. Each message holds whole JSON-RPC lines, and the host puts no
     newline at the end of one, so the end of a message is the end of a line. Each flush goes out as one message.
     Closing the line closes this connection only: the host goes on for every other client.
+
+    `raw` is the socket below the connection. A close that the connection does not finish in time shuts it down,
+    which ends the receive of the frame reader.
     """
 
-    def __init__(self, connection: Any) -> None:
+    def __init__(self, connection: Any, raw: Any = None) -> None:
         import remote_host
         self.connection = connection
+        self._raw = raw if raw is not None else getattr(connection, "sock", None)
         self._pending: deque[str] = remote_host.deque()
         self._condition = remote_host.threading.Condition()
         self._closed = False
+        self._closing = False  # close() ran or runs: a second call does nothing.
         self._write_lock = remote_host.threading.Lock()
         self._outbox: list[str] = []
-        remote_host.threading.Thread(target=self._read_frames, daemon=True, name="shared-host-frame-reader").start()
+        self._last_frame = remote_host.time.monotonic()  # When the last frame came, or when the line was made.
+        self.frame_reader = remote_host.threading.Thread(target=self._read_frames, daemon=True,
+                                                         name="shared-host-frame-reader")
+        self.frame_reader.start()
 
     @classmethod
     def connect(cls, path: Path, timeout: float = CONNECT_SECONDS) -> HostLine:
@@ -62,7 +73,7 @@ class HostLine:
             raw.close()
             raise
         raw.settimeout(None)  # The reader waits for messages until the connection closes, as the proof did.
-        return cls(connection)
+        return cls(connection, raw)
 
     def write(self, text: str) -> None:
         """Buffer one written line; flush sends it as one frame. A closed line refuses every write."""
@@ -86,12 +97,14 @@ class HostLine:
 
     def _read_frames(self) -> None:
         """Keep the lines of every message until the connection ends; readline hands them out."""
+        import remote_host
         try:
             while True:
                 frame = self.connection.recv()
                 if not frame:
                     break
                 text = frame if isinstance(frame, str) else frame.decode("utf-8", "replace")
+                self._last_frame = remote_host.time.monotonic()
                 with self._condition:
                     self._pending.extend(f"{line}\n" for line in text.split("\n") if line.strip())
                     self._condition.notify_all()
@@ -108,13 +121,39 @@ class HostLine:
             self._condition.wait_for(lambda: self._pending or self._closed)
             return self._pending.popleft() if self._pending else ""
 
+    def quiet_seconds(self) -> float:
+        """How long ago the last frame came on this line, or the line was made when none has come."""
+        import remote_host
+        return remote_host.time.monotonic() - self._last_frame
+
     def close(self) -> None:
-        """Close this connection only; the host serves every other client on its own. Done twice is done once."""
+        """Close this connection only; the host serves every other client on its own. Done twice is done once.
+
+        The close takes a bounded time, also when the host answers nothing. The WebSocket library reads the host's
+        answer to its close under the lock that the frame reader holds while it waits for a frame, so its close does
+        not return on a silent line. It runs on a thread of its own for CLOSE_SECONDS; after that the socket below
+        is shut down, which ends the frame reader's receive and, with it, the library's close.
+        """
         import remote_host
         with self._write_lock:
-            self._closed = True
+            first = not self._closing
+            self._closing = self._closed = True
         with self._condition:
             self._condition.notify_all()
+        if not first:
+            return
+        closer = remote_host.threading.Thread(target=self._close_connection, daemon=True, name="shared-host-close")
+        closer.start()
+        closer.join(CLOSE_SECONDS)
+        if closer.is_alive():
+            if self._raw is not None:
+                with remote_host.suppress(Exception):
+                    self._raw.shutdown(remote_host.socket.SHUT_RDWR)
+            closer.join(CLOSE_SECONDS)
+
+    def _close_connection(self) -> None:
+        """The connection's own close, which says goodbye to the host when the host still listens."""
+        import remote_host
         with remote_host.suppress(Exception):
             self.connection.close()
 
@@ -177,6 +216,15 @@ class SharedHost(codex_host.CodexHost):
             taken = self._take_process() if self.process is not None and not self._closed else None
         if taken is not None:
             self._finish_stop(taken, "the page left the shared chat", "The page left the shared chat.")
+
+    def _line_facts(self) -> tuple[float, list[tuple[str, Any]]]:
+        """The time since the last frame on this line, and the two threads that read it: the one that takes the
+        frames from the socket and the one that gives each line to its place. Lock held."""
+        line = getattr(self.process, "line", None)
+        if not isinstance(line, HostLine):
+            return super()._line_facts()
+        return line.quiet_seconds(), [("frame reader", line.frame_reader),
+                                      ("line reader", self._readers[0] if self._readers else None)]
 
     def _unload(self, thread_id: str) -> bool:
         """Release this client's subscription even if other clients keep the thread loaded."""

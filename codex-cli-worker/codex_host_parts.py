@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -84,6 +86,21 @@ def file_signature(path: Path | None) -> tuple[int, int] | None:
     except OSError:
         return None
     return (info.st_size, info.st_mtime_ns)
+
+
+def standing(thread: threading.Thread | None) -> str:
+    """Say whether a thread is alive and, when it is, the function in which it stands now, as "module.function".
+
+    The function is the innermost Python one: a thread that waits for a lock stands in the function that asked for
+    it, and a thread that waits for the socket stands in the function that reads it. No argument and no value of the
+    function is read, so no content of a chat can reach the answer.
+    """
+    if thread is None or not thread.is_alive():
+        return "ended"
+    frame = sys._current_frames().get(thread.ident)
+    if frame is None:
+        return "alive"
+    return f"alive in {Path(frame.f_code.co_filename).stem}.{frame.f_code.co_name}"
 
 
 def _thread_of(params: dict[str, Any]) -> Any:
@@ -396,6 +413,8 @@ class HostReader:
         """Read the process output for its whole life. The end of the output is a crash."""
         try:
             for line in iter(handle.readline, ""):
+                # For the log line of a load that gets no answer. Not the host's clock: a caller may count its calls.
+                self._last_output = time.monotonic()
                 try:
                     message = json.loads(line)
                 except ValueError:
