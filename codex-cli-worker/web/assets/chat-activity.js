@@ -240,7 +240,9 @@ function withoutOpenMark(words) {
     const parts = line.split(mark);
     if (parts.length % 2 === 0) line = parts.slice(0, -1).join(mark) + parts.at(-1);
   }
-  return words.slice(0, start) + line.replace(/(^|[^*])\*$/, "$1"); // The first half of a bold mark.
+  // Only an unmatched trailing * can be the first half of a bold mark; a closed *italic* keeps its end.
+  if ((line.match(/\*/g) || []).length % 2 === 1) line = line.replace(/(^|[^*])\*$/, "$1");
+  return words.slice(0, start) + line;
 }
 /** Draw the words of the latest exchange, when it has a box for them. */
 function drawWords() {

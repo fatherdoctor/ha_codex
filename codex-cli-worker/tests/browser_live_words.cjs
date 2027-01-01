@@ -230,7 +230,8 @@ const ROWS = [
   } },
   { name: "a mark that is not closed yet", async check(page, worker, label) {
     for (const [written, shown] of [["The **por", "The por"], ["The **porch*", "The porch"], ["The **porch** is `o", "The porch is o"],
-      ["The **porch** is `on`", "The porch is on"], ["The *", "The"], ["Two * three", "Two * three"]]) {
+      ["The **porch** is `on`", "The porch is on"], ["The light is *on*", "The light is on"], ["The *", "The"],
+      ["Two * three", "Two * three"]]) {
       worker.live.partial = written;
       await until(page, async () => await shownWords(page) === shown, `${label}: "${written}"`);
     }
