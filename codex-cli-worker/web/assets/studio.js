@@ -368,9 +368,9 @@ loadAgentsHint();
 document.addEventListener("thread-action", async event => {
   const {action, id} = event.detail;
   if (action === "archive" && !chatBatch.busy) {
+    const archived = !chatOf(id)?.archived;
     try {
-      const chat = chatById(id) || (id === state.id ? state.task : null);
-      await api(`tasks/${encodeURIComponent(id)}/archive`, {archived: !chat?.archived});
+      await api(`tasks/${encodeURIComponent(id)}/archive`, {archived});
     } catch (error) {
       // The chat stays where it is, and the worker's own words stay in the notice. A save failure, and not
       // the busy wait, also asks for a refresh and a look at the list, because the choice may not have saved.
@@ -387,11 +387,14 @@ document.addEventListener("thread-action", async event => {
       showFailure(failure);
       return;
     }
-    // The move worked: clear an earlier notice, and let the list show the chat in its new place.
+    // The move worked: clear an earlier notice, and take the chat out of the list it left.
     showError(null);
     sidebarError(null);
+    dropMovedChat(id, archived);
     // The list read is its own: a failure to refresh is a connection matter, not a move that must be done again.
     try {
+      // The row is gone, so the list read no longer closes the open chat: wait until the page can close it here.
+      await openChatSettled(id);
       if (id === state.id) await selectChat(null);
       await loadList();
     } catch (error) { showError(error); }

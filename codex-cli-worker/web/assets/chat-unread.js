@@ -561,11 +561,24 @@ function renderList() {
   $("load-more").hidden = state.next === null;
 }
 /**
+ * The worker confirmed that one chat was archived or restored: take its row out of the list it left. A refresh of more
+ * than 500 loaded chats keeps the rows it does not cover, so the row would stay. A list answer asked for before this
+ * moment may still hold the chat in its old place, so it is not used. The user can have switched to the other list
+ * meanwhile; the chat belongs there, and its row stays.
+ */
+function dropMovedChat(id, archived) {
+  chatBatch.mark += 1;
+  if (Boolean(state.archived) === archived) return;
+  state.chats = state.chats.filter((chat) => chat.task_id !== id);
+  renderList();
+}
+/**
  * Fetch the chat list from the worker: a refresh of the chats already loaded,
  * or the next 20 when older is set. Updates state.chats and the chats that work,
  * redraws the list, and opens a new chat when the open one is gone. While a
  * batch runs only its own closing read is sent, and an answer from before a
- * batch or a list switch is dropped; both return null, else the answer.
+ * batch, a confirmed move or a list switch is dropped; both return null, else
+ * the answer.
  */
 async function loadList(older = false, closing = false) {
   if (chatBatch.busy && !closing) return null;
