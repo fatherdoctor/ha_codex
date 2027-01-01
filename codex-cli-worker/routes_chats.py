@@ -274,7 +274,7 @@ class ChatRoutes:
             working = self._working_chats_locked()
             queue_error = {}
             try:
-                waiting = self._queue_payload_locked()
+                waiting = [self._with_chat_wait_locked(entry) for entry in self._queue_payload_locked()]
             except OSError as exc:
                 # The chats stay readable while the stored queue is not; the answer says why no message is listed.
                 waiting, queue_error = [], {"queue_error": str(exc)}
@@ -282,6 +282,17 @@ class ChatRoutes:
         return jsonify({"ok": True, "tasks": result, "total": len(ordered),
                         "next_offset": next_offset if next_offset < len(ordered) else None,
                         **working, "queue": waiting, **queue_error})
+
+    def _with_chat_wait_locked(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """Add the status and the permission wait of its chat to a queue entry, under the names a listed chat has.
+
+        The page of chats can leave that chat out. A new chat that waits for its first message has neither yet.
+        """
+        task = self._state.tasks.get(entry["task_id"])
+        if task is None:
+            return entry
+        chat = self._task_payload(task, summary=True)
+        return {**entry, "status": chat["status"], "permission_required": chat["permission_required"]}
 
     def chat_options(self) -> Response:
         """Return the models, defaults, and settings the web UI needs."""
