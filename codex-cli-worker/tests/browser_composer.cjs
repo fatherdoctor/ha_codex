@@ -111,6 +111,31 @@ const cases = [
         await page.locator('.exchange.queued').waitFor({state: 'detached'});
       }
       assert.equal(worker.deliveries[1].queue_id, 'entry-0');
+
+      // An edit whose save fails after a chat switch goes to the draft of its own chat.
+      worker.queue = [];
+      worker.enqueue({...FOLLOW_UP});
+      await refresh();
+      await message.fill('');
+      await page.waitForFunction(() => document.querySelector('#queued-edit-button')?.disabled === false);
+      let failSave;
+      const saveWaits = new Promise(resolve => { failSave = resolve; });
+      await page.route(/\/preview\/queue\//, async route => {
+        await saveWaits;
+        await route.fulfill({status: 500, json: {ok: false, error: 'The worker is busy.'}});
+      });
+      await page.locator('#queued-edit-button').click();
+      await page.locator('.exchange.queued textarea').fill('The edited text');
+      const saving = page.waitForRequest(/\/preview\/queue\//);
+      await page.locator('#queued-save').click();
+      await saving;
+      await open('chat-b');
+      const failed = page.waitForResponse(/\/preview\/queue\//);
+      failSave();
+      await failed;
+      assert.equal(await message.inputValue(), 'Draft in the other chat');
+      await open('chat-a');
+      await page.waitForFunction(() => document.querySelector('#message').value === 'The edited text');
       assert.deepEqual(errors, [], `${width} touch=${touch} page errors`);
       await page.close();
     }

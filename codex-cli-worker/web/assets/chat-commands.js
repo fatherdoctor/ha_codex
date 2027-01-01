@@ -1,5 +1,5 @@
 "use strict";
-// Pending image uploads for the message box, and its slash commands: their table, the list above the box, and its keys, blur and focus.
+// Pending image uploads for the message box, the editor of a waiting message, and the slash commands: their table, the list above the box, and its keys, blur and focus.
 // Loads right after chat-compose.js, whose handlers use the names below only once every script has loaded.
 
 /** Read a pending image as base64 for the JSON request body. */
@@ -513,3 +513,41 @@ $("message").addEventListener("focus", () => {
   slash.dismissed = null;
   renderSlash();
 });
+
+/** Open the editor for a waiting message, starting from its current text. */
+function startEdit(entry) {
+  const text = entry.message || "";
+  state.edit = { id: entry.queue_id, taskId: state.id, text, original: text, saving: false };
+  showError(null);
+  renderTask(true);
+}
+/** Close the editor and keep the waiting message as it was. */
+function cancelEdit() {
+  if (state.edit?.saving) return;
+  state.edit = null;
+  renderTask(true);
+}
+/** Save the edited text of a waiting message. */
+async function saveEdit() {
+  const edit = state.edit;
+  const message = edit?.text.trim();
+  if (!message || edit.saving) return;
+  edit.saving = true;
+  renderTask(true);
+  showError(null);
+  try {
+    await api(`queue/${encodeURIComponent(edit.id)}`, { message });
+    if (state.edit === edit) state.edit = null;
+  } catch (error) {
+    edit.saving = false;
+    // A chat switch closes the editor, and a 404 means the message started: both keep the text as a draft.
+    const closed = state.edit !== edit;
+    if (closed || error.status === 404) recoverQueuedEdit(edit);
+    if (error.status !== 404)
+      showError(closed && edit.text !== edit.original
+        ? new Error(`Your edit was not saved. It is in the message box of its chat. ${error.message || ""}`.trim())
+        : error);
+    if (state.id === edit.taskId) renderTask(true);
+  }
+  await reloadQueue();
+}
