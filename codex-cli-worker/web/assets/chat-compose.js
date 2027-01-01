@@ -312,6 +312,7 @@ async function saveSelection(settings) {
     state.chatSettings.set(id, settings);
     // The worker decides what the next new chat starts on: an add-on option can set the model or the level.
     await loadChatOptions(true);
+    if (data.warning) showError(data.warning);
   } catch (error) {
     if (previous) state.chatSettings.set(id, previous);
     else state.chatSettings.delete(id);

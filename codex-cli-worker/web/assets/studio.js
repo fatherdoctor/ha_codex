@@ -68,10 +68,12 @@ for (const button of document.querySelectorAll("[data-mode]")) {
     const previous = state.permissionModes.get(id);
     try {
       let mode = button.dataset.mode;
+      let warning;
       if (id) {
         // Only the mode: the worker keeps each choice it gets for new chats, and this chat's model was not picked now.
         const data = await api(`tasks/${encodeURIComponent(id)}/settings`, { permission_mode: mode });
         mode = data.permission_mode;
+        warning = data.warning;
         if (id === state.id && state.task) state.task.permission_mode = mode;
         state.permissionModes.set(id, mode);
         // The worker keeps the pick for new chats too.
@@ -83,6 +85,7 @@ for (const button of document.querySelectorAll("[data-mode]")) {
         await keepNewChatMode(mode);
       }
       $("permissions-dialog").close();
+      showError(warning);
       updateStudio();
     } catch (error) {
       if (previous) state.permissionModes.set(id, previous);
