@@ -1,0 +1,1 @@
+**A dropped send explains what happened and when to try again.** The message may have reached the worker, and your text and files stay in the box. Wait for the connection line to go away before sending again.
