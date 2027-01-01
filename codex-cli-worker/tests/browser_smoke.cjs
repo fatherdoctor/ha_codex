@@ -378,36 +378,53 @@ async function checkPlainFailures(browser, errors) {
           "Resets 12:00 on 8 Oct",
         ],
       ], );
-    // An account can lack either limit, or both. In a good read, a limit the
-    // account does not report reads Unknown; a bad value or a failed read reads
-    // Unavailable. Both show an empty outline, and the other limit keeps its bar.
+    // An account can lack either limit, or both. A good read hides the whole row
+    // of a limit the account does not report, until a later read shows it again.
+    // A bad value or a failed or deferred read without a value keeps the row: it
+    // reads Unavailable with an empty outline.
     /**
      * Render a quota payload in the page and return, for each limit, the text
-     * shown, the bar width, and the bar's classes.
+     * shown, the bar width, and the bar's classes, or "hidden" when the label,
+     * the bar and the figure are all hidden. A row hidden in part is an error.
      */
     const quotaRows = (usage) =>
       page.evaluate((value) => {
         renderUsage(value);
-        return ["usage-five-hour", "usage-weekly"].map((id) => {
+        return [["5h", "usage-five-hour"], ["7d", "usage-weekly"]].map(([name, id]) => {
           const fill = document.getElementById(`${id}-bar`);
-          return [
-            document.getElementById(id).textContent,
-            fill.style.width,
-            fill.parentElement.className,
-          ];
+          const figure = document.getElementById(id);
+          const label = [...document.getElementById("usage").children].find(
+            (node) => node.textContent.trim() === name, );
+          const hidden = [label, fill.parentElement, figure].filter(
+            (node) => getComputedStyle(node).display === "none", ).length;
+          if (hidden === 3) return "hidden";
+          if (hidden) throw new Error(`the ${name} row is hidden only in part`);
+          return [figure.textContent, fill.style.width, fill.parentElement.className];
         });
       }, usage);
     const missing = ["Unavailable", "0px", "usage-bar unknown"];
-    const unreported = ["Unknown", "0px", "usage-bar unknown"];
-    assert.deepEqual(await quotaRows({ status: "ok", weekly_percent: "87" }), [
-      unreported,
+    const note = page.locator("#usage-note");
+    const weeklyOnly = [
+      "hidden",
       ["87% left", "87%", "usage-bar"],
-    ]);
-    assert.equal(await page.locator("#usage-note").isHidden(), true);
+    ];
+    // In this order, each window goes away and comes back.
+    for (const [usage, rows] of [
+      [{ status: "ok", weekly_percent: "87" }, weeklyOnly],
+      [{ status: "ok", five_hour_percent: "2", weekly_percent: "" }, [["2% left", "2%", "usage-bar low"], "hidden"]],
+      [{ status: "ok", five_hour_percent: "", weekly_percent: "87" }, weeklyOnly],
+      [{ status: "ok", five_hour_percent: 0, weekly_percent: 87 }, [["0% left", "0%", "usage-bar low"], weeklyOnly[1]]],
+      [{ status: "ok", five_hour_percent: "", weekly_percent: "" }, ["hidden", "hidden"]],
+    ]) {
+      assert.deepEqual(await quotaRows(usage), rows, JSON.stringify(usage));
+      assert.equal(await note.isHidden(), true);
+    }
+    // A deferred read keeps both rows and says that the quota is the last known.
     assert.deepEqual(
-      await quotaRows({ status: "ok", five_hour_percent: "2", weekly_percent: "" }),
-      [["2% left", "2%", "usage-bar low"], unreported], );
-    // Neither limit, values that are not percentages, and no quota data at all.
+      await quotaRows({ status: "deferred", five_hour_percent: "", weekly_percent: "87" }),
+      [missing, weeklyOnly[1]], );
+    assert.match(await note.textContent(), /last known/i);
+    // No quota data, values that are not percentages, and a window not reported.
     for (const usage of [
       {},
       { status: "error", five_hour_percent: "n/a", weekly_percent: 140 },
@@ -415,16 +432,15 @@ async function checkPlainFailures(browser, errors) {
       null,
     ]) {
       assert.deepEqual(await quotaRows(usage), [
-        usage?.status === "ok" ? unreported : missing,
+        usage?.status === "ok" ? "hidden" : missing,
         missing,
       ]);
-      const note = await page.locator("#usage-note").textContent();
-      assert.match(note, usage?.status === "ok" ? /^$/ : /^Quota is currently unavailable\. .*few minutes/);
+      assert.match(await note.textContent(), usage?.status === "ok" ? /^$/ : /^Quota is currently unavailable\. .*few minutes/);
     }
     // A failed read shows the worker's reason in place of the general note.
     const reason = "Codex usage is unavailable. Codex is not signed in.";
     assert.deepEqual(await quotaRows({ status: "unavailable", error: reason }), [missing, missing]);
-    assert.equal(await page.locator("#usage-note").textContent(), reason);
+    assert.equal(await note.textContent(), reason);
     await page.evaluate(() => loadUsage());
     await page.waitForFunction(
       () => document.querySelector("#usage-weekly").textContent === "3% left", );
