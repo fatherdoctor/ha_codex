@@ -21,8 +21,9 @@ function showNodesOrHide(id, nodes) {
 const detailNodes = (rows) => rows.flatMap(([term, value]) => [textNode("dt", term), textNode("dd", value)]);
 /**
  * Show the quota left for the five-hour and weekly limits as a figure and a bar, with the reset time as a tooltip, and
- * the plan line under them. A limit the account does not report reads Unknown, one with a bad value Unavailable, and a
- * note says when the quota is stale or missing, with the worker's reason when it gives one; see usageFailureNote.
+ * the plan line under them. A limit that a good read does not report has no row, one without a usable value reads
+ * Unavailable, and a note says when the quota is stale or missing, with the worker's reason when it gives one; see
+ * usageFailureNote.
  */
 function renderUsage(usage, planType) {
   // An account can lack either limit, and the worker may have no quota data at all.
@@ -34,9 +35,12 @@ function renderUsage(usage, planType) {
     const valid = Number.isFinite(percent) && percent >= 0 && percent <= 100;
     // An empty field in a good read means the account has no such window.
     const unreported = usage.status === "ok" && (raw === undefined || raw === null || raw === "");
-    $(id).textContent = valid ? `${percent}% left` : unreported ? "Unknown" : "Unavailable";
+    $(id).textContent = valid ? `${percent}% left` : "Unavailable";
     // The bar is as long as the quota left, turns red below 5%, and is an outline without a value.
     const bar = $(`${id}-bar`);
+    // A row is three cells of the grid: the label before the bar, the bar and the figure.
+    for (const cell of [bar.parentElement.previousElementSibling, bar.parentElement, $(id)])
+      if (cell) cell.hidden = unreported;
     bar.style.width = valid ? `${percent}%` : "0";
     bar.parentElement.classList.toggle("low", valid && percent < 5);
     bar.parentElement.classList.toggle("unknown", !valid);
