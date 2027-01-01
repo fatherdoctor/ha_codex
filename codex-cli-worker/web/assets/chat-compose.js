@@ -993,6 +993,8 @@ let correctionBusy = false;
 
 /** Build the correction panel once, above the message box. */
 function buildCorrectionPanel() {
+  const composeArea = document.querySelector(".compose-area");
+  if (!composeArea) return;
   const panel = textNode("section", "", "correction-panel");
   panel.id = "correction-panel";
   panel.hidden = true;
@@ -1002,6 +1004,8 @@ function buildCorrectionPanel() {
   title.append(textNode("strong", "Correction"), textNode("span", " — the original message stays in the chat"));
   const note = textNode("p", "The work already done stands: the file changes and actions of the original message "
     + "stay as they are, and your correction is sent as a new message below it.", "correction-note");
+  note.id = "correction-note";
+  panel.setAttribute("aria-describedby", note.id);
   const label = textNode("label", "Correction text", "sr-only");
   label.htmlFor = "correction-text";
   const box = document.createElement("textarea");
@@ -1023,7 +1027,7 @@ function buildCorrectionPanel() {
   help.id = "correction-help";
   help.hidden = true;
   panel.append(title, note, label, box, choice, actions, help);
-  document.querySelector(".compose-area").insertBefore(panel, $("composer"));
+  composeArea.insertBefore(panel, $("composer"));
   box.addEventListener("input", () => {
     if (!state.correction) return;
     state.correction.text = box.value;

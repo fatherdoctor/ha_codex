@@ -308,7 +308,7 @@ async function checkCorrection(browser, errors) {
     await page.locator("#correction-text").fill("Please use the kitchen light instead.");
     await page.locator("#correction-cancel").click();
     draft = await draftOf();
-    assert.equal([draft.open, draft.box], [false, "a draft I am composing"], "Cancel closes the draft, keeps the box");
+    assert.deepEqual([draft.open, draft.box], [false, "a draft I am composing"], "Cancel closes the draft, keeps the box");
     assert.equal(await page.evaluate(() => state.task.turns.length), 1, "Cancel changes nothing: no message was sent");
     // A stale turn is refused in the chat the request selected, and the draft stays.
     await openCorrect(); await page.evaluate(() => { state.correction.turn_id = "f".repeat(32); });
@@ -328,8 +328,8 @@ async function checkCorrection(browser, errors) {
       { id, actionId, turnId: original.turn_id });
     const history = await page.evaluate(async (id) => (await (await fetch(`tasks/${id}`)).json()).task.turns, id);
     assert.equal(history.length, 2, "the correction is a new message below the original");
-    assert.equal([history[0].message, history[1].corrects_turn_id], [original.message, original.turn_id], "the original stays and the new message refers to it");
-    assert.equal([again.recorded, again.turn_id], [true, history[1].turn_id], "a repeated action gives the turn it made");
+    assert.deepEqual([history[0].message, history[1].corrects_turn_id], [original.message, original.turn_id], "the original stays and the new message refers to it");
+    assert.deepEqual([again.recorded, again.turn_id], [true, history[1].turn_id], "a repeated action gives the turn it made");
     // The draft is kept on a chat switch and on a reload; the history comes back marked.
     await openCorrect();
     await page.locator("#correction-text").fill("kept across the switch");
@@ -349,7 +349,9 @@ async function checkCorrection(browser, errors) {
     await openCorrect(); draft = await draftOf();
     assert.equal(draft.follow && !draft.now && !draft.queue, true, "an idle chat offers a normal follow-up");
     await page.locator("#correction-text").fill("Please use the kitchen light instead.");
-    await page.locator("#message").fill("Take your time and wait for me."); await page.locator("#send").click();
+    await page.evaluate((id) => api(`tasks/${encodeURIComponent(id)}/continue`, {
+      message: "Take your time and wait for me.",
+    }, "POST"), id);
     await page.waitForFunction(() => state.task?.status === "running");
     await openCorrect(); draft = await draftOf();
     assert.equal(draft.now && draft.queue && !draft.follow, true, "a running chat offers Send now or Queue");
