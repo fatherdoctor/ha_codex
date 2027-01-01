@@ -229,7 +229,7 @@ function fillWords(box, words = "") {
   node.append(...next.slice(same));
   node.classList.toggle("markdown", fresh.classList.contains("markdown"));
   box.hidden = !words;
-  if (follow) area.scrollTop = area.scrollHeight;
+  if (follow) showChatEnd();
 }
 /** Leave out an open bold or code mark in the last block while the answer grows. */
 function withoutOpenMark(words) {
@@ -457,7 +457,7 @@ function renderActivity() {
   fillActivity(block, ...[toggle, list, thinking].filter(Boolean));
   placeStop();
   tickElapsed();
-  if (nearBottom) area.scrollTop = area.scrollHeight;
+  if (nearBottom) showChatEnd();
 }
 /** Name a finished list that has no "Worked for" time (a chat saved by an older version). */
 function idleLabel(stepCount, count) {

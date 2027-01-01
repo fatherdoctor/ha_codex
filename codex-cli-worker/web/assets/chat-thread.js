@@ -443,7 +443,8 @@ function renderTask(force = false) {
   const toEnd = force || (!waitsAboveAnswer && (nearBottom || newCard));
   // Before the scroll too: the note above the message box can make the chat area lower.
   controls();
-  area.scrollTop = toEnd ? area.scrollHeight : oldScroll;
+  if (toEnd) showChatEnd();
+  else area.scrollTop = oldScroll;
   if (newCard && waitsAboveAnswer) newCard.scrollIntoView({block: "nearest"});
   ensureActivity();
 }

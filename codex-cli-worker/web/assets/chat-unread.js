@@ -60,6 +60,15 @@ function chatEndInView() {
   return area.scrollHeight - area.scrollTop - area.clientHeight <= END_SLACK_PX;
 }
 let messagesHeight = $("messages").clientHeight;
+/**
+ * Put the end of the chat in view and keep the height that it was drawn for. The chat area can grow and then shrink
+ * before the observer below runs, and that one compares only with the height it knows.
+ */
+function showChatEnd() {
+  const area = $("messages");
+  area.scrollTop = area.scrollHeight;
+  messagesHeight = area.clientHeight;
+}
 /** Keep the end of the chat in view when the message box below it grows. A user who scrolled up stays where they are. */
 new ResizeObserver(() => {
   const area = $("messages");
