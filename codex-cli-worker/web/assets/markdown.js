@@ -274,7 +274,12 @@ function markdownCodeBlock(token) {
   const code = document.createElement("code");
   code.textContent = token.text;
   pre.append(code);
-  bar.append(markdownCopyButton(code));
+  // The hidden status is placed against the bar, so it scrolls with the message.
+  bar.style.position = "relative";
+  const status = document.createElement("span");
+  status.className = "sr-only";
+  status.setAttribute("role", "status");
+  bar.append(markdownCopyButton(code, status), status);
   const lang = (token.lang || "").trim().split(/\s+/)[0];
   if (lang) {
     const label = document.createElement("span");
@@ -287,8 +292,12 @@ function markdownCodeBlock(token) {
 }
 const COPY_LABEL = "Copy";
 const COPY_RESET_MS = 2000;
-/** A button that copies the text of `code`, then shows for a moment what it did. */
-function markdownCopyButton(code) {
+/**
+ * A button that copies the text of `code`, then shows for a moment what it did.
+ * Its accessible name stays "Copy code", so `status`, a live region, tells a
+ * screen reader the outcome.
+ */
+function markdownCopyButton(code, status) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "md-copy";
@@ -296,9 +305,16 @@ function markdownCopyButton(code) {
   button.setAttribute("aria-label", "Copy code");
   let reset = 0;
   button.addEventListener("click", async () => {
-    button.textContent = (await copyCodeText(code)) ? "Copied" : "Selected, copy it";
+    // Emptied first, so a second click with the same outcome is a change too.
+    status.textContent = "";
+    const copied = await copyCodeText(code);
+    button.textContent = copied ? "Copied" : "Selected, copy it";
+    status.textContent = copied ? "Code copied" : "Copy failed. The code is selected, copy it by hand.";
     clearTimeout(reset);
-    reset = setTimeout(() => { button.textContent = COPY_LABEL; }, COPY_RESET_MS);
+    reset = setTimeout(() => {
+      button.textContent = COPY_LABEL;
+      status.textContent = "";
+    }, COPY_RESET_MS);
   });
   return button;
 }
