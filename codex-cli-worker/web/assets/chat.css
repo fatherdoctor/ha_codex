@@ -866,3 +866,20 @@ details.choice-card.is-answered[open] > summary .permission-headline {
 #correction-line .correct-button {
   display: inline-block;
 }
+/* Edit stands quietly at the right, close under its message. */
+.message.user:has(+ .correct-button) {
+  margin-bottom: 0;
+}
+.exchange > .correct-button {
+  width: fit-content;
+  margin: 2px 0 6px auto;
+  padding: 3px 8px;
+  border: 0;
+  color: var(--muted);
+}
+/* For a finger the target is 44 px high (chat-accounts.css); its unseen top lies over the empty edge of the message. */
+@media (pointer: coarse) {
+  .exchange > .correct-button {
+    margin-block: -10px 0;
+  }
+}

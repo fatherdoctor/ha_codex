@@ -50,7 +50,7 @@ async function checkCorrection(browser, {name, working, button, marked}) {
   const shows = async (text, correcting, when) => assert.deepEqual(
     [await page.locator('#message').inputValue(), await page.locator('#correction-line').isVisible()],
     [text, correcting], `${name}: ${when}`);
-  const correct = page.locator('#messages .correct-button').first();
+  const correct = page.locator('#messages').getByRole('button', {name: 'Edit this message', exact: true}).first();
   const [before, original, revised] = ['A text that was there', 'Message of chat-a', 'The corrected message'];
 
   await page.goto('http://127.0.0.1:9137/preview/');
@@ -159,6 +159,13 @@ async function checkCorrection(browser, {name, working, button, marked}) {
       };
 
       await open('chat-a');
+      // The edit button ends where the message above it ends, and a finger can hit it.
+      const edit = await page.locator('#messages .correct-button').first().evaluate(button => {
+        const box = button.getBoundingClientRect();
+        return {height: box.height, off: box.right - button.previousElementSibling.getBoundingClientRect().right};
+      });
+      assert(Math.abs(edit.off) <= 8, `${width} touch=${touch}: the edit button ends ${edit.off} px off its message`);
+      if (touch) assert(edit.height >= 44, `${width}: the edit button is ${edit.height} px high`);
       await composer.waitFor();
       await disabled(composer, '#steer-help');
       await message.fill('/compact');

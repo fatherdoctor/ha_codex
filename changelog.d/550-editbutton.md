@@ -1,0 +1,1 @@
+**The button under your message now says Edit and stands quietly at the right.** Before, it said Correct, had a border and stood at the left, so it read like "that is right". The line above the message box and the mark in the chat now speak of editing too. What the button does is the same: the original message stays in the chat, and work already done stands.
