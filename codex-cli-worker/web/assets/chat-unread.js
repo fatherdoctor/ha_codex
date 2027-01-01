@@ -322,13 +322,15 @@ function controls() {
     }.`;
   if (queueing && $("send").disabled) {
     const noSession = Boolean(task && !taskActive() && !task.can_continue);
+    const preparing = "Wait for the attachment to finish preparing.";
     const reason = noSession ? notice
       : blocked && !waiting ? "Wait for the current action to finish."
-      : preparingCount(state.files) ? "Wait for the attachment to finish preparing."
+      : preparingCount(state.files) ? preparing
       : (waiting || delivery) ? notice : "Type a message or attach a file to queue it.";
     $("send").title = reason;
     $("send").setAttribute("aria-description", reason);
-    if (!notice.includes(reason)) notice = `${notice} Queue: ${reason}`.trim();
+    // An empty box and a short busy moment stay on the button: a working chat keeps its notice line empty.
+    if (reason === preparing) notice = `${notice} Queue: ${reason}`.trim();
   } else $("send").removeAttribute("aria-description");
   const words = stopWords();
   if (words) notice = words === STOPPING ? words : `${words} ${notice}`.trim();
