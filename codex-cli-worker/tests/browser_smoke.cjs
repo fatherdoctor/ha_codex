@@ -272,6 +272,98 @@ async function checkPinStays(browser, errors) {
   await fromSecondTab(`tasks/${older}/pin`, { pinned: false });
   await context.close();
 }
+/**
+ * The correction of one message: the draft opens on the original text with a clear correction label, a draft
+ * already in the composer is preserved, Cancel changes nothing, a stale turn is refused and the draft stays, one
+ * accepted correction per action, and the draft is kept on a chat switch and on a reload. The choices the open
+ * draft offers follow the chat: Send now or Queue while it runs, a normal follow-up once idle, and a fresh choice
+ * when the turn changes. The reference's travel through the steer, the queue and the history is checked case by
+ * case in tests/test_conversations.py.
+ */
+async function checkCorrection(browser, errors) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("http://127.0.0.1:9137/preview/");
+  await page.locator(".chat-row").first().waitFor();
+  await page.locator("#message").fill("Turn on the porch light at sunset.");
+  await page.locator("#send").click();
+  await page.waitForFunction(() => state.id && state.task?.turns?.length === 1);
+  const id = await page.evaluate(() => state.id);
+  const original = await page.evaluate(() => state.task.turns[0]);
+  const draftOf = () => page.evaluate(() => ({ open: !$("correction-panel").hidden, text: $("correction-text").value,
+    box: $("message").value, title: $("correction-title").textContent, note: $("correction-note").textContent,
+    now: !$("correction-now").hidden, queue: !$("correction-queue").hidden, follow: !$("correction-send").hidden }));
+  const openCorrect = () => page.locator("#messages .correct-button").first().click();
+  const release = () => page.evaluate(() => fetch("fixture/release", { method: "POST" }));
+  let completed = false;
+  try {
+    // Cancel changes nothing, and a draft already in the composer is preserved.
+    await page.locator("#message").fill("a draft I am composing"); await openCorrect();
+    let draft = await draftOf();
+    assert.equal(draft.open && draft.text === original.message, true, "the draft opens on the original text");
+    assert.match(draft.title, /^Correction/, "the draft carries a clear correction label");
+    assert.match(draft.note, /work already done stands/, "the draft says the work already done stands");
+    assert.equal(draft.box, "a draft I am composing", "the composer draft is preserved");
+    await page.locator("#correction-text").fill("Please use the kitchen light instead.");
+    await page.locator("#correction-cancel").click();
+    draft = await draftOf();
+    assert.equal([draft.open, draft.box], [false, "a draft I am composing"], "Cancel closes the draft, keeps the box");
+    assert.equal(await page.evaluate(() => state.task.turns.length), 1, "Cancel changes nothing: no message was sent");
+    // A stale turn is refused in the chat the request selected, and the draft stays.
+    await openCorrect(); await page.evaluate(() => { state.correction.turn_id = "f".repeat(32); });
+    await page.locator("#correction-send").click();
+    await page.locator("#error:not([hidden])").waitFor();
+    assert.match(await page.locator("#error").textContent(), /no longer in this chat/, "a stale turn is refused");
+    draft = await draftOf();
+    assert.equal(draft.open && draft.text === original.message, true, "the draft stays on the refusal");
+    // One accepted correction per action: it goes once below the original, and a repeated action id is recorded.
+    // The click waits for the idle chat to offer the follow-up; the worker judges its own state when the text lands.
+    await page.evaluate((turnId) => { state.correction.turn_id = turnId; }, original.turn_id);
+    const actionId = await page.evaluate(() => state.correction.correction_id);
+    await page.locator("#correction-send").click();
+    await page.locator("#messages .correction-label").first().waitFor();
+    const again = await page.evaluate(async ({ id, actionId, turnId }) => (await (await fetch(`tasks/${id}/continue`, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: "x", corrects_turn_id: turnId, correction_id: actionId }) })).json()),
+      { id, actionId, turnId: original.turn_id });
+    const history = await page.evaluate(async (id) => (await (await fetch(`tasks/${id}`)).json()).task.turns, id);
+    assert.equal(history.length, 2, "the correction is a new message below the original");
+    assert.equal([history[0].message, history[1].corrects_turn_id], [original.message, original.turn_id], "the original stays and the new message refers to it");
+    assert.equal([again.recorded, again.turn_id], [true, history[1].turn_id], "a repeated action gives the turn it made");
+    // The draft is kept on a chat switch and on a reload; the history comes back marked.
+    await openCorrect();
+    await page.locator("#correction-text").fill("kept across the switch");
+    await page.evaluate(() => selectChat("preview-00")); await page.waitForFunction(() => state.id === "preview-00");
+    assert.equal((await draftOf()).open, false, "another chat shows no correction draft");
+    await page.evaluate((id) => selectChat(id), id);
+    await page.waitForFunction(([id]) => state.id === id && state.task, [id]);
+    assert.equal((await draftOf()).text, "kept across the switch", "the draft is kept on a chat switch");
+    await page.reload({ waitUntil: "load" });
+    await page.locator(".chat-row").first().waitFor();
+    await page.evaluate((id) => selectChat(id), id);
+    await page.locator("#messages .exchange").nth(1).locator(".correction-label").waitFor();
+    await openCorrect(); assert.equal((await draftOf()).text, "kept across the switch", "the draft is kept on a reload");
+    await page.locator("#correction-cancel").click();
+    // The choices follow the chat: idle offers a normal follow-up, a running chat offers Send now or Queue, and
+    // when the turn changes the open draft asks for a fresh choice.
+    await openCorrect(); draft = await draftOf();
+    assert.equal(draft.follow && !draft.now && !draft.queue, true, "an idle chat offers a normal follow-up");
+    await page.locator("#correction-text").fill("Please use the kitchen light instead.");
+    await page.locator("#message").fill("Take your time and wait for me."); await page.locator("#send").click();
+    await page.waitForFunction(() => state.task?.status === "running");
+    await openCorrect(); draft = await draftOf();
+    assert.equal(draft.now && draft.queue && !draft.follow, true, "a running chat offers Send now or Queue");
+    await release();
+    await page.waitForFunction(() => !$("correction-panel").hidden && !$("correction-send").hidden); draft = await draftOf();
+    assert.equal(draft.follow && !draft.now && !draft.queue, true, "when the turn changes, the choice is fresh");
+    completed = true;
+  } finally {
+    // A suite that ended here mid-way leaves its chat held: let it go, so the next suite starts free.
+    if (!completed) await release();
+    await context.close();
+  }
+}
+
 (async () => {
   const output =
     process.env.CODEX_CHAT_QA_DIR || path.join(os.tmpdir(), "codex-chat-qa");
@@ -957,6 +1049,7 @@ async function checkPinStays(browser, errors) {
     await require("./browser_dropped_file.cjs")(browser, output, errors);
     for (const item of CHOICE_CASES) await checkQuickChoices(browser, errors, item);
     await checkPinStays(browser, errors);
+    await checkCorrection(browser, errors);
     // In Home Assistant's light theme a fill that is too light for white text is darkened; the dark theme keeps it.
     for (const [darkMode, color, fill, text] of [
       [false, "#009ac7", "#00708f", "#ffffff"],
@@ -987,7 +1080,7 @@ async function checkPinStays(browser, errors) {
     }
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press, the pin menu that closes when another tab changes the pin), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, the unsent text staying when the app closes and across windows and devices, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), question cards of a tool (a form, a link, what was typed kept across a redraw, answered, declined and expired), questions of Codex in a card (a choice taken, a typed answer, not answered) and the frame of the answer buttons, selected text that stays selected while Codex works, resize, mobile and dark mode, a route that never answers ending after the 15-second limit (the typed text kept, the page free, nothing sent again), the send that carries attached files and the share-sheet download waiting past that limit and still arriving, and a signal of the caller ending the request with its own error. Screenshots: " +
+      "PASS: queued messages (wait behind a working chat, edit, remove, start in order), choices under a question (pick one, draft kept, late answer refused), attached images (pick, reject, remove, send, render, batch stays with its chat, send waits for decoding), chat actions (pin, rename, delete, long press, the pin menu that closes when another tab changes the pin), several chats selected at once (archive, restore, delete, refusals, a lost connection),generated image attachments, Markdown formatting (sent messages, answers, untrusted text, slow or long text, narrow screens), saved model/reasoning choices, model compatibility, the model a chat runs on by name, quota bars, the line about the Codex integration, keyboard/reset controls, history, pagination, continuation, new chats, drafts, the unsent text staying when the app closes and across windows and devices, reopening the last chat, safe text, settings, text size (three sizes, kept per device, phone and iPad), slash commands (the list, the status table, what is sent, a chat that works), file links in answers (card, download, refused paths), narration kept out of the answer (inside the closed list, aligned with it at four widths), the live Thinking line (newest summary, replaced as it streams, under the steps, gone at the end), reply layout (five transcript-shaped examples at four widths: narration count, edges, gaps), the place of pictures (above the answer when made first, else below it), the on-screen keyboard (message box and token field above it, also in a frame), links to Home Assistant screens (five forms, top window, other paths stay text), permission cards that keep their place (below the working lines, above the answer), question cards of a tool (a form, a link, what was typed kept across a redraw, answered, declined and expired), questions of Codex in a card (a choice taken, a typed answer, not answered) and the frame of the answer buttons, corrections of a message (cancel, the draft already in the composer kept, a stale turn refused, the draft kept on an error, a chat switch and a reload, one accepted correction per action, the choice the chat offers, the reference carried through the queue, the steer and the history), selected text that stays selected while Codex works, resize, mobile and dark mode, a route that never answers ending after the 15-second limit (the typed text kept, the page free, nothing sent again), the send that carries attached files and the share-sheet download waiting past that limit and still arriving, and a signal of the caller ending the request with its own error. Screenshots: " +
         output,
     );
   } finally {

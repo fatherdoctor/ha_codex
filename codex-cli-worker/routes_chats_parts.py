@@ -21,12 +21,12 @@ import policy as protected_policy
 import remote_host
 import task_store
 from approvals import COMPACT_REQUEST
-from message_queue import STEER_DELIVERED
+from message_queue import CORRECTION_STALE_TURN, STEER_DELIVERED
 from message_run import EXCHANGE_FAILED, EXCHANGE_UNCERTAIN
 from message_session import input_signature
 from worker_constants import (
     CHAT_MODELS, COMMAND_PASSWORD_RE, CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS, EFFORT_NAMES, HELPER_STOP_GONE,
-    HELPER_STOP_IDLE, HELPER_STOP_MISSING, HELPER_STOP_REFUSALS, HELPER_STOP_TRY_AGAIN,
+    HELPER_STOP_IDLE, HELPER_STOP_MISSING, HELPER_STOP_REFUSALS, HELPER_STOP_TRY_AGAIN, IN_QUEUE_STATUS,
     PERMISSION_NAMES, QUESTION_NOT_WAITING, RETIRED_CHAT_MODELS, REVIEW_READ_ONLY,
     SESSION_UNAVAILABLE, TEXT_PASSWORD_RE, USAGE_WINDOW_NAMES,
 )
@@ -314,6 +314,9 @@ class ChatRoutesParts:
         typed text may come without it, as before. `command` ("compact" or "review")
         runs Codex's own command as the exchange; the text is what the person typed.
         The text may be empty when at least one valid file comes with it.
+        `corrects_turn_id` marks the exchange as a correction of that message in this chat; the request is refused
+        once the message is no longer in the chat. `correction_id` is the action's own id: a repeated one gets the
+        turn or queue entry it already made, so one accepted correction is never sent twice.
         """
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
@@ -334,12 +337,48 @@ class ChatRoutesParts:
             command = self._parse_command(payload)
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
+        # A correction is a new message that refers to the one it corrects: plain text, never a command and never an
+        # answer to a question. The reference is checked against the chat this request selected, below.
+        corrects = payload.get("corrects_turn_id")
+        correction_id = payload.get("correction_id")
+        if corrects is not None:
+            if not isinstance(corrects, str) or not corrects.strip():
+                return jsonify({"ok": False, "error": "corrects_turn_id must be the id of a message in this chat"}), 400
+            if command is not None:
+                return jsonify({"ok": False, "error": "A correction is sent as text; it cannot run a command."}), 400
+            if choice is not None:
+                return jsonify({"ok": False, "error": "A correction is a new message; it cannot answer a question."}), 400
+        if correction_id is not None and (not isinstance(correction_id, str) or not correction_id.strip()):
+            return jsonify({"ok": False, "error": "correction_id must be text"}), 400
         message = "" if choice is not None else payload[field].strip()
         self._check_host_restart()
         with self._state.lock:
             task = self._state.tasks.get(task_id)
             if not task:
                 return jsonify({"ok": False, "error": "task not found"}), 404
+            if corrects is not None:
+                corrects = corrects.strip()
+                known = {item.get("turn_id") for item in task.get("turns") or [] if item.get("turn_id")}
+                if task.get("current_turn_id"):
+                    known.add(task.get("current_turn_id"))
+                if corrects not in known:
+                    # The message this corrects is not in the chat this request selected: nothing is sent.
+                    return jsonify({"ok": False, "error": CORRECTION_STALE_TURN}), 409
+                if correction_id:
+                    # One accepted correction per action: a repeated correction_id gets the turn or entry it made,
+                    # and nothing is made a second time.
+                    correction_id = correction_id.strip()
+                    recorded = next((item for item in task.get("turns") or []
+                                     if item.get("correction_id") == correction_id), None)
+                    if recorded is not None:
+                        return jsonify({"ok": True, "task_id": task_id, "turn_id": recorded["turn_id"],
+                                        "status": "queued", "recorded": True})
+                    waiting_entry = next((item for item in self._state.message_queue
+                                          if item["task_id"] == task_id and item.get("correction_id") == correction_id),
+                                         None)
+                    if waiting_entry is not None:
+                        return jsonify({"ok": True, "task_id": task_id, "queue_id": waiting_entry["queue_id"],
+                                        "status": IN_QUEUE_STATUS, "recorded": True})
             waiting = task.get("status") == "waiting_for_input"
             if turn_id and (not waiting or task.get("current_turn_id") != turn_id):
                 return jsonify({"ok": False, "error": QUESTION_NOT_WAITING}), 409
@@ -385,12 +424,18 @@ class ChatRoutesParts:
                     task_id, str(task.get("title") or ""), message, settings, uploads,
                     new_chat=False, answers_turn_id=turn_id or "", permission_mode=permission_mode,
                     sent_during_turn_id=str(task.get("current_turn_id") or "") if working else "", command=command,
+                    corrects_turn_id=corrects or "", correction_id=correction_id or "",
                 )
             turn = self._new_turn(message)
             turn["permission_mode"] = permission_mode
             turn["execution_settings"] = execution
             if command:
                 turn["command"] = command
+            if corrects:
+                # The new exchange is marked as the correction of that message; the original stays in the history.
+                turn["corrects_turn_id"] = corrects
+            if correction_id:
+                turn["correction_id"] = correction_id
             self._state.active_task_runners.add(task_id)
             try:
                 turn["prompt_attachments"] = self._store_uploads(task_id, turn["turn_id"], uploads)

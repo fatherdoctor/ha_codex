@@ -330,12 +330,39 @@ class DraftMap extends Map {
     return this.saveDraft(id, text);
   }
 }
+// The correction draft: the unsent revision of one message, kept per chat so a chat switch, an error, or a reload
+// keeps it. It is separate from the message box draft above, which a correction never reads or changes.
+const CORRECTION_PREFIX = "codex-correction:";
+/** Read one chat's correction draft: {turn_id, text, correction_id}, or null when there is none. */
+function readCorrection(id) {
+  if (!id) return null;
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(CORRECTION_PREFIX + id) || "null");
+    if (parsed && typeof parsed === "object" && typeof parsed.turn_id === "string"
+        && typeof parsed.text === "string" && typeof parsed.correction_id === "string")
+      return parsed;
+  } catch (_) {
+    /* Storage may be disabled or hold an earlier shape. */
+  }
+  return null;
+}
+/** Keep or remove one chat's correction draft; an empty text is kept as it is, so an error does not lose the draft. */
+function saveCorrection(id, record) {
+  try {
+    if (record) sessionStorage.setItem(CORRECTION_PREFIX + id, JSON.stringify(record));
+    else sessionStorage.removeItem(CORRECTION_PREFIX + id);
+  } catch (_) {
+    /* Storage may be full or disabled. */
+  }
+}
 const state = {
   id: null,
   task: null,
   chats: [],
   queue: [],
   edit: null,
+  // The open correction draft of this chat: {chatId, turn_id, text, correction_id}, or null when none is open.
+  correction: null,
   files: [],
   draftFiles: new Map(),
   next: null,

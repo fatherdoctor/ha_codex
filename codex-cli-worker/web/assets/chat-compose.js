@@ -984,3 +984,187 @@ document.addEventListener("chat-view", () => {
     control.title = locked ? reason : "";
   }
 });
+
+// The correction draft: a revision of one message. The original stays in the chat, and the revision is sent as a new
+// message below it, marked as a correction. The draft is its own, above the message box, and the box draft above is
+// never read or changed by it. It is kept per chat in sessionStorage, so a chat switch, an error, or a reload keeps
+// it, and the reference to the original message carries through the queue and the history at the worker.
+let correctionBusy = false;
+
+/** Build the correction panel once, above the message box. */
+function buildCorrectionPanel() {
+  const panel = textNode("section", "", "correction-panel");
+  panel.id = "correction-panel";
+  panel.hidden = true;
+  panel.setAttribute("aria-label", "Correction draft");
+  const title = textNode("p", "", "correction-title");
+  title.id = "correction-title";
+  title.append(textNode("strong", "Correction"), textNode("span", " — the original message stays in the chat"));
+  const note = textNode("p", "The work already done stands: the file changes and actions of the original message "
+    + "stay as they are, and your correction is sent as a new message below it.", "correction-note");
+  const label = textNode("label", "Correction text", "sr-only");
+  label.htmlFor = "correction-text";
+  const box = document.createElement("textarea");
+  box.id = "correction-text";
+  box.rows = 2;
+  const choice = textNode("p", "", "correction-choice");
+  choice.id = "correction-choice";
+  const actions = textNode("div", "", "correction-actions");
+  const now = pushButton("Send now", "subtle", () => sendCorrection("now"));
+  now.id = "correction-now";
+  const queue = pushButton("Queue", "subtle", () => sendCorrection("queue"));
+  queue.id = "correction-queue";
+  const send = pushButton("Send correction", "", () => sendCorrection("follow"));
+  send.id = "correction-send";
+  const cancel = pushButton("Cancel", "subtle", cancelCorrection);
+  cancel.id = "correction-cancel";
+  actions.append(now, queue, send, cancel);
+  const help = textNode("p", "", "queued-note");
+  help.id = "correction-help";
+  help.hidden = true;
+  panel.append(title, note, label, box, choice, actions, help);
+  document.querySelector(".compose-area").insertBefore(panel, $("composer"));
+  box.addEventListener("input", () => {
+    if (!state.correction) return;
+    state.correction.text = box.value;
+    saveCorrection(state.id, state.correction);
+    renderCorrection();
+  });
+  box.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelCorrection();
+    }
+  });
+}
+
+/** Draw the correction panel from state: its text, the choice the chat now offers, and the busy state. */
+function renderCorrection() {
+  const panel = $("correction-panel");
+  if (!panel) return;
+  const record = state.correction;
+  if (!record || !state.id || !state.task) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  const box = $("correction-text");
+  // Keep what is being typed: a redraw from outside the box does not replace the text under the caret.
+  if (document.activeElement !== box && box.value !== record.text) box.value = record.text;
+  // When the turn changes, ask for a fresh choice: the offering is read from the chat now, at every draw.
+  const working = state.task?.status === "running";
+  $("correction-now").hidden = !working;
+  $("correction-queue").hidden = !working;
+  $("correction-send").hidden = working;
+  $("correction-choice").textContent = working
+    ? "The chat is working. Send the correction now into the running turn, or queue it behind the answer."
+    : "The chat is free. This correction is sent as a normal follow-up below the original message.";
+  const reason = correctionBusy ? "Wait for the correction to finish."
+    : connectionLost() ? "Reconnect to send the correction."
+      : !box.value.trim() ? "Type text to send this correction." : "";
+  for (const id of ["correction-now", "correction-queue", "correction-send"]) {
+    $(id).disabled = Boolean(reason);
+    $(id).title = reason;
+  }
+  $("correction-cancel").disabled = correctionBusy;
+  const help = $("correction-help");
+  help.textContent = reason;
+  help.hidden = !reason;
+}
+
+/** Open the correction draft of one message: a separate draft with the original text and a clear correction label. */
+function openCorrection(turnId) {
+  if (!state.task || !state.id || correctionBusy) return;
+  const turn = (state.task.turns || []).find(item => item.turn_id === turnId);
+  if (!turn) return;
+  const kept = readCorrection(state.id);
+  // The draft of this same message comes back with what was typed; another message starts on its own original text.
+  state.correction = kept && kept.turn_id === turnId
+    ? { chatId: state.id, ...kept }
+    : { chatId: state.id, turn_id: turnId, text: String(turn.message || ""), correction_id: uploadId() };
+  saveCorrection(state.id, state.correction);
+  renderCorrection();
+  showError(null);
+  const box = $("correction-text");
+  box.focus();
+  box.setSelectionRange(box.value.length, box.value.length);
+}
+
+/** Cancel the correction draft: nothing is sent and nothing changes; the message box draft is left alone. */
+function cancelCorrection() {
+  if (correctionBusy) return;
+  state.correction = null;
+  saveCorrection(state.id, null);
+  renderCorrection();
+  showError(null);
+}
+
+/** Send the correction through the delivery path the chat now offers; the draft stays on an error. */
+async function sendCorrection(mode) {
+  const record = state.correction;
+  const id = state.id;
+  if (!record || record.chatId !== id || correctionBusy || !id) return;
+  const text = $("correction-text").value.trim();
+  if (!text) return;
+  closeStatus();
+  correctionBusy = true;
+  renderCorrection();
+  showError(null);
+  try {
+    let data;
+    if (mode === "now") {
+      const turnId = state.task?.current_turn_id;
+      if (!turnId) throw new Error("This chat is not running a turn now, so there is no turn to add the text to.");
+      data = await api(
+        `tasks/${encodeURIComponent(id)}/steer`,
+        { turn_id: turnId, submission_id: record.correction_id, text, corrects_turn_id: record.turn_id },
+        "POST",
+        { limitMs: STEER_REQUEST_TIMEOUT_MS },
+      );
+      if (data?.state === "refused" || (data?.state !== "delivered to the running turn"
+          && data?.state !== "unconfirmed")) {
+        // The action was not accepted, so the next press is a fresh action with its own id. The draft stays.
+        record.correction_id = uploadId();
+        saveCorrection(id, record);
+        showError(new Error(data?.state === "refused"
+          ? "Your text was not delivered. Try Send now again or use Queue."
+          : "Delivery could not be confirmed. The correction stays here; try again after reconnecting."));
+        return;
+      }
+    } else {
+      // Queue and the normal follow-up go through the same route; the worker holds it in the queue when it must.
+      data = await api(
+        `tasks/${encodeURIComponent(id)}/continue`,
+        { message: text, corrects_turn_id: record.turn_id, correction_id: record.correction_id, queue: true },
+        "POST",
+      );
+      if (data?.status !== "in_queue") noteStarted(data.task_id);
+    }
+    // Accepted: the draft is done with. Clear it, close the panel, and show the chat as it is now.
+    if (state.correction === record) state.correction = null;
+    saveCorrection(id, null);
+    state.generation++;
+    await Promise.allSettled([fetchSelected(true), loadList()]);
+  } catch (error) {
+    // The draft stays, in this chat, for the next press; the worker refuses a stale turn and says so.
+    showError(error);
+  } finally {
+    correctionBusy = false;
+    renderCorrection();
+    controls();
+  }
+}
+
+document.addEventListener("chat-view", () => {
+  // Keep the correction draft on a chat switch: the open chat's own draft comes back from storage.
+  if (state.correction && state.correction.chatId !== state.id) state.correction = null;
+  if (state.correction) state.correction.chatId = state.id;
+  else if (state.id) {
+    const kept = readCorrection(state.id);
+    if (kept) state.correction = { chatId: state.id, ...kept };
+  }
+  renderCorrection();
+});
+
+buildCorrectionPanel();

@@ -323,6 +323,19 @@ function renderTask(force = false) {
       renderAttachments(task.task_id, sent, "Image attached to your message", "attachments user-attachments"));
     // The closed line of the question above already says which choice was taken.
     if (turn.message && !chosenChoice(previous, turn)) exchange.append(renderMarkdown(turn.message, "message user"));
+    // A correction is marked as one, under the message it corrects: the original stays in the chat.
+    if (turn.corrects_turn_id)
+      exchange.insertBefore(textNode("p", "Correction of your earlier message. The work already done stands.",
+        "correction-label"), exchange.firstChild);
+    // Every message of the page can be corrected: the button opens a separate draft with the original text.
+    if (turn.message && !turn.shared_source && turn.turn_id) {
+      const correct = textNode("button", "Correct", "correct-button subtle");
+      correct.type = "button";
+      correct.dataset.correctTurn = turn.turn_id;
+      correct.title = "Send a correction below this message; the original stays in the chat";
+      correct.onclick = () => openCorrection(turn.turn_id);
+      exchange.append(correct);
+    }
     renderSteered(exchange, turn);
     if (turn.shared_source) exchange.append(textNode("p",
       turn.shared_source === "remote" ? "Remote Control" : "Shared history", "muted task-source"));
@@ -427,6 +440,8 @@ function renderTask(force = false) {
   const toEnd = force || (!waitsAboveAnswer && (nearBottom || newCard));
   // Before the scroll too: the note above the message box can make the chat area lower.
   controls();
+  // The open correction draft reads its choice from the chat at every draw: a changed turn asks for a fresh one.
+  renderCorrection();
   area.scrollTop = toEnd ? area.scrollHeight : oldScroll;
   if (newCard && waitsAboveAnswer) newCard.scrollIntoView({block: "nearest"});
   ensureActivity();
@@ -841,6 +856,9 @@ function renderQueued(area, taskId, entry) {
       : "In queue · not sent yet";
   label.append(queueIcon(), textNode("span", labelText));
   exchange.append(label);
+  // A correction that waits keeps its mark: the queue entry carries the message it corrects.
+  if (entry.corrects_turn_id)
+    exchange.append(textNode("p", "Correction of your earlier message.", "correction-label"));
   const sent = messageAttachments(entry.prompt_attachments);
   if (sent.length) {
     const images = renderAttachments(taskId, sent, "Image attached to your queued message", "attachments user-attachments");
