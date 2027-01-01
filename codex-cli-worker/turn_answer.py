@@ -1,7 +1,8 @@
 """One turn's answer: its text, its status, and what the turn's status calls do to it.
 
 parse_final takes the answer of one exchange: the file Codex wrote it to, or the log tail of a run that exited
-before writing it. An answer of a thread from version 0.3.2 or earlier still reads (old_style_answer).
+before writing it. A JSON answer is read as one only on a thread from version 0.3.2 or earlier (answers_in_old_style);
+on every other thread the answer is text, whatever it looks like.
 apply_status_calls sets the answer's status from the turn's ask_owner and report_failure calls, and
 end_without_question ends a run whose step was refused. server.py imports the three names it uses.
 """
@@ -23,6 +24,16 @@ MISSING_ANSWER = "Codex stopped before it answered."
 OLD_ANSWER_FENCE = re.compile(r"```[A-Za-z]*\n(.*)\n```", re.DOTALL)
 
 
+def answers_in_old_style(task: dict[str, Any]) -> bool:
+    """Return whether the chat's thread may still answer with the JSON object of version 0.3.2 or earlier.
+
+    Read the record before the exchange starts. page_instructions is set when the page starts a thread with the
+    plain-text rules. told_rules also records that a resumed thread received rules. A chat with no thread yet
+    starts a new one.
+    """
+    return bool(task.get("session_id")) and not (task.get("page_instructions") or task.get("told_rules"))
+
+
 def old_style_answer(text: str) -> dict[str, Any] | None:
     """Return a JSON answer in the form of FINAL_RESPONSE_SCHEMA, or None for any other text.
 
@@ -42,11 +53,12 @@ def old_style_answer(text: str) -> dict[str, Any] | None:
     return None
 
 
-def parse_final(final_file: Path, returncode: int) -> dict[str, Any]:
+def parse_final(final_file: Path, returncode: int, *, old_style: bool = False) -> dict[str, Any]:
     """Return Codex's final answer from its output file, or a stand-in when the file is missing.
 
-    The answer is plain text, or for an older thread a JSON object (old_style_answer). The exit code only sets the
-    status: the page shows the summary and the details, and the task keeps the code in a field of its own.
+    The answer is plain text. With old_style (answers_in_old_style) it can also be a JSON object that carries its own
+    status (old_style_answer). The exit code only sets the status: the page shows the summary and the details, and the
+    task keeps the code in a field of its own.
     """
     if not final_file.exists():
         log_tail = ""
@@ -59,9 +71,9 @@ def parse_final(final_file: Path, returncode: int) -> dict[str, Any]:
             "details": log_tail,
         }
     raw = final_file.read_text(encoding="utf-8", errors="replace").strip()
-    old_style = old_style_answer(raw)
-    if old_style is not None:
-        return old_style
+    decoded = old_style_answer(raw) if old_style else None
+    if decoded is not None:
+        return decoded
     return {
         "status": "failed" if returncode else "completed",
         "summary": raw[:ANSWER_MAX_LENGTH] or "Codex finished without an answer.",

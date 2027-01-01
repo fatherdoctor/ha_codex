@@ -62,9 +62,13 @@ class ChoiceTests(unittest.TestCase):
         return server.state.tasks[task_id]["current_turn_id"]
 
     def run_codex(self, task_id, final, *, reply=None):
-        """Run one exchange with a stand-in Codex that returns the given final answer; return the events and notify calls."""
+        """Run one exchange with a stand-in Codex that returns the given final answer; return the events and notify calls.
+
+        The chat's thread is one from 0.3.2 or earlier, so the JSON answer carries the status and the choices.
+        """
         session = self.session_id
         events = []
+        server.update_task(task_id, session_id=session)
 
         process = StubAppServer(session, final)
         with (

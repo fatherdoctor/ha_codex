@@ -321,8 +321,10 @@ class RunTests(unittest.TestCase):
             path.write_text(content, encoding="utf-8")
         self.task_id = "20261002T000000Z-abcdef12"
         self.turn_id = "0123456789abcdef0123456789abcdef"
+        # A chat whose thread is from 0.3.2 or earlier: the JSON answers of these stand-ins carry a status and details.
         server.state.tasks[self.task_id] = {
             "task_id": self.task_id, "status": "queued", "current_turn_id": self.turn_id,
+            "session_id": "019fc242-910a-7c92-a17d-54c014e19fc4",
             "turns": [{"turn_id": self.turn_id, "message": "Rename the automation", "status": "queued"}],
         }
         self.run_dir = self.config / "codex_tasks" / self.task_id / "turns" / self.turn_id
