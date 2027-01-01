@@ -7,15 +7,17 @@ function updateStudio() {
   const greeting = $("greeting");
   if (greeting) greeting.textContent = hour < 12 ? "Good morning" : hour < 18 ? "Nice to see you again" : "Good evening";
   $("phone-title").textContent = state.task?.title || "New chat";
-  const permissionLabel = permissionNames[selectedPermissionMode()];
+  const mode = selectedPermissionMode();
+  const waitingForDefaults = state.id === null && defaultsNeedRead;
+  const permissionLabel = waitingForDefaults ? "Permission mode unavailable" : permissionNames[mode];
   $("permission-label").textContent = permissionLabel;
   $("permission-button").setAttribute('aria-label', permissionLabel);
   $("permission-button").title = permissionLabel;
-  $("permission-button").classList.toggle("full-access", selectedPermissionMode() === "full-access");
-  $("permission-button").disabled = state.busy || state.loading || state.settingsBusy ||
+  $("permission-button").classList.toggle("full-access", !waitingForDefaults && mode === "full-access");
+  $("permission-button").disabled = waitingForDefaults || state.busy || state.loading || state.settingsBusy ||
     Boolean(state.task && ["queued", "running"].includes(state.task.status)) || Boolean(state.task?.queued_message);
   for (const choice of document.querySelectorAll("[data-mode]"))
-    choice.setAttribute("aria-pressed", String(choice.dataset.mode === selectedPermissionMode()));
+    choice.setAttribute("aria-pressed", String(!waitingForDefaults && choice.dataset.mode === mode));
 }
 document.addEventListener("chat-view", updateStudio);
 
@@ -77,7 +79,7 @@ for (const button of document.querySelectorAll("[data-mode]")) {
         if (id === state.id && state.task) state.task.permission_mode = mode;
         state.permissionModes.set(id, mode);
         // The worker keeps the pick for new chats too.
-        await loadChatOptions(true);
+        await readOptionsAfterSave();
       } else {
         // The button shows the pick while it is sent, and the earlier mode again if sending fails.
         state.permissionModes.set(id, mode);

@@ -91,6 +91,71 @@ async function checkSaveWarnings(page, id, model, initial) {
   }
 }
 
+/** A saved mode still applies when the readback fails. */
+async function checkFreshDefaults(page, id) {
+  const optionsPath = "**/preview/chat-options";
+  const tasksPath = "**/preview/tasks";
+  const permission = page.locator("#permission-button");
+  const message = page.locator("#message");
+  const send = page.locator("#send");
+  const notice = page.locator("#error");
+
+  for (const { failedReads, openingFails } of [
+    { failedReads: 1, openingFails: false },
+    // Fail the readback, the read on opening, and the first Send attempt.
+    { failedReads: 3, openingFails: true },
+  ]) {
+    await save(page, id, { permission_mode: "default" });
+    await page.reload();
+    await started(page);
+    await open(page, id);
+    await permission.click();
+    const choice = page.locator(`[data-mode="${MODE}"]`);
+    const expectedLabel = await choice.locator("strong").textContent();
+    let remaining = failedReads;
+    const sent = [];
+    await page.route(optionsPath, (route) => {
+      if (!remaining) return route.continue();
+      remaining--;
+      return route.fulfill({ status: 503, json: { ok: false, error: "Unavailable" } });
+    });
+    await page.route(tasksPath, (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      sent.push(route.request().postDataJSON());
+      return route.fulfill({ json: { ok: true, task_id: id, status: "in_queue" } });
+    });
+
+    try {
+      await choice.click();
+      await page.locator("#permissions-dialog").waitFor({ state: "hidden" });
+      await page.locator("#new-chat").click();
+      const prompt = "Check the new chat mode.";
+      await message.fill(prompt);
+      if (openingFails) {
+        await notice.waitFor({ state: "visible" });
+        assert.ok(await permission.isDisabled(), "the stale permission mode cannot be picked");
+        await send.click();
+        await page.locator("#send:enabled").waitFor();
+        await notice.waitFor({ state: "visible" });
+        assert.equal(sent.length, 0, "a failed refresh holds the first message");
+        assert.equal(await message.inputValue(), prompt, "the draft stays available to retry");
+      } else {
+        await page.getByRole("button", { name: expectedLabel, exact: true }).waitFor();
+      }
+
+      const request = page.waitForRequest(
+        (request) => request.url().endsWith("/preview/tasks") && request.method() === "POST",
+      );
+      await send.click();
+      assert.equal((await request).postDataJSON().permission_mode, MODE);
+      await page.waitForFunction((id) => state.task?.task_id === id, id);
+    } finally {
+      await page.unroute(optionsPath);
+      await page.unroute(tasksPath);
+    }
+  }
+}
+
 (async () => {
   const browser = await chromium.launch({
     headless: true,
@@ -144,6 +209,8 @@ async function checkSaveWarnings(page, id, model, initial) {
       assert.deepEqual(await shown(page), { settings: choiceB, mode: MODE }, "a new chat gets B's choice and A's mode");
       await open(page, b);
       assert.deepEqual(await shown(page), { settings: choiceB, mode: "default" }, "chat B is unchanged");
+
+      await checkFreshDefaults(page, a);
 
       const initial = await worker(page, "chat-options");
       initial.new_chat_permission_mode = "default";
