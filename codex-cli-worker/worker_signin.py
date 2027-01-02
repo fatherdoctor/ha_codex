@@ -35,7 +35,9 @@ SIGN_IN_REJECTED_RE = re.compile(
     r"\bworkspace routing discovery unauthorized \(401\)(?!\w)",
     re.IGNORECASE,
 )
-SIGN_IN_EXPIRED_SUMMARY = "Your ChatGPT sign-in has expired or was revoked. Sign in again from the worker page."
+# The answer of a chat that failed on the sign-in. It names the button as the page does: Settings always has it.
+SIGN_IN_EXPIRED_SUMMARY = ("Your ChatGPT sign-in has expired or was revoked. "
+                           "To sign in again, open Settings in the Codex app and choose Sign in.")
 SIGN_IN_EXPIRED_MESSAGE = "Signed out: OpenAI no longer accepts this sign-in (it expired or was revoked). Sign in again."
 
 # Why a sign-out was refused or did not count as done.
