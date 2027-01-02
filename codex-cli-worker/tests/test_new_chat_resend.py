@@ -8,6 +8,8 @@ so its retry begins a chat of its own.
 from __future__ import annotations
 
 import base64
+import json
+import shutil
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -15,9 +17,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app_folders import isolated_app_folders
-from chat_scripts import chat_script
 from chat_stores import own_runners
 from test_server import server  # First of the worker imports: it puts the worker's folder on sys.path.
+from test_web_ui_repairs import run_js
 
 import worker_constants
 
@@ -199,12 +201,63 @@ class NewChatResendTests(unittest.TestCase):
             self.assertEqual(len(self.started), 2)
 
         def a_bad_identity_is_refused() -> None:
-            # An identity that is not text is refused before anything starts.
-            for value in ("", "   ", 42):
-                refused = self.send({"prompt": prompt, "submission_id": value})
-                self.assertEqual((refused.status_code, refused.get_json()["error"]),
-                                 (400, "submission_id must be text"))
+            # An identity that is not a short text is refused before anything starts.
+            for value in ("", "   ", 42, "x" * 1000):
+                self.assertEqual(self.send({"prompt": prompt, "submission_id": value}).status_code, 400)
             self.assertEqual(self.started, [])
+
+        def a_repeat_during_the_start_is_no_answer() -> None:
+            # The repeat arrives while the first Send still saves its files, and that save then fails: the repeat must
+            # not be accepted, because the page would drop the draft of a chat that never started.
+            body = {"prompt": prompt, "submission_id": "send-n"}
+            during = []
+
+            def fail_after_a_repeat(*_args: object) -> None:
+                during.append(server.app.test_client().post("/tasks", json=body, headers=self.headers).status_code)
+                raise OSError("disk full")
+
+            with patch.object(server, "store_uploads", side_effect=fail_after_a_repeat):
+                self.assertEqual(self.send(body).status_code, 500)
+            self.assertEqual(during, [409])
+            self.assertEqual(self.send(body).status_code, 200)
+            self.assertEqual(len(self.started), 1)
+
+        def a_waiting_message_that_started_is_its_chat() -> None:
+            # The first message left the queue and runs: the repeat names that chat, no longer as a waiting one.
+            body = {"prompt": prompt, "queue": True, "submission_id": "send-o"}
+            with patch.object(server, "full_locked", return_value=True):
+                queued_id = self.send(body).get_json()["task_id"]
+            server.start_next_queued()
+            self.assertEqual(self.started, [queued_id])
+            again = self.send(body)
+            self.assertEqual((again.status_code, again.get_json()["task_id"]), (200, queued_id))
+            self.assertEqual(self.started, [queued_id])
+
+        def a_restart_keeps_the_answer() -> None:
+            # The worker restarts before the retries: it reads its chats and its queue from disk, and still knows both.
+            running = {"prompt": prompt, "submission_id": "send-q"}
+            waiting = {"prompt": prompt, "queue": True, "submission_id": "send-r"}
+            running_id = self.send(running).get_json()["task_id"]
+            with patch.object(server, "full_locked", return_value=True):
+                waiting_id = self.send(waiting).get_json()["task_id"]
+                server.state.tasks.clear()
+                server.state.message_queue.clear()
+                server.state.active_task_runners.clear()
+                server.load_task_index()
+                server.load_message_queue()
+                replies = [self.send(running), self.send(waiting)]
+            self.assertEqual([(reply.status_code, reply.get_json()["task_id"]) for reply in replies],
+                             [(200, running_id), (202, waiting_id)])
+            self.assertEqual(self.started, [running_id])
+            self.assertEqual([item["task_id"] for item in server.state.message_queue], [waiting_id])
+
+        def an_unstored_identity_starts_nothing() -> None:
+            # Without a stored identity a retry could run twice, so the Send is refused before anything starts.
+            body = {"prompt": prompt, "submission_id": "send-p"}
+            with patch.object(server.task_store, "atomic_json_write", side_effect=OSError("disk full")):
+                self.assertEqual(self.send(body).status_code, 503)
+            self.assertEqual((self.started, dict(server.state.tasks)), ([], {}))
+            self.assertEqual(self.send(body).status_code, 200)
 
         for name, run in (
             ("a started chat is answered again", started_then_repeated),
@@ -219,6 +272,10 @@ class NewChatResendTests(unittest.TestCase):
             ("another identity is another send", other_identity_is_another_send),
             ("no identity keeps the old behavior", no_identity_at_all),
             ("a bad identity is refused", a_bad_identity_is_refused),
+            ("a repeat during the start is no answer", a_repeat_during_the_start_is_no_answer),
+            ("a waiting message that started is its chat", a_waiting_message_that_started_is_its_chat),
+            ("a restart keeps the answer", a_restart_keeps_the_answer),
+            ("an unstored identity starts nothing", an_unstored_identity_starts_nothing),
         ):
             # Each case runs bare, not inside subTest: a runner that does not report subTest failures would
             # otherwise pass this table even when a case fails.
@@ -226,36 +283,62 @@ class NewChatResendTests(unittest.TestCase):
             run()
 
     def test_the_identities_table_stays_bounded(self) -> None:
-        """The worker keeps at most 500 identities: reserving a new one drops the oldest, so the table cannot grow
-        without bound while Sends keep their identities until answered."""
-        table = server.chat_routes_engine._new_chat_submissions
-        table.clear()
-        self.addCleanup(table.clear)
-        for index in range(500):
-            table[f"old-{index}"] = ("20200101T000000Z-old", "queued", 200, "old text")
-        self.reset_state()
-        reply = self.send({"prompt": "Check the porch light", "submission_id": "send-j"})
-        self.assertEqual(reply.status_code, 200)
-        self.assertIn("send-j", table)
-        self.assertLessEqual(len(table), 500)
-        self.assertNotIn("old-0", table)
+        """The stored identities cannot grow without bound, and the newest one still answers its repeat."""
+        path = self.root / "new_chat_sends.json"
+        path.write_text(json.dumps({f"old-{index}": {"task_id": "20200101T000000Z-0000000a", "content": "old"}
+                                    for index in range(500)}), encoding="utf-8")
+        body = {"prompt": "Check the porch light", "submission_id": "send-j"}
+        first, second = self.send(body), self.send(body)
+        self.assertEqual((first.status_code, second.status_code), (200, 200))
+        self.assertEqual(second.get_json()["task_id"], first.get_json()["task_id"])
+        self.assertLessEqual(len(json.loads(path.read_text(encoding="utf-8"))), 500)
 
-    def test_the_page_sends_one_identity_and_keeps_it_until_accepted(self) -> None:
-        """The composer's new-chat send carries the submission id, the id is kept for that Send's retries, and it is
-        let go only once the send is accepted or the text is edited away. No test runs the page scripts, so, as the
-        repo's other page checks do (chat_scripts.py), this one reads chat-compose.js as text: a send that dropped
-        the identity would open a second chat on a retry, and one that never let go would replay a chat long ago."""
-        source = chat_script("chat-compose.js")
-        lines = (
-            "const submissionId = id === null ? newChatSubmissionId(message) : \"\";",
-            "...(submissionId ? { submission_id: submissionId } : {}),",
-            "if (submissionId) keepOnlyNewChatSubmission(null);",
-            "if (state.id === null) keepOnlyNewChatSubmission($(\"message\").value.trim());",
-        )
-        # One assertion over the whole table: the missing lines are named, and the test is red even on a runner
-        # that would not report a failure raised per line.
-        self.assertEqual([line for line in lines if line not in source], [],
-                         "the composer lost the lines that keep one identity for a new-chat send")
+    @unittest.skipUnless(shutil.which("node"), "node is not installed here")
+    def test_the_draft_keeps_the_identity_of_its_send(self) -> None:
+        """The identity lives and ends with the draft; browser_draft_keep.cjs checks the whole Send in a browser."""
+        ids = run_js(r"""
+let made = 0;
+/** Open the page: shared is the storage that outlives the app, own the storage of this window. */
+const openPage = (shared, own) => {
+  const ctx = createDom();
+  if (shared) ctx.localStorage = shared;
+  if (own) ctx.sessionStorage = own;
+  ctx.__makeId = () => `send-${++made}`;
+  loadAssets(ctx, ["chat-core.js"]);
+  return ctx;
+};
+/** Press Send with this text, or with the draft that the page brings back, and give the identity that goes out. */
+const send = (ctx, text) => {
+  ctx.__text = text;
+  return vm.runInContext(`
+    state.drafts.set(null, __text ?? state.drafts.get(null));
+    state.drafts.submissionId(null, __makeId);
+  `, ctx);
+};
+const accept = (ctx) => vm.runInContext("state.drafts.endDraft(null)", ctx);
+
+const page = openPage();
+const first = send(page, "Check the porch light");
+const same = {
+  again: send(page, "Check the porch light"),
+  spaces: send(page, "Check the porch light "),
+  reloaded: send(openPage(page.localStorage, page.sessionStorage)),
+  reopened: send(openPage(page.localStorage)),
+};
+const other = {};
+send(page, "Check the hall light");
+other.edited = send(page, "Check the porch light");
+accept(page);
+other.accepted = send(page, "Check the porch light");
+accept(page);
+const files = send(page, "");
+same.filesAgain = send(page, "") === files ? first : "another";
+accept(page);
+other.filesAccepted = send(page, "") === files ? first : "another";
+console.log(JSON.stringify({ first, same, other }));
+""")
+        self.assertEqual({name for name, value in ids["same"].items() if value != ids["first"]}, set())
+        self.assertEqual({name for name, value in ids["other"].items() if value == ids["first"]}, set())
 
 
 if __name__ == "__main__":

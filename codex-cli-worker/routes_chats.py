@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,6 +29,11 @@ from worker_constants import (
     TASK_ID_RE, TASK_ORDERS, TASK_STATUSES,
 )
 from worker_state import WorkerPaths, WorkerState
+
+# Beside the stored queue: {submission_id: {"task_id", "content"}}, the oldest first. It outlives a restart.
+NEW_CHAT_SENDS_NAME = "new_chat_sends.json"
+NEW_CHAT_SENDS_KEPT = 500
+SUBMISSION_ID_MAX = 200
 
 
 class ChatRoutes:
@@ -202,11 +208,8 @@ class ChatRoutes:
         self._save_message_queue = save_message_queue
         self._discard_queued_files = discard_queued_files
         self._steer_submission = steer_submission
-        # The identities of the new-chat Sends this worker has reserved or answered, each with the chat or wait its
-        # answer is and the content of that Send (its prompt, and the name and hash of each file): the page keeps one
-        # submission_id across a retry after a lost reply, so the second request answers with the chat the first one
-        # started, and an identity replayed with other text or files is a new Send, not that chat again.
-        self._new_chat_submissions: dict[str, tuple[str, str, int, Any]] = {}
+        # The submission ids of the new-chat Sends that are being started right now: neither a chat nor a failure yet.
+        self._new_chats_starting: set[str] = set()
 
     def register(self, app: Any) -> None:
         """Register the chat, task, file, share, helper-stop, approval, and queue routes on app."""
@@ -501,20 +504,58 @@ class ChatRoutes:
             return jsonify({"ok": False, "error": error}), DELETE_STATUS_CODES[outcome]
         return jsonify({"ok": True, "task_id": task_id, "deleted": True})
 
-    def _chat_kept_locked(self, task_id: str) -> bool:
-        """Whether a chat is still there: saved, about to start (its runner is reserved), or waiting in the queue."""
-        return (task_id in self._state.tasks or task_id in self._state.active_task_runners
-                or any(entry["task_id"] == task_id for entry in self._state.message_queue))
+    def _read_new_chat_sends(self) -> dict[str, Any]:
+        """Read the kept identities of new-chat Sends. A damaged file counts as none, so new chats still start."""
+        path = self._paths.message_queue_file.with_name(NEW_CHAT_SENDS_NAME)
+        try:
+            sends = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except ValueError:
+            sends = None
+        if not isinstance(sends, dict):
+            print("Could not read the identities of earlier new-chat messages; starting a new list.", flush=True)
+            return {}
+        return sends
 
-    def create_task(self) -> Response:
+    def _keep_new_chat_send_locked(self, submission: str, record: dict[str, str] | None) -> None:
+        """Store the chat that a Send is for, or with None forget that Send; the oldest identities go first."""
+        sends = self._read_new_chat_sends()
+        sends.pop(submission, None)
+        if record is not None:
+            sends[submission] = record
+        for old in list(sends)[:-NEW_CHAT_SENDS_KEPT]:
+            del sends[old]
+        task_store.atomic_json_write(self._paths.message_queue_file.with_name(NEW_CHAT_SENDS_NAME), sends)
+
+    def _repeated_send_locked(self, submission: str, content: str) -> tuple[Response, int] | None:
+        """Answer a Send that came before with its chat; None when it is a new one.
+
+        Other content under the same identity is a new Send, and so is one whose chat or waiting message was deleted.
+        Raises OSError while the stored queue is unread, because the first Send may wait in it.
+        """
+        if submission in self._new_chats_starting:
+            # Not an answer yet: the start can still fail, and the page drops its draft on an accepted Send.
+            return jsonify({"ok": False, "error": "This message is still being started. Press Send again in a moment."}), 409
+        record = self._read_new_chat_sends().get(submission)
+        if not isinstance(record, dict) or record.get("content") != content:
+            return None
+        task_id = record.get("task_id")
+        if task_id in self._state.tasks:
+            return jsonify({"ok": True, "task_id": task_id, "status": "queued"}), 200
+        if any(entry["task_id"] == task_id for entry in self._queue_payload_locked()):
+            return jsonify({"ok": True, "task_id": task_id, "status": IN_QUEUE_STATUS}), 202
+        return None
+
+    def create_task(self) -> Response | tuple[Response, int]:
         """Start a new chat from a prompt, with its settings and attached files.
 
         The prompt may be empty when at least one valid file comes with it; the first file's name is then the title.
         When every place is taken (full_locked), the message waits with `queue` and is refused without it.
         An optional `submission_id` names this one Send: when its reply was lost and the page sends the same one
         again with the same prompt and files, the worker answers with the chat it already started instead of opening a
-        second one. An identity replayed with other text or files, or after that chat was deleted, is a new Send and
-        starts a chat of its own.
+        second one, also after a restart. An identity replayed with other text or files, or after that chat was
+        deleted, is a new Send and starts a chat of its own.
         """
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict) or not isinstance(payload.get("prompt"), str):
@@ -523,8 +564,9 @@ class ChatRoutes:
         if not prompt and not payload.get("attachments"):  # _parse_uploads refuses anything but valid files below.
             return jsonify({"ok": False, "error": "prompt is required"}), 400
         submission = payload.get("submission_id")
-        if submission is not None and (not isinstance(submission, str) or not submission.strip()):
-            return jsonify({"ok": False, "error": "submission_id must be text"}), 400
+        if submission is not None and (not isinstance(submission, str)
+                                       or not 1 <= len(submission.strip()) <= SUBMISSION_ID_MAX):
+            return jsonify({"ok": False, "error": f"submission_id must be text of 1 to {SUBMISSION_ID_MAX} characters"}), 400
         submission = submission.strip() if isinstance(submission, str) else ""
         try:
             if self._parse_command(payload):
@@ -543,38 +585,53 @@ class ChatRoutes:
         turn = self._new_turn(prompt)
         turn["permission_mode"] = permission_mode
         turn["execution_settings"] = execution
-        content = (prompt, tuple((str(name), hashlib.sha256(data).hexdigest()) for name, data in uploads))
         self._check_host_restart()
+        wait = payload.get("queue") is True
+        if not submission:
+            return self._start_new_chat(task_id, title, prompt, settings, uploads, turn, wait=wait)
+        files = [[str(name), hashlib.sha256(data).hexdigest()] for name, data in uploads]
+        content = hashlib.sha256(json.dumps([prompt, files]).encode("utf-8")).hexdigest()
         with self._state.lock:
-            if submission:
-                reserved = self._new_chat_submissions.get(submission)
-                if reserved is not None and reserved[3] == content and self._chat_kept_locked(reserved[0]):
-                    # This very Send was answered before and the page lost the reply: answer with the chat it started.
-                    known_id, status, code = reserved[:3]
-                    return jsonify({"ok": True, "task_id": known_id, "status": status}), code
-                # Keep the identity now, so a second Send that arrives while this one still works gets the same chat.
-                # A record with other content, or of a deleted chat, falls through: this Send reserves the identity for
-                # its own chat.
-                while len(self._new_chat_submissions) >= 500:
-                    self._new_chat_submissions.pop(next(iter(self._new_chat_submissions)))
-                self._new_chat_submissions[submission] = (task_id, "queued", 200, content)
+            try:
+                repeated = self._repeated_send_locked(submission, content)
+                if repeated is not None:
+                    return repeated
+                # Stored before anything starts, so a worker that stops right after the start still knows the chat.
+                self._keep_new_chat_send_locked(submission, {"task_id": task_id, "content": content})
+            except OSError as exc:
+                print(f"Could not keep the identity of a new-chat message: {self._redact(str(exc))}", flush=True)
+                return jsonify({"ok": False, "error": "Could not check whether this message already started a chat. "
+                                                      "Nothing was started. Try again."}), 503
+            self._new_chats_starting.add(submission)
+        started = False
+        try:
+            reply, code = self._start_new_chat(task_id, title, prompt, settings, uploads, turn, wait=wait)
+            started = code < 400
+            return reply, code
+        finally:
+            with self._state.lock:
+                self._new_chats_starting.discard(submission)
+                if not started:
+                    # The failed chat is not the answer to this Send: its retry begins a chat of its own.
+                    try:
+                        self._keep_new_chat_send_locked(submission, None)
+                    except OSError as exc:
+                        print(f"Could not forget the identity of a message that did not start: {self._redact(str(exc))}",
+                              flush=True)
+
+    def _start_new_chat(
+        self, task_id: str, title: str, prompt: str, settings: dict[str, Any], uploads: list[tuple[Any, bytes]],
+        turn: dict[str, Any], *, wait: bool,
+    ) -> tuple[Response, int]:
+        """Start the checked first message of a new chat, or with `wait` queue it while every place is taken."""
+        with self._state.lock:
             full = self._full_locked(task_id)
             # The same readiness gate as a send to an existing chat, before a runner is reserved: a handoff to or
             # from the shared host holds the new chat's first message in the queue too.
-            if self._state.shared_handoff or (payload.get("queue") is True and (full or self._message_ready_locked())):
-                reply, code = self._enqueue_message(task_id, title, prompt, settings, uploads,
-                                                   new_chat=True, permission_mode=permission_mode)
-                if submission:
-                    if code == 202:
-                        self._new_chat_submissions[submission] = (task_id, IN_QUEUE_STATUS, code, content)
-                    else:
-                        # The message did not wait: the retry of this Send starts on its own.
-                        self._new_chat_submissions.pop(submission, None)
-                return reply, code
+            if self._state.shared_handoff or (wait and (full or self._message_ready_locked())):
+                return self._enqueue_message(task_id, title, prompt, settings, uploads,
+                                             new_chat=True, permission_mode=turn["permission_mode"])
             if full:
-                if submission:
-                    # Nothing started: the retry of this Send begins a chat of its own.
-                    self._new_chat_submissions.pop(submission, None)
                 return jsonify({"ok": False, "error": "another task is already running", **self._working_chats_locked()}), 409
             self._state.active_task_runners.add(task_id)
         try:
@@ -588,9 +645,6 @@ class ChatRoutes:
                 pass
             with self._state.lock:
                 self._state.active_task_runners.discard(task_id)
-                if submission:
-                    # No chat was started: the retry of this Send begins one of its own.
-                    self._new_chat_submissions.pop(submission, None)
             self._start_next_queued()
             return jsonify(
                 {
@@ -605,10 +659,6 @@ class ChatRoutes:
         except Exception as exc:
             self._record_background_start_failure(task_id, exc)
             self._start_next_queued()
-            if submission:
-                # The chat failed to start, so it was not this Send's answer: the retry begins a chat of its own.
-                with self._state.lock:
-                    self._new_chat_submissions.pop(submission, None)
             return jsonify(
                 {
                     "ok": False,
@@ -616,7 +666,7 @@ class ChatRoutes:
                     "task_id": task_id,
                 }
             ), 500
-        return jsonify({"ok": True, "task_id": task_id, "status": "queued"})
+        return jsonify({"ok": True, "task_id": task_id, "status": "queued"}), 200
 
     def get_task(self, task_id: str) -> Response:
         """Return one task in full, with its turns."""

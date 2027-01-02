@@ -273,8 +273,10 @@ class DraftMap extends Map {
       return this;
     }
     const write = text ? this.nextWrite() : null;
+    // Spaces around a text are not sent, so they do not make it another Send.
+    const submission = own && own.text.trim() === text.trim() ? own.submission : undefined;
     const record = { text, revision: this.revisions.get(id) || "", write, carried: this.carried.has(id),
-      correction: this.corrections.get(id) };
+      correction: this.corrections.get(id), submission };
     super.set(id, record);
     const kept = this.writeWindow(id, { ...record, warned: this.warned.has(id) });
     if (text) {
@@ -298,7 +300,7 @@ class DraftMap extends Map {
     const own = super.get(id);
     if (!own) return;
     const record = { text: own.text, write: own.write, revision: this.revisions.get(id) || "", carried: this.carried.has(id),
-      correction: this.corrections.get(id) };
+      correction: this.corrections.get(id), submission: own.submission };
     super.set(id, record);
     this.writeWindow(id, { ...record, warned: this.warned.has(id) });
     if (!own.write || this.readShared(id)?.write !== own.write) return;
@@ -374,6 +376,20 @@ class DraftMap extends Map {
   discardDraft(id) {
     this.saveDraft(id, "");
     this.setCorrection(id, null);
+    // A message of files alone has an empty text too, so its identity is ended here and not by the edit.
+    if (super.get(id)?.submission) this.setSubmission(id, undefined);
+  }
+  /**
+   * The identity of one Send of this draft. It is stored with the draft, so it outlives a reload and the close of the
+   * app like the text, and an edit of the text or an accepted send ends it. makeId() gives a new one.
+   */
+  submissionId(id, makeId) {
+    return super.get(id)?.submission || this.setSubmission(id, makeId());
+  }
+  setSubmission(id, submission) {
+    super.set(id, { text: "", write: null, ...super.get(id), submission });
+    this.restamp(id);
+    return submission;
   }
   /** Tie a chat's draft to the message it corrects, or end that with null. An emptied box alone does not end it. */
   setCorrection(id, correction) {

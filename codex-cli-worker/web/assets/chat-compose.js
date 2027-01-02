@@ -631,7 +631,7 @@ $("composer").addEventListener("submit", async (event) => {
     // than the short limit. A send without files keeps the default REQUEST_TIMEOUT_MS.
     // One new-chat Send keeps one identity: a retry after a lost reply carries the same submission_id, so the worker
     // answers with the chat it already started instead of opening a second one (create_task in routes_chats.py).
-    const submissionId = id === null ? newChatSubmissionId(message) : "";
+    const submissionId = id === null ? state.drafts.submissionId(id, uploadId) : "";
     const result = await api(
       id ? `tasks/${encodeURIComponent(id)}/continue` : "tasks",
       {
@@ -649,7 +649,6 @@ $("composer").addEventListener("submit", async (event) => {
       { fromBox: true, ...(attachments.length ? { limitMs: LONG_REQUEST_TIMEOUT_MS } : {}) },
     );
     accepted = true;
-    if (submissionId) keepOnlyNewChatSubmission(null);
     $("message").value = state.drafts.endDraft(id); // Before any controls(), which would save the sent text again.
     state.draftFiles.delete(id);
     state.chatSettings.delete(id);
@@ -763,9 +762,6 @@ $("composer").addEventListener("drop", (event) => {
   acceptFiles(files);
 });
 $("message").addEventListener("input", () => {
-  // An edit away from the text a kept identity was for ends that Send, also after a reload: the slot goes, so the same
-  // text typed again later is a new Send, and the worker is not asked to replay a chat it answered long ago.
-  if (state.id === null) keepOnlyNewChatSubmission($("message").value.trim());
   resizeInput();
   renderSlash();
   controls();
@@ -863,54 +859,6 @@ function pruneSteerSubmissions(task) {
     }
   }
   if (changed) saveSteerSubmissions();
-}
-// Submission identifiers for new-chat sends, retained across reconnects and reloads like the steer ones above, so a
-// second Send after a lost reply replays the same submission_id and the worker answers with the chat it already
-// started instead of opening a second one (create_task in routes_chats.py).
-const NEW_CHAT_SUBMISSIONS_STORE = "codex-new-chat-submissions";
-let newChatSubmissionsLoaded = false;
-const newChatSubmissions = new Map();
-
-function loadNewChatSubmissions() {
-  if (newChatSubmissionsLoaded) return;
-  newChatSubmissionsLoaded = true;
-  try {
-    const raw = JSON.parse(sessionStorage.getItem(NEW_CHAT_SUBMISSIONS_STORE) || "[]");
-    if (Array.isArray(raw)) {
-      for (const item of raw) {
-        if (Array.isArray(item) && typeof item[0] === "string" && typeof item[1] === "string")
-          newChatSubmissions.set(item[0], item[1]);
-      }
-    }
-  } catch (_) {
-    /* Storage may be disabled; keep the map in memory. */
-  }
-}
-function saveNewChatSubmissions() {
-  try {
-    sessionStorage.setItem(NEW_CHAT_SUBMISSIONS_STORE, JSON.stringify([...newChatSubmissions.entries()].slice(-50)));
-  } catch (_) {
-    /* Storage may be full or disabled. */
-  }
-}
-/** The identity of one new-chat Send: the same text keeps the same id across retries; edited text is a new Send. */
-function newChatSubmissionId(message) {
-  keepOnlyNewChatSubmission(message);
-  const slot = `new:${message}`;
-  let id = newChatSubmissions.get(slot);
-  if (!id) {
-    id = uploadId();
-    newChatSubmissions.set(slot, id);
-    saveNewChatSubmissions();
-  }
-  return id;
-}
-/** Let go of every kept identity but the one of this text; null lets go of all, once a Send is accepted. */
-function keepOnlyNewChatSubmission(message) {
-  loadNewChatSubmissions();
-  const ended = [...newChatSubmissions.keys()].filter((slot) => message === null || slot !== `new:${message}`);
-  for (const slot of ended) newChatSubmissions.delete(slot);
-  if (ended.length) saveNewChatSubmissions();
 }
 /** Submit text or a queued entry to the running turn, retaining submission_id across reconnects until settled. */
 async function submitSteer(taskId, turnId, fields, onOutcome) {

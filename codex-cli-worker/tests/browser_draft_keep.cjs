@@ -315,6 +315,34 @@ const ROWS = [
     },
   },
   {
+    name: "the reply to the first message of a new chat is lost, Send again opens the chat that started",
+    run: async ({ browser, viewport, errors, label }) => {
+      // The app stays open, or it is closed and opened again before the second Send.
+      for (const closed of [false, true]) {
+        const opened = await openPage(browser, viewport, errors);
+        const { context } = opened;
+        let { page } = opened;
+        await open(page, null);
+        let started = "";
+        await page.route("**/preview/tasks", async (route) => {
+          if (started || route.request().method() !== "POST") return route.continue();
+          started = (await (await route.fetch()).json()).task_id; // The worker has the message; only its reply is lost.
+          return route.abort();
+        });
+        await box(page).fill(TEXT);
+        await pressSend(page);
+        assert.ok(started, `${label}: the worker started the first Send`);
+        assert.equal(await box(page).inputValue(), TEXT, `${label}: the text stays when the reply is lost`);
+        if (closed) page = await reopen(context, page, errors);
+        await pressSend(page);
+        await page.waitForFunction(() => state.id !== null);
+        assert.equal(await page.evaluate(() => state.id), started, `${label}, closed ${closed}: no second chat starts`);
+        assert.equal(await box(page).inputValue(), "", `${label}: the box is empty after the accepted Send`);
+        await context.close();
+      }
+    },
+  },
+  {
     name: "sign out and back in, no text of the old session",
     run: async ({ browser, viewport, errors, label }) => {
       let auth = SIGNED_IN;
