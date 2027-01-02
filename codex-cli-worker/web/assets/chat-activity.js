@@ -61,6 +61,8 @@ const stopButton = $("cancel");
 /**
  * Put Stop at the end of the running answer's line: the step list's heading, or the waiting line before the first
  * step. It moves only when that line changes, so a redraw of the steps does not take a press or the focus away.
+ * While the steps run, chat-accounts.css keeps that heading at the top of the chat, so Stop stays in view through
+ * a long answer.
  */
 function placeStop() {
   const active = taskActive();
@@ -429,6 +431,10 @@ function renderActivity() {
     activity.tappedWhileRunning = false;
   }
   const expanded = activity.expanded ?? false;
+  // The open class marks a list the heading does not pin: chat-accounts.css keeps the running heading at the top of
+  // the chat only while the list is closed, for a pinned block taller than the chat would hold its lower steps out
+  // of reach while the rest of the exchange scrolls past.
+  block.classList.toggle("open", expanded);
   const area = $("messages");
   const nearBottom =
     area.scrollHeight - area.scrollTop - area.clientHeight < 100;
