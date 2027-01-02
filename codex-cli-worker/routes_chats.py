@@ -201,6 +201,11 @@ class ChatRoutes:
         self._save_message_queue = save_message_queue
         self._discard_queued_files = discard_queued_files
         self._steer_submission = steer_submission
+        # The identities of the new-chat Sends this worker has reserved or answered, each with the chat or wait its
+        # answer is and the prompt of that Send: the page keeps one submission_id across a retry after a lost reply,
+        # so the second request answers with the chat the first one started, and an identity replayed with other
+        # text is a new Send, not that chat again.
+        self._new_chat_submissions: dict[str, tuple[str, str, int, str]] = {}
 
     def register(self, app: Any) -> None:
         """Register the chat, task, file, share, helper-stop, approval, and queue routes on app."""
@@ -500,6 +505,9 @@ class ChatRoutes:
 
         The prompt may be empty when at least one valid file comes with it; the first file's name is then the title.
         When every place is taken (full_locked), the message waits with `queue` and is refused without it.
+        An optional `submission_id` names this one Send: when its reply was lost and the page sends the same one
+        again with the same prompt, the worker answers with the chat it already started instead of opening a second
+        one. An identity replayed with other text is a new Send and starts a chat of its own.
         """
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict) or not isinstance(payload.get("prompt"), str):
@@ -507,6 +515,10 @@ class ChatRoutes:
         prompt = payload["prompt"].strip()
         if not prompt and not payload.get("attachments"):  # _parse_uploads refuses anything but valid files below.
             return jsonify({"ok": False, "error": "prompt is required"}), 400
+        submission = payload.get("submission_id")
+        if submission is not None and (not isinstance(submission, str) or not submission.strip()):
+            return jsonify({"ok": False, "error": "submission_id must be text"}), 400
+        submission = submission.strip() if isinstance(submission, str) else ""
         try:
             if self._parse_command(payload):
                 raise ValueError(NOTHING_TO_SHORTEN)
@@ -526,12 +538,34 @@ class ChatRoutes:
         turn["execution_settings"] = execution
         self._check_host_restart()
         with self._state.lock:
+            if submission:
+                reserved = self._new_chat_submissions.get(submission)
+                if reserved is not None and reserved[3] == prompt:
+                    # This very Send was answered before and the page lost the reply: answer with the chat it started.
+                    known_id, status, code = reserved[:3]
+                    return jsonify({"ok": True, "task_id": known_id, "status": status}), code
+                # Keep the identity now, so a second Send that arrives while this one still works gets the same chat.
+                # A record with other text falls through: this Send reserves the identity for its own chat.
+                while len(self._new_chat_submissions) >= 500:
+                    self._new_chat_submissions.pop(next(iter(self._new_chat_submissions)))
+                self._new_chat_submissions[submission] = (task_id, "queued", 200, prompt)
             full = self._full_locked(task_id)
             # The same readiness gate as a send to an existing chat, before a runner is reserved: a handoff to or
             # from the shared host holds the new chat's first message in the queue too.
             if self._state.shared_handoff or (payload.get("queue") is True and (full or self._message_ready_locked())):
-                return self._enqueue_message(task_id, title, prompt, settings, uploads, new_chat=True, permission_mode=permission_mode)
+                reply, code = self._enqueue_message(task_id, title, prompt, settings, uploads,
+                                                   new_chat=True, permission_mode=permission_mode)
+                if submission:
+                    if code == 202:
+                        self._new_chat_submissions[submission] = (task_id, IN_QUEUE_STATUS, code, prompt)
+                    else:
+                        # The message did not wait: the retry of this Send starts on its own.
+                        self._new_chat_submissions.pop(submission, None)
+                return reply, code
             if full:
+                if submission:
+                    # Nothing started: the retry of this Send begins a chat of its own.
+                    self._new_chat_submissions.pop(submission, None)
                 return jsonify({"ok": False, "error": "another task is already running", **self._working_chats_locked()}), 409
             self._state.active_task_runners.add(task_id)
         try:
@@ -545,6 +579,9 @@ class ChatRoutes:
                 pass
             with self._state.lock:
                 self._state.active_task_runners.discard(task_id)
+                if submission:
+                    # No chat was started: the retry of this Send begins one of its own.
+                    self._new_chat_submissions.pop(submission, None)
             self._start_next_queued()
             return jsonify(
                 {
@@ -559,6 +596,10 @@ class ChatRoutes:
         except Exception as exc:
             self._record_background_start_failure(task_id, exc)
             self._start_next_queued()
+            if submission:
+                # The chat failed to start, so it was not this Send's answer: the retry begins a chat of its own.
+                with self._state.lock:
+                    self._new_chat_submissions.pop(submission, None)
             return jsonify(
                 {
                     "ok": False,
