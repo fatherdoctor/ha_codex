@@ -773,6 +773,9 @@ vm.runInContext(`
 `, ctx);
 // The harness DOM does not keep a select's selectedOptions in step with its options; the editor reads the first.
 ctx.document.getElementById("schedule-chat").selectedOptions = [{ value: "" }];
+const dismiss = ctx.document.createElement("button");
+dismiss.classList.add("icon-close");
+ctx.document.getElementById("schedule-dialog").append(dismiss);
 loadAssets(ctx, ["schedules.js"]);
 (async () => {
   await vm.runInContext(`

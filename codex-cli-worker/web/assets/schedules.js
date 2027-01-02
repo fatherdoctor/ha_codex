@@ -27,6 +27,29 @@
     if (className) value.className = className;
     return value;
   }
+  const form = el("schedule-form");
+  const title = el("schedule-title");
+  const editorDismiss = editor.querySelector(".icon-close");
+  const confirmationClose = node("button", "Close");
+  confirmationClose.type = "button";
+  confirmationClose.hidden = true;
+  confirmationClose.onclick = () => editor.close();
+  editor.append(confirmationClose);
+
+  function confirmSave() {
+    const words = "Schedule saved and approved.";
+    if (dialog.open) {
+      editor.close();
+      message(words);
+    } else if (editor.open) {
+      title.textContent = words;
+      editorDismiss.hidden = true;
+      form.hidden = true;
+      confirmationClose.hidden = false;
+      confirmationClose.focus();
+    }
+  }
+
   /** A moment as Home Assistant's wall time, "2027-03-12T09:00"; "" while the time zone is unknown. */
   function localParts(seconds) {
     if (!zone) return "";
@@ -290,13 +313,52 @@
         if (title === null) {
           option.textContent = `${which} (not found; the next run starts a new chat)`;
           option.dataset.gone = "true";
-          if (option.isConnected) showTargetNote();
+          // Both notes read the choice as it stands now, so they are right whether this option is still on show.
+          showTargetNote(); showModeNote();
         } else if (title) option.textContent = `${which}: ${title}`;
       });
     }
     const fresh = node("option", "A new chat each run"); fresh.value = ""; list.append(fresh);
     list.value = selected;
     showTargetNote();
+    showModeNote();
+    // The chat list carries no mode, so ask for the one of a chat that this page has not opened.
+    if (offered && offered !== state.id && !state.permissionModes.has(offered)) {
+      api(`tasks/${encodeURIComponent(offered)}`).then((data) => {
+        askedModes.set(offered, data.task.permission_mode || "default");
+        showModeNote();
+      }, () => {}); // The title of the chat tells when it is gone; without a mode nothing is said.
+    }
+  }
+  /** The saved modes of chats this page has not opened, as the worker last answered them. */
+  const askedModes = new Map();
+  /**
+   * The permission mode the page knows for the chat a run works in: the open chat's own mode, else the mode this
+   * page picked for another chat of the list, else the one the worker answered. "default" while the page knows none, and whenever the run opens a new
+   * chat: nothing is selected, or the worker no longer has the chat.
+   */
+  function chatMode() {
+    const target = el("schedule-chat").selectedOptions[0];
+    if (!target?.value || target.dataset.gone === "true") return "default";
+    if (target.value === state.id && state.task) return state.task.permission_mode || "default";
+    return state.permissionModes.get(target.value) || askedModes.get(target.value) || "default";
+  }
+  /**
+   * Tell in the editor when the Read only mode of the chat a run goes to narrows a run set to Ask for approval: the
+   * run then works read-only and stops at its first change. The words name that chat and not "this chat", because
+   * Runs in can offer another chat. Nothing is said when the run was set to another mode, which a Read only chat
+   * does not narrow, or when each run opens a new chat, which has no mode of its own.
+   */
+  function showModeNote() {
+    const note = el("schedule-mode-note");
+    const mode = el("schedule-mode").value;
+    // While Full access is off, a run set to it uses Ask for approval, so Read only narrows it too.
+    const asks = mode === "default" || (mode === "full-access" && document.body.dataset.fullAccess !== "on");
+    const words = asks && chatMode() === "read-only"
+      ? "The chat this schedule runs in is set to Read only, so a run set to Ask for approval runs read-only and stops at its first change."
+      : "";
+    note.textContent = words;
+    note.hidden = !words;
   }
   /** Where a run of a schedule with a chat goes, as the worker decides it; the summary and More options both say it. */
   const CHAT_RULE = "Each run uses the chat while it can continue. If the chat is deleted or archived, or cannot continue, the run opens a new chat.";
@@ -390,8 +452,11 @@
    */
   function openEditor(schedule, start = {}) {
     const masked = Boolean(schedule?.prompt_redacted);
-    el("schedule-form").reset();
-    el("schedule-title").textContent = schedule ? "Edit schedule" : "Schedule this chat";
+    confirmationClose.hidden = true;
+    editorDismiss.hidden = false;
+    form.hidden = false;
+    form.reset();
+    title.textContent = schedule ? "Edit schedule" : "Schedule this chat";
     el("schedule-id").value = schedule?.id || "";
     openedRevision = schedule?.revision || null;
     el("schedule-name").value = schedule?.name || start.name || "";
@@ -478,8 +543,9 @@
     } catch (error) { message(error); }
     finally { refreshing = false; }
   }
-  el("schedule-form").onsubmit = async (event) => {
+  form.onsubmit = async (event) => {
     event.preventDefault();
+    if (!editor.open || form.hidden || el("schedule-save").disabled) return;
     if (!zone) { editorError("Home Assistant time zone unavailable; schedule entry is paused."); return; }
     const id = el("schedule-id").value;
     el("schedule-save").disabled = true;
@@ -491,8 +557,7 @@
       // The revision the editor opened with: a newer change elsewhere refuses this edit, and the draft stays.
       if (id) data.revision = openedRevision;
       await api(id ? `schedules/${id}` : "schedules", data, id ? "PATCH" : "POST");
-      editor.close();
-      message("Schedule saved and approved.");
+      confirmSave();
       await refresh();
     } catch (error) { editorError(error); }
     finally { el("schedule-save").disabled = false; }
@@ -532,7 +597,13 @@
   el("schedule-form").addEventListener("invalid", (event) => {
     if (el("schedule-advanced").contains(event.target)) el("schedule-advanced").open = true;
   }, true);
-  el("schedule-chat").onchange = showTargetNote;
+  // The sentence about Read only stands under Permissions in More options, and follows the chat and the choice.
+  const modeNote = node("p", "", "muted");
+  modeNote.id = "schedule-mode-note";
+  modeNote.hidden = true;
+  el("schedule-mode").after(modeNote);
+  el("schedule-chat").onchange = () => { showTargetNote(); showModeNote(); };
+  el("schedule-mode").onchange = showModeNote;
   new MutationObserver(() => {
     clearInterval(timer);
     if (dialog.open) { refresh(); timer = setInterval(refresh, 15000); }
