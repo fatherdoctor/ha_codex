@@ -348,7 +348,8 @@ function workerChats() {
  * The same table as the browser check above, in node: the long list is loaded, another device deletes one chat of it,
  * and the next refresh drops that chat and keeps the others, also the rows past the first read. Each read of the
  * refresh starts where the one before it stopped, so the reads cover the loaded chats instead of leaving a hole, and
- * the answer carries every row they read. It ends with a move that the worker confirms during such a refresh.
+ * the answer carries every row they read. After the table come a move and a delete during such a refresh, and the
+ * lists that one read covers.
  */
 async function checkLongListInNode() {
   for (const item of LONG_CASES) {
@@ -377,6 +378,47 @@ async function checkLongListInNode() {
         `${item.name}: every read starts where the one before it stopped`);
   }
   await checkMovedChatDuringPage();
+  await checkDeletedBetweenPages();
+  for (const loaded of [20, 500]) await checkListKeepsItsLength(loaded);
+}
+
+/** One page of these chats, as the worker answers the request for it. */
+function listPage(askedFor, all) {
+  const url = new URL(askedFor, "http://worker.invalid/");
+  const from = Number(url.searchParams.get("offset"));
+  return { ok: true, tasks: all.slice(from, from + Number(url.searchParams.get("limit"))), total: all.length,
+    next_offset: null, queue: [], active_task_id: null, active_task_ids: [], full: false };
+}
+
+/** A chat of the first page is deleted before the second one is read: the rows that move up are not skipped. */
+async function checkDeletedBetweenPages() {
+  const context = loadListCode();
+  let all = workerChats();
+  context.api = async (askedFor) => {
+    const answer = listPage(askedFor, all);
+    all = all.filter((chat) => chat.task_id !== "long-3");
+    return answer;
+  };
+  context.state.chats = workerChats();
+  await context.__loadList();
+  const ids = new Set(context.state.chats.map((chat) => chat.task_id));
+  assert.deepEqual(all.filter((chat) => !ids.has(chat.task_id)), [], "every chat the worker still holds keeps its row");
+}
+
+/** A refresh of a list that fits in one read brings as many rows as were loaded, also when a new chat came. */
+async function checkListKeepsItsLength(loaded) {
+  const context = loadListCode();
+  const all = [{ task_id: "chat-new", status: "completed", updated_at: "2026-12-01T12:03:00.000Z" }, ...workerChats()];
+  let reads = 0;
+  context.api = async (askedFor) => {
+    reads += 1;
+    return listPage(askedFor, all);
+  };
+  context.state.chats = workerChats().slice(0, loaded);
+  await context.__loadList();
+  assert.deepEqual(Array.from(context.state.chats, (chat) => chat.task_id),
+    all.slice(0, loaded).map((chat) => chat.task_id), `${loaded} loaded chats stay ${loaded} rows`);
+  assert.equal(reads, 1, `${loaded} loaded chats need one read`);
 }
 
 /**

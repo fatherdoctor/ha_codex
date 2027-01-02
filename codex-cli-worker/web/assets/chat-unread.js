@@ -594,20 +594,29 @@ async function loadList(older = false, closing = false) {
   const data = await watchRead("list", () => api(listPath(older ? state.chats.length : 0, count)));
   if (mark !== chatBatch.mark) return null;
   chatBatch.listPending = false;
-  const tasks = [...data.tasks];
-  // The worker answers at most 500 chats at a time. A refresh of more loaded chats reads the pages that reach the
-  // oldest one, so that the answer covers every loaded chat.
-  const oldest = state.chats.at(-1);
-  let total = data.total;
-  while (!older && oldest && tasks.length > 0 && tasks.length < total
-    && chatOrder(oldest, tasks.at(-1)) > 0) {
-    const more = await watchRead("list", () =>
-      api(listPath(tasks.length, Math.min(500, Math.max(20, state.chats.length - tasks.length)))));
+  const rows = new Map(data.tasks.map((chat) => [chat.task_id, chat]));
+  let { total } = data;
+  let last = data.tasks.at(-1);
+  let from = data.tasks.length;
+  // The worker answers at most 500 chats at a time. Only when more chats are loaded than the first read asked for, the
+  // refresh reads on to the oldest loaded one, so that the answer covers every loaded chat.
+  while (!older && state.chats.length > count && last && from < total && chatOrder(state.chats.at(-1), last) > 0) {
+    const size = Math.min(500, Math.max(20, state.chats.length - from));
+    const more = await watchRead("list", () => api(listPath(from, size)));
     if (mark !== chatBatch.mark) return null; // A batch began meanwhile; it settles its own chats.
-    if (!more.tasks.length) break; // The worker holds nothing more to read.
-    tasks.push(...more.tasks);
+    const fewer = total - more.total;
     total = more.total;
+    if (fewer > 0) {
+      // A chat went away between the two reads, and the rows after it moved up: read again from that much earlier.
+      from = Math.max(0, from - fewer);
+      continue;
+    }
+    if (!more.tasks.length) break; // The worker holds nothing more to read.
+    for (const chat of more.tasks) rows.set(chat.task_id, chat);
+    last = more.tasks.at(-1);
+    from += more.tasks.length;
   }
+  const tasks = [...rows.values()];
   // A full refresh covers every loaded chat, so it drops entries the worker no longer returns, such as a chat
   // deleted here, in another tab or on another device.
   const kept = older ? state.chats : [];
