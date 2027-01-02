@@ -114,6 +114,40 @@ vm.runInContext(`
 console.log(JSON.stringify(ctx.__out));
 """
 
+# Each row: a formula as the label of a link to example.com, and the words that follow the drawn formula.
+MATH_CASES = [
+    (r"$$\text{ home-assistant.io }$$", " (example.com)"),
+    (r"$$\text{See v1.5}$$", ""),
+]
+
+# The bundled KaTeX makes the MathML. The harness has no MathML elements, so a small copy holds its text.
+MATH_SCRIPT = r"""
+const ctx = createDom();
+loadAssets(ctx, ["vendor/marked.umd.js", "vendor/katex.min.js", "markdown.js"]);
+const bundled = ctx.katex;
+const words = (markup) => markup.replace(/<[^>]+>/g, "");
+ctx.MathMLElement = class {};
+ctx.katex = {
+  render(formula, node, options) {
+    const markup = bundled.renderToString(formula, options);
+    node.cloneNode = () => {
+      const copy = makeElement("span");
+      copy.textContent = words(markup);
+      const annotation = {
+        remove() { copy.textContent = words(markup.replace(/<annotation[\s\S]*?<\/annotation>/, "")); },
+      };
+      copy.querySelector = (selector) => (selector === "annotation" ? annotation : null);
+      return copy;
+    };
+  },
+};
+const out = __CASES__.map(([label]) => {
+  const link = ctx.renderMarkdown(`[${label}](https://example.com/a)`, "message").children[0].children[0];
+  return [link.tagName, link.children[0].tagName, link.children.slice(1).map((part) => part.textContent).join("")];
+});
+console.log(JSON.stringify(out));
+"""
+
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed here")
 class MarkdownLinkHostTests(unittest.TestCase):
@@ -121,6 +155,10 @@ class MarkdownLinkHostTests(unittest.TestCase):
         rows = run_js(SCRIPT.replace("__CASES__", json.dumps(CASES)))
         # The page returns the three fields after the Markdown, not the Markdown itself.
         self.assertEqual(rows, [list(row)[1:] for row in CASES])
+
+    def test_a_typeset_formula_counts_with_the_words_it_shows(self):
+        rows = run_js(MATH_SCRIPT.replace("__CASES__", json.dumps(MATH_CASES)))
+        self.assertEqual(rows, [["A", "SPAN", after] for _, after in MATH_CASES])
 
 
 if __name__ == "__main__":

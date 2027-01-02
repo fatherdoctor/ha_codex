@@ -143,7 +143,14 @@ function markdownLinkLabel(token) {
 function markdownVisibleLabel(token, inCell) {
   if (token.type === "image") return token.text || token.href;
   if (token.type === "br" || (inCell && token.type === "html")) return " ";
-  if (["text", "escape", "codespan", "inlineMath"].includes(token.type)) return token.text ?? "";
+  if (token.type === "inlineMath") {
+    // A typeset formula shows its symbols; its source is in a hidden annotation.
+    const math = mathElement(token);
+    if (!math) return token.text;
+    math.querySelector("annotation")?.remove();
+    return math.textContent;
+  }
+  if (["text", "escape", "codespan"].includes(token.type)) return token.text ?? "";
   if (token.tokens) return token.tokens.map((part) => markdownVisibleLabel(part, inCell)).join("");
   return token.raw ?? "";
 }
