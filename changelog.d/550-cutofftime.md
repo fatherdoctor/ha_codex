@@ -1,0 +1,1 @@
+**A chat that a restart cut off now says when it ended.** Its `codex_cli_task_result` event carries that time, as the event of every other finished chat does, so an automation that reads the event no longer finds an empty time. The chat takes the time of its last saved update, or the time of the start that found it active.
