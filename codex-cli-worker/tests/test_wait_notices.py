@@ -10,6 +10,7 @@ one message_run sets, and then handles the chat through the real routes, so the 
 """
 
 import functools
+import json
 import secrets
 import unittest
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from app_server_fixture import StubAppServer
 import test_backups
 from test_server import server
 import ha_client
+import worker_constants
 
 # RunTests' saved Codex session; a reply to the chat resumes it.
 SESSION_ID = "019fc242-910a-7c92-a17d-54c014e19fc4"
@@ -128,6 +130,34 @@ class ScheduledRunNoticeTests(unittest.TestCase):
                                     json={"message": "Do this step now", "queue": True}, headers=self.headers)
         self.assertEqual(response.status_code, 202, response.get_json())
         self.assertEqual(self.dismissed(), [self.notice_id])
+        saved = json.loads((server.get_task_dir(self.task_id) / "task.json").read_text(encoding="utf-8"))
+        self.assertFalse(saved.get("wait_notice_owed"))
+
+    def test_a_refused_queued_reply_keeps_the_notice_and_a_direct_reply_clears_the_disk_mark(self):
+        """A reply that the queue refuses leaves the notice active; an accepted direct reply clears it on disk too."""
+        final = {"status": "needs_input", "summary": "Which one?", "question": "Rename which?", "details": ""}
+        self.calls.clear()
+        task = self.run_scheduled(final)
+        self.assertTrue(task.get("wait_notice_owed"))
+        self.options["simultaneous_chats"] = 1
+        server.state.active_task_runners.add("another-chat")
+        server.state.message_queue.extend({"task_id": "other"} for _ in range(worker_constants.QUEUE_MAX_MESSAGES))
+        refused = self.client.post(f"/tasks/{self.task_id}/continue",
+                                   json={"message": "Do this step now", "queue": True}, headers=self.headers)
+        self.assertEqual(refused.status_code, 409, refused.get_json())
+        self.assertEqual(self.dismissed(), [])
+        self.assertTrue(server.state.tasks[self.task_id].get("wait_notice_owed"))
+
+        server.state.message_queue.clear()
+        server.state.active_task_runners.clear()
+        accepted = self.client.post(f"/tasks/{self.task_id}/continue",
+                                    json={"message": "Do this step now", "queue": True}, headers=self.headers)
+        self.assertEqual(accepted.status_code, 200, accepted.get_json())
+        self.assertEqual(self.dismissed(), [self.notice_id])
+        saved = json.loads((server.get_task_dir(self.task_id) / "task.json").read_text(encoding="utf-8"))
+        self.assertFalse(saved.get("wait_notice_owed"))
+        index = json.loads(server.paths.task_state_file.read_text(encoding="utf-8"))
+        self.assertFalse(index[self.task_id].get("wait_notice_owed"))
 
     def test_a_scheduled_run_is_marked_only_when_its_notice_is_owed(self):
         """A scheduled run that ended with a question is marked and its notice goes when the chat is deleted; one

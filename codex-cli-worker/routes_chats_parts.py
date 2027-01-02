@@ -312,6 +312,20 @@ class ChatRoutesParts:
         return 200, {"ok": True, "task_id": task_id, "child_id": child_id, "status": helper_activity.STOPPING,
                      "request_id": request_id, "helpers": self._helper_tracker().snapshot(task_id)}
 
+    def _clear_wait_notice_locked(self, task_id: str, task: dict[str, Any]) -> None:
+        """Clear a chat's owed wait notice in memory and on disk, then dismiss the Home Assistant notice; lock held."""
+        if not task.get("wait_notice_owed"):
+            return
+        task.pop("wait_notice_owed", None)
+        try:
+            task_dir = self._get_task_dir(task_id)
+            task_dir.mkdir(parents=True, exist_ok=True)
+            task_store.atomic_json_write(task_dir / "task.json", task)
+            self._save_task_index()
+        except OSError as exc:
+            print(f"Could not save the cleared notice state for {task_id}: {self._redact(str(exc))}", flush=True)
+        self._dismiss_wait_notice_async(task_id)
+
     def continue_task_request(self, task_id: str, field: str, *, waiting_only: bool = False) -> Response:
         """Add a message to a saved chat as a new exchange and start it.
 
@@ -397,17 +411,18 @@ class ChatRoutesParts:
             except ValueError as exc:
                 return jsonify({"ok": False, "error": str(exc)}), 400
             if wait:
-                if task.get("wait_notice_owed"):
-                    # The owner handled the scheduled run's stopped-early or question notice by replying, even though
-                    # the message waits in the queue; the notice goes with the reply, not with the send.
-                    task.pop("wait_notice_owed", None)
-                    self._dismiss_wait_notice_async(task_id)
-                return self._enqueue_message(
+                result = self._enqueue_message(
                     task_id, str(task.get("title") or ""), message, settings, uploads,
                     new_chat=False, answers_turn_id=turn_id or "", permission_mode=permission_mode,
                     sent_during_turn_id=str(task.get("current_turn_id") or "") if working else "", command=command,
                     corrects_turn_id=corrects or "",
                 )
+                status_code = result[1] if isinstance(result, tuple) else getattr(result, "status_code", 200)
+                if status_code < 400:
+                    # The owner handled the scheduled run's stopped-early or question notice by replying, even though
+                    # the message waits in the queue; the notice goes with the reply, not with the send.
+                    self._clear_wait_notice_locked(task_id, task)
+                return result
             turn = self._new_turn(message)
             turn["permission_mode"] = permission_mode
             turn["execution_settings"] = execution
@@ -433,11 +448,9 @@ class ChatRoutesParts:
                 self._record_background_start_failure(task_id, exc)
                 self._start_next_queued()  # The question no longer holds the chat's older message.
                 return jsonify({"ok": False, "task_id": task_id, "error": "Could not save the new message"}), 500
-            if task.get("wait_notice_owed"):
-                # The owner's message handled the scheduled run's stopped-early or question notice, so the notice
-                # goes with it; the chat no longer carries it.
-                task.pop("wait_notice_owed", None)
-                self._dismiss_wait_notice_async(task_id)
+            # The owner's message handled the scheduled run's stopped-early or question notice, so the notice
+            # goes with it; the chat no longer carries it.
+            self._clear_wait_notice_locked(task_id, task)
         try:
             reply = correction_input(task.get("turns"), corrects, message)
             self._start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=reply)
