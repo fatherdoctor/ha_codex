@@ -282,6 +282,26 @@ async function checkLongList(browser, errors, { name, between, change }) {
   await context.close();
 }
 
+/** A chat moving beyond the loaded range must not hide the open chat at a page boundary. */
+async function checkBoundaryMove(browser, errors) {
+  const { context, page, worker } = await openPage(browser, errors);
+  for (let index = 0; index < 598; index += 1) {
+    worker.chats.set(`lamp-${index}`, { title: `Lamp ${index}`, status: "completed", turns: [] });
+    worker.answer(`lamp-${index}`);
+  }
+  await page.evaluate(async () => {
+    await loadList();
+    while (state.chats.length < 520) await loadList(true);
+    await selectChat(state.chats[500].task_id);
+  });
+  const selected = await page.evaluate(() => state.id);
+  worker.afterPage = () => { worker.chats.get("lamp-597").updated_at = "2000-01-01T00:00:00.000Z"; };
+  await readNow(page);
+  assert.equal(await page.evaluate(() => state.id), selected, "the open chat stays open when a chat moves down");
+  assert.ok(await page.evaluate((id) => state.chats.some((chat) => chat.task_id === id), selected));
+  await context.close();
+}
+
 async function testUnread(browser, output, errors) {
   for (const item of CASES) await checkOpenChat(browser, errors, item);
   for (const next of ["running", "cancelled"]) await checkMissedAnswer(browser, errors, next);
@@ -290,6 +310,7 @@ async function testUnread(browser, output, errors) {
   await checkOtherChat(browser, output, errors);
   await checkStorageLimit(browser, errors);
   for (const item of LONG_LIST_CASES) await checkLongList(browser, errors, item);
+  await checkBoundaryMove(browser, errors);
   console.log("PASS: an answer that was not seen marks its chat on this device until the end of the chat is in view");
   console.log("PASS: a chat deleted on another device leaves a list of more than 500 chats");
 }

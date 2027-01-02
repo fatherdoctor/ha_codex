@@ -587,16 +587,22 @@ async function readChats(count, offset) {
   const tasks = new Map();
   let data = null;
   let moved = false;
+  let boundary = null;
   for (let done = 0; done < count; done += LIST_PAGE) {
-    const limit = Math.min(LIST_PAGE, count - done);
-    const path = `tasks?summary=true&order=pinned_first&archived=${Boolean(state.archived)}&limit=${limit}&offset=${offset + done}`;
+    const overlap = done ? 1 : 0;
+    const limit = Math.min(LIST_PAGE, count - done + overlap);
+    const path = `tasks?summary=true&order=pinned_first&archived=${Boolean(state.archived)}&limit=${limit}&offset=${offset + done - overlap}`;
     const page = await watchRead("list", () => api(path));
     if (mark !== chatBatch.mark) return null;
+    if (overlap && page.tasks[0]?.task_id !== boundary) moved = true;
+    if (overlap && page.tasks[0]?.task_id === boundary) page.tasks.shift();
     // A chat that changed its place shifts the others, so one comes twice; a new or deleted one changes the total.
     if (data && (page.total !== data.total || page.tasks.some((chat) => tasks.has(chat.task_id)))) moved = true;
     for (const chat of page.tasks) tasks.set(chat.task_id, chat);
     data = page;
-    if (offset + done + limit >= page.total) break;
+    boundary = page.tasks.at(-1)?.task_id;
+    if (offset + done - overlap + limit >= page.total) break;
+    if (overlap) done -= 1;
   }
   return { ...data, tasks: [...tasks.values()], moved };
 }
