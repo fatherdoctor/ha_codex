@@ -7,7 +7,8 @@ let remoteCardKey = "";
 /**
  * Show the remote-control state in the settings dialog: on or off, the machine name, the pairing code as large text
  * and a QR code, and the recent messages. polls.remote checks again while the dialog is open: every five seconds
- * while remote control is on, else every 15 seconds. A failed check ends the repeats.
+ * while remote control is on, else every 15 seconds. A failed check tries again at the five-second step while the
+ * dialog stays open; a read that brings no data (Remote Control paused) ends the repeats.
  */
 async function loadRemoteControl() {
   if (REMOTE_PAUSED) return;
@@ -15,7 +16,8 @@ async function loadRemoteControl() {
   renderRemoteControl(rc);
   return rc;
 }
-poll("remote", loadRemoteControl, (rc) => (!rc || !$("settings").open ? null : rc.enabled ? 5000 : 15000),
+poll("remote", loadRemoteControl,
+  (rc, failed) => (!$("settings").open ? null : failed ? 5000 : !rc ? null : rc.enabled ? 5000 : 15000),
   { whileHidden: true, onError: settingsError });
 /** Whether the last stop failed: the owner's choice is off, but the host may still run. */
 function remoteStopFailed(rc) {
