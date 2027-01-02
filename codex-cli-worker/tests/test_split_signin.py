@@ -4,6 +4,7 @@ passes to it is read at the moment of the call, so a replaced name on server is 
 from __future__ import annotations
 
 import io
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ from unittest.mock import patch
 from test_server import server  # First: it puts the worker's folder on sys.path.
 
 import worker_signin  # after test_server, which puts the worker folder on the path
+from account_access import PINNED_REFRESH_MESSAGES
 
 WORKER = Path(__file__).resolve().parents[1]
 
@@ -381,6 +383,36 @@ class MovedBehaviourTests(unittest.TestCase):
                 self.assertIsNone(server.state.auth_process)
                 if stopped is not None:
                     self.assertTrue(process.stopped.is_set(), "the running sign-in was stopped")
+
+
+class EndedSignInAnswerTests(unittest.TestCase):
+    """A chat that failed on the sign-in says where to sign in again, by the names the page itself shows."""
+
+    def test_only_a_failure_on_the_sign_in_points_to_the_sign_in_button(self):
+        """Each row fails one chat and expects its saved summary to name Settings and the button there, or not."""
+        page = (WORKER / "web" / "index.html").read_text(encoding="utf-8")
+        button = re.search(r'<button id="login">([^<]+)<', page)
+        self.assertIsNotNone(button, "Settings has no sign-in button")
+        cases = (
+            # label, the error Codex gave, whether the summary must point to the button
+            ("the sign-in ended", PINNED_REFRESH_MESSAGES[0], True),
+            ("another failure", "no such file", False),
+        )
+        for label, error, points in cases:
+            with self.subTest(case=label), ExitStack() as stack:
+                folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+                stack.enter_context(patch.object(server, "get_task_dir", return_value=folder))
+                stack.enter_context(patch.object(server.paths, "codex_home", folder))
+                stack.enter_context(patch.dict(server.state.sign_in_check))
+                for name in ("write_task_log", "notify_task_outcome", "refresh_usage_status_async"):
+                    stack.enter_context(patch.object(server, name))
+                stack.enter_context(patch.object(server, "task_cancellation_requested", return_value=False))
+                stack.enter_context(patch.object(server, "fire_ha_event", return_value=(True, "")))
+                update = stack.enter_context(patch.object(server, "update_task", return_value=True))
+                server.fail_task_launch("ended-sign-in", RuntimeError(error))
+                summary = update.call_args.kwargs["summary"]
+                self.assertEqual("Settings" in summary and button.group(1) in summary, points, summary)
+                self.assertNotIn("worker page", summary)
 
 
 class WorkerSignInReaderRaceTests(unittest.TestCase):
