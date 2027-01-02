@@ -259,6 +259,10 @@ class HostTest(unittest.TestCase):
     def start(self) -> None:
         self.assertTrue(self.host.ready_for_message())
 
+    def started(self, number: int) -> bool:
+        """Wait until that many processes got ready. One that only runs still counts a crash as a failed start."""
+        return wait_until(lambda: self.logs.count("Codex host: the process started.") == number)
+
     def wake(self, chat_id: str) -> str:
         return self.host.wake(chat_id, {"cwd": "/homeassistant"}, TOOLS)
 
@@ -358,7 +362,7 @@ class ProcessTests(HostTest):
         self.start()
         first, second = self.begin("chat-a"), self.begin("chat-b")
         self.codex.crash()
-        self.assertTrue(wait_until(lambda: len(self.processes) == 2 and self.host.running()))
+        self.assertTrue(self.started(2))
         self.assertTrue(first.failed and second.failed)
         self.assertEqual(self.host.live_chats(), [])
         self.assertTrue(self.processes[0].reaped)
@@ -367,7 +371,7 @@ class ProcessTests(HostTest):
         self.start()
         for number in (2, 3):
             self.codex.crash()
-            self.assertTrue(wait_until(lambda number=number: len(self.processes) == number and self.host.running()))
+            self.assertTrue(self.started(number))
             self.clock.now += 60
         self.codex.crash()
         self.assertTrue(wait_until(lambda: not self.host.running()))
@@ -383,7 +387,7 @@ class ProcessTests(HostTest):
         self.start()
         for number in (2, 3, 4):
             self.codex.crash()
-            self.assertTrue(wait_until(lambda number=number: len(self.processes) == number and self.host.running()))
+            self.assertTrue(self.started(number))
             self.clock.now += codex_host.CRASH_WINDOW
         self.assertTrue(self.host.ready_for_message())
 
