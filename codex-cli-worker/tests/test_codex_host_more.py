@@ -269,7 +269,7 @@ class FailurePathTests(HostTest):
         self.assertEqual(self.host.live_chats(), [])
         with self.assertRaises(HostError):
             self.host.attach("chat-a", FakeSession("worker-a"))
-        self.assertTrue(wait_until(lambda: len(self.processes) == 2 and self.host.running()))
+        self.assertTrue(self.started(2))
         self.assertEqual(self.codex.methods("thread/resume"), [])
 
     def test_a_chat_whose_tools_fail_is_unloaded_so_the_cap_holds(self) -> None:
