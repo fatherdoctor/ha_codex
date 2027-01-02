@@ -456,9 +456,11 @@ other people before adding them, because Codex follows what they say.
 ## Scheduled runs
 
 Open a chat's **⋯** menu — the button in the chat's title row, or a long press on the chat in the list, because the
-list hides that button on a phone — then choose **Schedule**. Describe what it should do, choose **Every day**,
+list hides that button on a phone — then choose **Schedule**. In a chat that already has a schedule, **Schedule**
+opens that schedule for editing. Describe what it should do, choose **Every day**,
 **Weekdays**, **Every week**, or **Once** with a time, and tap **Done**. **More options** adds **Every N minutes**,
-**Every N hours**, **Cron line**, and **Runs in** > **A new chat each run**.
+**Every N hours**, **Cron line**, and **Runs in** > **A new chat each run**. Every saved schedule is listed under
+**Settings** > **Scheduled runs**.
 
 Each run continues in that chat (or starts a new one if deleted, archived, or set to **A new chat each run**), using the
 schedule's model at the app's reasoning level.

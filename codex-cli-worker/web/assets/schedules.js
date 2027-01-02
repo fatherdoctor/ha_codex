@@ -235,6 +235,15 @@
     }
     el("schedule-next").textContent = text;
   }
+  /** The note under a timing's field: how its number counts, and for minutes what a shorter one means. */
+  function formatNote(kind) {
+    if (kind === "cron")
+      return `Numeric minute hour day month weekday in ${zone || "Home Assistant time"}. Missing clock-change minutes are skipped; repeated minutes run once, at the first occurrence.`;
+    const counted = "Use a whole number, at least 1. It counts from the time you save.";
+    return kind === "minutes"
+      ? `${counted} On a 24-hour day, every 60 minutes fits within the 24-run limit. With a shorter interval, the schedule pauses after its 24th run and runs again the next day.`
+      : counted;
+  }
   /** Show only the fields of the timing in use. */
   function showTrigger() {
     const choice = chosen(), kind = el("schedule-kind").value;
@@ -243,9 +252,7 @@
     el("schedule-date-field").hidden = choice !== "once";
     el("schedule-custom").hidden = !kind;
     el("schedule-value-label").textContent = { minutes: "Minutes", hours: "Hours", cron: "Five cron fields" }[kind] || "";
-    el("schedule-format-note").textContent = kind === "cron"
-      ? `Numeric minute hour day month weekday in ${zone || "Home Assistant time"}. Missing clock-change minutes are skipped; repeated minutes run once, at the first occurrence.`
-      : "Use a whole number, at least 1. It counts from the time you save.";
+    el("schedule-format-note").textContent = formatNote(kind);
     showNext();
   }
   /** List the add-on's own model and the models the chat page offers; keep a saved model that is no longer offered. */
@@ -516,7 +523,8 @@
   el("schedule-kind").onchange = () => {
     const kind = el("schedule-kind").value;
     choose(kind ? "" : "daily");
-    el("schedule-value").value = { minutes: "30", hours: "1" }[kind] || "";
+    // 60 minutes is every hour: 24 runs on a day of 24 hours, the day's limit. A shorter one waits after its 24th run.
+    el("schedule-value").value = { minutes: "60", hours: "1" }[kind] || "";
     showTrigger();
   };
   for (const name of ["weekday", "date", "time"]) el(`schedule-${name}`).oninput = showNext;

@@ -119,6 +119,9 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
           {kind:'cron',expression:'0 9 * * 0'},'Sun, Mar 14 at 9:00 AM'],
         ['Once',async()=>{ await pick('Once','09:00'); await page.locator('#schedule-date').fill('2027-03-12'); },
           {kind:'once',at:'2027-03-12T09:00:00'},'Fri, Mar 12 at 9:00 AM'],
+        // The offered number of minutes, saved untouched, is an interval that stays inside the day's 24 runs.
+        ['every N minutes, as offered',async()=>{ await openMore(); await page.locator('#schedule-kind').selectOption('minutes'); },
+          {kind:'interval',seconds:3600},''],
         ['every N hours',async()=>{ await openMore(); await page.locator('#schedule-kind').selectOption('hours'); await page.locator('#schedule-value').fill('2'); },
           {kind:'interval',seconds:7200},''],
         ['a cron line',async()=>{ await openMore(); await page.locator('#schedule-kind').selectOption('cron'); await page.locator('#schedule-value').fill('0 */4 * * *'); },

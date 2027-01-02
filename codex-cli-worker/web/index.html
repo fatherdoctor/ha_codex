@@ -510,10 +510,10 @@
           <p class="muted">While Full access is off in Settings, a run set to it uses Ask for approval.</p>
           <label for="schedule-kind">Other timing</label><select id="schedule-kind"><option value="">None: use the choice under "When?"</option><option value="minutes">Every N minutes</option><option value="hours">Every N hours</option><option value="cron">Cron line (Home Assistant time)</option></select>
           <div id="schedule-custom" hidden>
-            <label for="schedule-value" id="schedule-value-label">Minutes</label><input id="schedule-value" autocomplete="off" />
+            <label for="schedule-value" id="schedule-value-label">Minutes</label><input id="schedule-value" autocomplete="off" aria-describedby="schedule-format-note" />
             <p id="schedule-format-note" class="muted"></p>
           </div>
-          <p class="muted">Up to 24 runs per schedule and 64 scheduled runs in all per day, in Home Assistant's time zone. A run waits while its own chat is working, or while as many chats work as the app option Chats at the same time allows.</p>
+          <p class="muted">Up to 24 runs per schedule and 64 scheduled runs in all per day, in Home Assistant's time zone. A schedule that is due more often than 24 times a day stops at its 24th run and waits until the next day. A run waits while its own chat is working, or while as many chats work as the app option Chats at the same time allows.</p>
           <div id="schedule-saved" hidden>
             <p id="schedule-state" class="muted"></p>
             <div class="settings-actions"><button id="schedule-toggle" type="button" class="subtle">Pause</button><button id="schedule-delete" type="button" class="subtle">Delete schedule</button></div>
