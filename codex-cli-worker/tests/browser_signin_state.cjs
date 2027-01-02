@@ -2,10 +2,15 @@
 // and (ChatGPT) the folded QR code show, then one quiet Cancel. No Sign out, no Codex requirement paragraph and no
 // account-access line while signing in; the signed-out and signed-in states keep them. Runs at phone width and
 // on a desktop. Then the sign-in page and the line above the message box, one row for each state of the worker
-// (PAGE_CASES). browser_settings_phone.cjs runs this file; it also runs alone. Run with tests/web_fixture.py
-// serving the page. Every code, name and address is synthetic.
-const {chromium} = require('playwright');
+// (PAGE_CASES), and the first account check when Settings closes over it (FIRST_CHECK_CASES).
+// browser_settings_phone.cjs runs this file; it also runs alone. Run with tests/web_fixture.py serving the page.
+// Every code, name and address is synthetic. The first account check is also checked in node without a browser or
+// a fixture: "node browser_signin_state.cjs core" loads the real page scripts and checks the retry alone; without
+// the argument the browser check runs as well.
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 
 const PAGE = 'http://127.0.0.1:9137/preview/';
 const VIEWPORTS = [{width: 360, height: 640}, {width: 1280, height: 800}];
@@ -433,6 +438,114 @@ async function checkPageStates(browser) {
   }
 }
 
+/*
+ * A slow first open: the page opens with the first read of the sign-in state held, Settings opens over it (a second
+ * read starts), and the reads then fail. Closing Settings stops the check (chat-connections_parts.js) and poll()
+ * drops the run a stopped read would schedule, so the check must ask for another one itself while the first
+ * account result is still missing. Two guards in chat-settings.js carry that: the line in loadLogin's catch that
+ * calls polls.login.after(3000) when signinPage.auth is null, and the close listener that re-arms it a microtask
+ * later when Settings closes inside the window that run. The rows below close Settings before the reply (the card's
+ * order) and after the failed reads (the owner closes a moment later); without either guard the reads below never
+ * come. The node check below (FIRST_CHECK_ROWS) checks both without a browser or a fixture, so a card mutation
+ * turns the load of this file red even where the browser check cannot start.
+ */
+const FIRST_CHECK_CASES = [
+  {name: 'the held read fails on the wire', closeBefore: true, fail: route => route.abort('failed')},
+  {name: 'the held read answers with an error', closeBefore: true,
+    fail: route => route.fulfill({status: 500, json: {ok: false, error: 'Synthetic worker failure.'}})},
+  {name: 'Settings closes after the held reads have failed', closeBefore: false,
+    fail: route => route.abort('failed')},
+];
+
+/** Open the page with every read of the sign-in state held until releaseHeld() lets the held ones through. */
+async function openHeldChat(browser, fail) {
+  const context = await browser.newContext({viewport: VIEWPORTS[1]});
+  const page = await context.newPage();
+  const world = {reads: 0, phase: 'held', errors: [], release: null, releaseHeld: null};
+  page.on('pageerror', error => world.errors.push(error.message));
+  world.release = new Promise(resolve => { world.releaseHeld = resolve; });
+  await page.route('**/auth/status', async route => {
+    world.reads += 1;
+    if (world.phase === 'held') await world.release;
+    if (world.phase === 'fail') return fail(route);
+    return route.fulfill({json: {ok: true, auth: signedOut}});
+  });
+  await page.route(/\/tasks\?/, route => route.fulfill({json: {ok: true, tasks: [], total: 0,
+    next_offset: null, active_task_id: null, queue: []}}));
+  await page.goto(PAGE);
+  return {page, world, context};
+}
+
+/** Wait until the route has seen count reads of the sign-in state. */
+async function waitReads(page, world, count, label) {
+  for (let tries = 50; tries && world.reads < count; tries -= 1) await page.waitForTimeout(100);
+  assert.ok(world.reads >= count, `${label}: ${count} reads of the sign-in state were sent`);
+}
+
+/** Close Settings and wait until the close event has run every close listener. */
+async function closeSettings(page) {
+  await page.evaluate(() => Promise.all([
+    new Promise(resolve => document.getElementById('settings')
+      .addEventListener('close', resolve, {once: true})),
+    document.getElementById('settings').close(),
+  ]));
+}
+
+/** One row of FIRST_CHECK_CASES: the check goes on after Settings closes and the first result fills the page. */
+async function checkFirstCheckKeepsGoing(opened, label, row) {
+  const {page, world} = opened;
+  // Opening Settings starts a second read over the held first one.
+  await page.getByRole('button', {name: 'Open settings', exact: true}).click();
+  await page.locator('#settings[open]').waitFor();
+  await waitReads(page, world, 2, label);
+  if (row.closeBefore) {
+    // Close Settings before any reply; its close handler stops the check while both reads are still held.
+    await closeSettings(page);
+    world.phase = 'fail';
+    world.releaseHeld();
+  } else {
+    // Let the held reads fail while Settings is still open; the guard arms a run, then the owner closes Settings.
+    world.phase = 'fail';
+    world.releaseHeld();
+    await page.waitForFunction(() => document.getElementById('codex-status-summary').textContent === 'Unavailable',
+      undefined, {timeout: 10000});
+    await closeSettings(page);
+  }
+  await page.waitForFunction(() => document.getElementById('codex-status-summary').textContent === 'Unavailable',
+    undefined, {timeout: 10000});
+  assert.equal(await page.locator('#codex-status-row').evaluate(r => r.dataset.state), 'error',
+    `${label}: the foot row marks the fault`);
+  // The guards, seen once the close has run: the closed Settings stopped the check, and the line in loadLogin's
+  // catch (or, when the close landed inside its window, the close listener that re-arms it) left a run scheduled.
+  // Without them no run is scheduled here and no read below comes.
+  await page.waitForFunction(() => polls.login.waiting === true, undefined, {timeout: 2000});
+  // The check reads again although Settings closed over it: three seconds after the failed reads.
+  const before = world.reads;
+  await page.waitForTimeout(4500);
+  assert.ok(world.reads > before, `${label}: the check reads the sign-in state again after Settings closed`);
+  // The worker's first answer ends the retries of the fault and fills the page: the foot row and the steps.
+  world.phase = 'answered';
+  await page.waitForFunction(() => document.getElementById('codex-status-summary').textContent === 'Not signed in',
+    undefined, {timeout: 15000});
+  assert.equal(await page.locator('#login-status').textContent(), 'Not signed in to ChatGPT.',
+    `${label}: the status line`);
+  await page.locator('#signin-page[data-step="1"]').waitFor({state: 'visible', timeout: 10000});
+  assert.equal(await page.locator('#signin-step').textContent(), 'Step 1 of 3', `${label}: the sign-in steps`);
+  assert.deepEqual(world.errors, [], `${label}: no script error`);
+}
+
+/** Each row of FIRST_CHECK_CASES, one page at a time. */
+async function checkFirstCheck(browser) {
+  for (const row of FIRST_CHECK_CASES) {
+    const opened = await openHeldChat(browser, row.fail);
+    try {
+      await checkFirstCheckKeepsGoing(opened, `${row.name}, ${VIEWPORTS[1].width} px`, row);
+    } finally {
+      await opened.context.close();
+    }
+  }
+}
+
 // The attention mark on the ChatGPT part: a code that waits is no trouble; a known fault is.
 const MARK_CASES = [
   {name: 'a code waits', auth: waiting, marked: false},
@@ -473,21 +586,403 @@ async function run(browser) {
   await checkOtherStates(browser);
   await checkMarks(browser);
   await checkPageStates(browser);
+  await checkFirstCheck(browser);
   console.log(`PASS: the sign-in page and the line above the message box: ${PAGE_CASES.map(row => row.name).join('; ')}`);
+  console.log('PASS: the first account check keeps reading after Settings closes over it: '
+    + FIRST_CHECK_CASES.map(row => row.name).join('; '));
   console.log('PASS: signing-in panels (ChatGPT and GitHub) at 360 and 1280 px show the link, the code with its timer, '
     + 'the folded QR code (ChatGPT) and one Cancel; signed-out and signed-in panels keep their text and buttons; Sign in '
     + 'only while signed out, and the ChatGPT details only while signed in');
 }
 
+// --- The first account check in node, without a browser or a fixture ---
+//
+// The stubbed page below is the harness the Python page checks use (test_web_ui_repairs.py); the assets are the
+// ones test_signin_poll.py loads for the same poll. Plain objects stand in for the page's elements, and the clock
+// is recorded and never fired, so the checks are exact and quick.
+
+/** One stubbed element, as the page's scripts meet it. */
+function makeElement(tag = "div", id = "") {
+  const attrs = new Map();
+  const classes = new Set();
+  const listeners = new Map();
+  const children = [];
+  const el = {
+    tagName: tag.toUpperCase(),
+    id,
+    hidden: false,
+    disabled: false,
+    open: false,
+    value: "",
+    textContent: "",
+    innerHTML: "",
+    title: "",
+    checked: false,
+    readOnly: false,
+    scrollTop: 0,
+    scrollHeight: 100,
+    clientHeight: 100,
+    offsetWidth: 100,
+    offsetHeight: 100,
+    offsetParent: {},
+    parentElement: null,
+    children,
+    options: [],
+    selectedOptions: [],
+    elements: {},
+    dataset: {},
+    style: {
+      _props: new Map(),
+      setProperty(k, v) { this._props.set(k, v); },
+      removeProperty(k) { this._props.delete(k); },
+    },
+    get className() { return [...classes].join(" "); },
+    set className(v) {
+      classes.clear();
+      for (const n of String(v || "").split(/\s+/)) if (n) classes.add(n);
+    },
+    classList: {
+      add(...names) { for (const n of names) classes.add(n); },
+      remove(...names) { for (const n of names) classes.delete(n); },
+      toggle(name, force) {
+        if (force === undefined) {
+          if (classes.has(name)) { classes.delete(name); return false; }
+          classes.add(name); return true;
+        }
+        if (force) classes.add(name); else classes.delete(name);
+        return Boolean(force);
+      },
+      contains(name) { return classes.has(name); },
+    },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    removeAttribute(k) { attrs.delete(k); },
+    toggleAttribute(k, force) {
+      const next = force === undefined ? !attrs.has(k) : Boolean(force);
+      if (next) attrs.set(k, ""); else attrs.delete(k);
+      if (k === "disabled") el.disabled = next;
+      return next;
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent(event) {
+      event.target ??= el;
+      for (const fn of [...(listeners.get(event.type) || [])]) fn(event);
+      return !event.defaultPrevented;
+    },
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n && typeof n === "object") { n.parentElement = el; children.push(n); }
+        else children.push({ textContent: String(n), children: [] });
+      }
+    },
+    prepend(...nodes) {
+      for (const n of [...nodes].reverse()) {
+        if (n && typeof n === "object") { n.parentElement = el; children.unshift(n); }
+      }
+    },
+    before() {},
+    after() {},
+    insertBefore(n) { el.append(n); },
+    replaceChildren(...nodes) { children.length = 0; el.append(...nodes); },
+    remove() { el.parentElement = null; },
+    contains(other) {
+      if (other === el) return true;
+      return children.some((c) => c === other || c.contains?.(other));
+    },
+    closest() { return null; },
+    matches() { return false; },
+    focus() { el._focused = true; },
+    select() {},
+    click() { el.onclick?.({ target: el, preventDefault() {}, stopPropagation() {} }); },
+    show() { el.open = true; },
+    showModal() { el.open = true; for (const fn of el._attrObservers || []) fn(); },
+    close() { el.open = false; for (const fn of el._attrObservers || []) fn(); el.dispatchEvent({ type: "close", target: el }); },
+    reset() {},
+    requestSubmit() {},
+    getBoundingClientRect() { return { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 }; },
+    getContext() { return { fillStyle: "#000000", drawImage() {} }; },
+    querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+    querySelectorAll(sel) {
+      const action = /^\[data-action="([^"]+)"\]$/.exec(sel);
+      const cls = /^\.([A-Za-z0-9_-]+)$/.exec(sel);
+      if (!action && !cls) return [];
+      const out = [];
+      const walk = (node) => {
+        for (const c of node.children || []) {
+          if (action && c.dataset?.action === action[1]) out.push(c);
+          else if (cls && c.classList?.contains(cls[1])) out.push(c);
+          walk(c);
+        }
+      };
+      walk(el);
+      return out;
+    },
+    get isConnected() { return true; },
+    get firstElementChild() { return children[0] || null; },
+    get childElementCount() { return children.length; },
+  };
+  return el;
+}
+
+/** A stubbed page: the document, the window and the globals the page scripts read at load. */
+function createDom() {
+  const byId = new Map();
+  const docListeners = new Map();
+  const storage = new Map();
+  const revokedUrls = [];
+  let urlCounter = 0;
+  const getEl = (id) => {
+    if (!byId.has(id)) {
+      const el = makeElement("div", id);
+      el.parentElement = makeElement("div");
+      byId.set(id, el);
+    }
+    return byId.get(id);
+  };
+  const body = makeElement("body");
+  const documentElement = makeElement("html");
+  documentElement.hasAttribute = () => false;
+  const doc = {
+    hidden: false,
+    body,
+    documentElement,
+    activeElement: body,
+    cookie: "",
+    getElementById: getEl,
+    createElement: (tag) => makeElement(tag),
+    createElementNS: (_ns, tag) => makeElement(tag),
+    createTextNode: (text) => ({ textContent: String(text), children: [] }),
+    createRange: () => ({ selectNodeContents() {} }),
+    querySelector: (sel) => {
+      if (sel.startsWith("#")) return getEl(sel.slice(1));
+      if (sel === "main" || sel === ".app") return makeElement("div");
+      return null;
+    },
+    querySelectorAll: () => [],
+    getElementsByName: () => [],
+    addEventListener(type, fn, capture = false) {
+      const key = `${type}:${Boolean(capture)}`;
+      if (!docListeners.has(key)) docListeners.set(key, []);
+      docListeners.get(key).push(fn);
+    },
+    removeEventListener(type, fn, capture = false) {
+      const key = `${type}:${Boolean(capture)}`;
+      const list = docListeners.get(key);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent(event) {
+      event.target ??= doc;
+      for (const capture of [true, false]) {
+        const key = `${event.type}:${capture}`;
+        for (const fn of [...(docListeners.get(key) || [])]) fn(event);
+      }
+      return !event.defaultPrevented;
+    },
+  };
+  const ctx = vm.createContext({
+    console,
+    URL: class extends URL {
+      static createObjectURL() { return `blob:test-${++urlCounter}`; }
+      static revokeObjectURL(u) { if (u) revokedUrls.push(u); }
+    },
+    CSS: { escape: (s) => String(s) },
+    Option: function(label, value) { return { label, value }; },
+    Event: class { constructor(type, init = {}) { this.type = type; this.cancelable = Boolean(init.cancelable); this.defaultPrevented = false; } preventDefault() { this.defaultPrevented = true; } },
+    CustomEvent: class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class {
+      constructor(fn) { this._fn = fn; }
+      observe(target) {
+        if (!target) return;
+        target._attrObservers ||= [];
+        target._attrObservers.push(this._fn);
+      }
+      disconnect() {}
+    },
+    AbortController,
+    Intl,
+    document: doc,
+    location: { href: "http://localhost/", protocol: "http:", reload() {} },
+    navigator: { userAgent: "node-test" },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    sessionStorage: {
+      _m: new Map(),
+      getItem(k) { return this._m.has(k) ? this._m.get(k) : null; },
+      setItem(k, v) { this._m.set(k, String(v)); },
+      removeItem(k) { this._m.delete(k); },
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    getComputedStyle: () => ({ visibility: "visible", getPropertyValue: () => "" }),
+    getSelection: () => ({ rangeCount: 0, isCollapsed: true, removeAllRanges() {}, addRange() {} }),
+    fetch: async () => ({ status: 200, ok: true, json: async () => ({ ok: true, defaults: { reasoning_effort: "medium" }, models: [] }), clone() { return { arrayBuffer: async () => new ArrayBuffer(0) }; } }),
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    performance: { now: () => 1000 },
+    innerWidth: 1280,
+    innerHeight: 800,
+    _docListeners: docListeners,
+    _revokedUrls: revokedUrls,
+    _storage: storage,
+    _makeElement: makeElement,
+    _flush: () => new Promise((r) => setTimeout(r, 10)),
+  });
+  const winListeners = new Map();
+  ctx.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, []);
+    winListeners.get(type).push(fn);
+  };
+  ctx.removeEventListener = (type, fn) => {
+    const list = winListeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) list.splice(idx, 1);
+  };
+  ctx.dispatchEvent = (event) => {
+    for (const fn of [...(winListeners.get(event.type) || [])]) fn(event);
+    return true;
+  };
+  ctx.window = ctx;
+  ctx.parent = ctx;
+  ctx.globalThis = ctx;
+  return ctx;
+}
+
+function loadAssets(ctx, names) {
+  const dir = path.join(__dirname, "..", "web", "assets");
+  for (const name of names) {
+    vm.runInContext(fs.readFileSync(path.join(dir, name), "utf8"), ctx, { filename: name });
+  }
+}
+
+// One row per case, in one table: the case name, the statements the case sets up before the read runs, the delay
+// the poll must ask for (null: no repeat), and whether the owner closes Settings after the failed read (close).
+// The read always fails; __stop stops the check while the read is in flight, as closing Settings does. Row 2 pins
+// the retry that must stay (a failed read while the check runs keeps its short step); it holds with or without the
+// guards, so rows 1, 3 and 4 are the ones that turn red when a guard is taken out or turned around.
+const FIRST_CHECK_ROWS = [
+  { name: "a-result-is-missing-and-settings-closed-over-the-read",
+    setup: "globalThis.__stop = true;", delay: 3000 },
+  { name: "a-result-is-missing-and-the-check-runs",
+    setup: "", delay: 3000 },
+  { name: "a-result-has-arrived-and-settings-closed-over-the-read",
+    setup: "globalThis.__stop = true; signinPage.auth = signedOut;", delay: null },
+  // The owner closes Settings after the failed read, inside the window the guard armed: the close handler clears
+  // that run, and the re-arm in chat-settings.js arms it again while the first result is still missing.
+  { name: "settings-closed-after-a-failed-read-while-it-was-open",
+    setup: "", delay: 3000, close: true },
+  { name: "settings-closed-after-a-first-result-has-arrived",
+    setup: "signinPage.auth = signedOut;", delay: null, close: true },
+];
+
+/**
+ * The first account check, checked without a browser, in the stubbed page above. The guards it checks are in
+ * chat-settings.js: the line in loadLogin's catch that calls polls.login.after while signinPage.auth is missing,
+ * and the close listener that re-arms a microtask later when Settings closes inside the window that run armed.
+ * Rows: a failed first read with Settings closed over the read asks for 3000 (the guard line); a failed read while
+ * the check runs keeps its short step of 3000; a failed read after a first result arrived, with Settings closed
+ * over the read, ends the repeats (without that close the delay rule still asks 3000 for a failed read, which
+ * test_signin_poll.py pins); a close after a failed read re-arms 3000 while the result is still missing (the close
+ * listener); a close after a first result re-arms nothing. Taking the guard line out turns the first row red,
+ * turning its condition around turns the third red, and taking the close listener out turns the fourth red.
+ */
+async function checkFirstCheckInNode() {
+  const ctx = createDom();
+  loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js",
+    "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js",
+    "chat-connections_parts.js", "chat-compose.js"]);
+  const body = FIRST_CHECK_ROWS.map((row) => {
+    const closeStep = row.close ? `
+      // The owner closes Settings after this failed read. The close handler in chat-connections_parts.js stops the
+      // check and clears the run the guard armed; the re-arm in chat-settings.js arms it again a microtask later.
+      asked = undefined;
+      $("settings").close();
+      await Promise.resolve();` : "";
+    return `
+      asked = undefined;
+      signinPage.auth = null; // Every case starts without a first result; a case may then hold one.
+      ${row.setup}
+      try { await polls.login.run(); } catch (_) { /* A failure reaches the caller, as poll() says. */ }${closeStep}
+      rows.push({ name: ${JSON.stringify(row.name)}, delay: asked === undefined ? null : asked });`;
+  }).join("");
+  const done = vm.runInContext(`
+  controls = () => {}; // The chat controls live in later files; the check never needs them.
+  let asked; // The delay the poll last asked for through setTimeout; none was asked while it stays undefined.
+  setTimeout = (fn, delay) => { asked = delay; return 1; };
+  globalThis.__stop = false; // Set by a case: the read stops the check while it is in flight.
+  api = async (path) => {
+    if (path === "auth/status") {
+      if (globalThis.__stop) { globalThis.__stop = false; polls.login.stop(); }
+      throw new Error("the read failed");
+    }
+    if (path.startsWith("tasks")) return { total: 0, tasks: [] };
+    throw new Error("unexpected read: " + path);
+  };
+  const signedOut = { status: "none", pending: false, codex_login: { status_ok: false } };
+  const rows = [];
+  globalThis.__rows = rows;
+  (async () => {${body}
+  })();`, ctx);
+  await done;
+  for (const row of FIRST_CHECK_ROWS) {
+    const got = ctx.__rows.find((entry) => entry.name === row.name);
+    assert.ok(got, `${row.name}: the case ran`);
+    assert.equal(got.delay, row.delay, `${row.name}: the delay the poll asks for after the failed read`);
+  }
+  // The failed read left the foot line saying so, in every case.
+  assert.equal(ctx.document.getElementById("codex-status-summary").textContent, "Unavailable",
+    "the foot line says the sign-in state could not be read");
+  assert.equal(ctx.document.getElementById("codex-status-row").dataset.state, "error",
+    "the foot row marks the fault");
+}
+
+// Run the node check as soon as this file loads, whether it is run alone, run as "core", or required by
+// browser_settings_phone.cjs. It needs no browser, no fixture and no Playwright, so a card mutation turns the
+// load itself red even in an environment where the browser check in this file cannot start.
+const firstCheck = checkFirstCheckInNode().catch((error) => {
+  console.error("browser_signin_state.cjs: the node check of the first account check failed:");
+  console.error(error);
+  // Run alone, stop here with the failure. Required by another suite (browser_settings_phone.cjs), leave the exit
+  // code for it instead, so the browser run already in flight finishes and still reports the failure.
+  if (require.main === module) process.exit(1);
+  process.exitCode = 1;
+});
+
 module.exports = run;
 
 if (require.main === module) {
-  (async () => {
-    const browser = await chromium.launch({headless: true});
+  // checkFirstCheckInNode already ran when this file loaded (see the call above), so it has run by the time
+  // we get here. "node browser_signin_state.cjs core" stops there, with no browser, fixture or Playwright;
+  // without the argument the browser check runs too, which needs all three.
+  const main = async () => {
+    if (process.argv[2] === "core") {
+      await firstCheck;
+      console.log("core: the first account check keeps reading after Settings closes over it");
+      return;
+    }
+    const { chromium } = require("playwright");
+    const browser = await chromium.launch({ headless: true });
     try {
       await run(browser);
     } finally {
       await browser.close();
     }
-  })().catch(error => { console.error(error); process.exitCode = 1; });
+  };
+  main().catch((error) => { console.error(error); process.exitCode = 1; });
 }
