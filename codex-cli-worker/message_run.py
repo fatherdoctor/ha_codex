@@ -47,7 +47,7 @@ def task_timeout_seconds(options: dict[str, Any]) -> int:
         return DEFAULT_TASK_TIMEOUT_SECONDS
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: Infinity or 1e999 in options.json
         return DEFAULT_TASK_TIMEOUT_SECONDS
 
 
