@@ -443,11 +443,11 @@ async function checkPageStates(browser) {
  * read starts), and the reads then fail. Closing Settings stops the check (chat-connections_parts.js) and poll()
  * drops the run a stopped read would schedule, so the check must ask for another one itself while the first
  * account result is still missing. Two guards in chat-settings.js carry that: the line in loadLogin's catch that
- * calls polls.login.after(3000) when signinPage.auth is null, and the close listener that re-arms it a microtask
- * later when Settings closes inside the window that run. The rows below close Settings before the reply (the card's
- * order) and after the failed reads (the owner closes a moment later); without either guard the reads below never
- * come. The node check below (FIRST_CHECK_ROWS) checks both without a browser or a fixture, so a card mutation
- * turns the load of this file red even where the browser check cannot start.
+ * calls polls.login.after(3000) when signinPage.auth is null, and the close listener that re-arms it after the
+ * stop. The rows below close Settings before the reply (the card's order) and after the failed reads (the owner
+ * closes a moment later); the second needs the close listener. The node check below (FIRST_CHECK_ROWS) checks each
+ * guard alone without a browser or a fixture, so a card mutation turns the load of this file red even where the
+ * browser check cannot start.
  */
 const FIRST_CHECK_CASES = [
   {name: 'the held read fails on the wire', closeBefore: true, fail: route => route.abort('failed')},
@@ -894,7 +894,7 @@ const FIRST_CHECK_ROWS = [
 /**
  * The first account check, checked without a browser, in the stubbed page above. The guards it checks are in
  * chat-settings.js: the line in loadLogin's catch that calls polls.login.after while signinPage.auth is missing,
- * and the close listener that re-arms a microtask later when Settings closes inside the window that run armed.
+ * and the close listener, added at DOMContentLoaded, that re-arms after the stop while the result is missing.
  * Rows: a failed first read with Settings closed over the read asks for 3000 (the guard line); a failed read while
  * the check runs keeps its short step of 3000; a failed read after a first result arrived, with Settings closed
  * over the read, ends the repeats (without that close the delay rule still asks 3000 for a failed read, which
@@ -907,13 +907,13 @@ async function checkFirstCheckInNode() {
   loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js", "chat-core.js", "chat-connection.js", "chat-thread.js",
     "chat-activity.js", "chat-helpers.js", "chat-settings.js", "chat-settings_parts.js", "chat-connections.js",
     "chat-connections_parts.js", "chat-compose.js"]);
+  ctx.document.dispatchEvent({ type: "DOMContentLoaded" }); // As a browser does after the deferred scripts.
   const body = FIRST_CHECK_ROWS.map((row) => {
     const closeStep = row.close ? `
       // The owner closes Settings after this failed read. The close handler in chat-connections_parts.js stops the
-      // check and clears the run the guard armed; the re-arm in chat-settings.js arms it again a microtask later.
+      // check and clears the run the guard armed; the listener in chat-settings.js, which runs next, arms it again.
       asked = undefined;
-      $("settings").close();
-      await Promise.resolve();` : "";
+      $("settings").close();` : "";
     return `
       asked = undefined;
       signinPage.auth = null; // Every case starts without a first result; a case may then hold one.

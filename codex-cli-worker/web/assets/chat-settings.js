@@ -638,13 +638,13 @@ async function loadLogin() {
 }
 // A closed Settings stops the check and clears the run it had scheduled (chat-connections_parts.js). The guard in
 // loadLogin arms a run after a failed read, but a close inside that window clears it for good. While the first
-// account result is still missing, arm it again so the check keeps reading until the worker answers. The re-arm
-// waits a microtask, so it runs after the close listener of chat-connections_parts.js (that file loads after this
-// one) has stopped the check; it arms only while no run is scheduled, so two closes in a row do not arm twice.
+// account result is still missing, arm it again so the check keeps reading until the worker answers. This listener
+// must run after the one in chat-connections_parts.js that stops the check, so it is added once every script has
+// run. A microtask is not enough: after a browser's own close event, microtasks run between the listeners.
 // (FIRST_CHECK_CASES and FIRST_CHECK_ROWS in tests/browser_signin_state.cjs.)
-$("settings").addEventListener("close", () => {
-  if (!signinPage.auth) Promise.resolve().then(() => {
-    if (!signinPage.auth && !polls.login.waiting) polls.login.after(3000);
+document.addEventListener("DOMContentLoaded", () => {
+  $("settings").addEventListener("close", () => {
+    if (!signinPage.auth) polls.login.after(3000);
   });
 });
 /*
