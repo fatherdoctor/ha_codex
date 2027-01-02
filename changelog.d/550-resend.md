@@ -1,0 +1,1 @@
+**Pressing Send again after a lost connection opens the same chat.** The request no longer runs twice. When the reply to Send for a new chat is lost, the page keeps the draft and a second Send opens the chat that already started or shows its waiting message in the queue instead of starting a duplicate chat.
