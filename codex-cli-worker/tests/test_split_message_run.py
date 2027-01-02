@@ -421,6 +421,50 @@ class ReplacedRunTests(unittest.TestCase):
                 self.assertEqual(updates[0]["prompt"], f"prompt-{value}")
 
 
+class TaskTimeoutTests(unittest.TestCase):
+    """The run time limit of an exchange: every number the owner saved is kept, and no number never fails a task."""
+
+    def test_every_saved_time_limit_reaches_the_launch_and_no_number_leaves_the_shipped_limit(self) -> None:
+        task_id = "20261229T000000Z-time0001"
+        shipped = server.state.default_options["task_timeout_seconds"]
+
+        class ReachedLaunch(Exception):
+            """Carry the limit the launch was asked for out of run_task, which stops here."""
+
+            def __init__(self, timeout):
+                super().__init__(timeout)
+                self.timeout = timeout
+
+        def stop_at_the_launch(_task_id, _args, _prepared, _session_id, _holder, _status_calls, timeout,
+                               _stall_seconds):
+            raise ReachedLaunch(timeout)
+
+        # (what the owner saved, the limit the launch is asked for). No number and no length both leave the shipped one.
+        cases = (
+            ("a whole number", {"task_timeout_seconds": 1800}, 1800),
+            ("a number in text", {"task_timeout_seconds": "1800"}, 1800),
+            ("a fraction", {"task_timeout_seconds": 12.5}, 12),
+            ("zero", {"task_timeout_seconds": 0}, shipped),
+            ("no value", {"task_timeout_seconds": None}, shipped),
+            ("no option", {}, shipped),
+            ("words", {"task_timeout_seconds": "bad"}, shipped),
+            ("a list", {"task_timeout_seconds": []}, shipped),
+            ("an object", {"task_timeout_seconds": {"seconds": 30}}, shipped),
+        )
+        for saved, options, expected in cases:
+            with self.subTest(value=saved):
+                with (
+                    patch.object(server, "read_options", return_value=options),
+                    patch.object(server, "prepare_exchange", return_value=types.SimpleNamespace()),
+                    patch.object(server, "start_launch", return_value=[]),
+                    patch.object(server, "image_generation_items", return_value=[]),
+                    patch.object(server, "launch_exchange", side_effect=stop_at_the_launch),
+                ):
+                    with self.assertRaises(ReachedLaunch) as reached:
+                        server.run_task(task_id, "Rename the automation")
+                self.assertEqual(reached.exception.timeout, expected)
+
+
 class ExchangeTypesTests(unittest.TestCase):
     """Shared exchange types live in exchange_types.py with one class identity across modules."""
 
