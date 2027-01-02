@@ -566,16 +566,45 @@ function renderList() {
   $("list-empty").hidden = state.chats.length + queue.length > 0;
 }
 /**
- * The worker confirmed that one chat was archived or restored: take its row out of the list it left. A refresh of more
- * than 500 loaded chats keeps the rows it does not cover, so the row would stay. A list answer asked for before this
- * moment may still hold the chat in its old place, so it is not used. The user can have switched to the other list
- * meanwhile; the chat belongs there, and its row stays.
+ * The worker confirmed that one chat was archived or restored: take its row out of the list it left at once, without
+ * waiting for a refresh. A list answer asked for before this moment may still hold the chat in its old place, so it is
+ * not used. The user can have switched to the other list meanwhile; the chat belongs there, and its row stays.
  */
 function dropMovedChat(id, archived) {
   chatBatch.mark += 1;
   if (Boolean(state.archived) === archived) return;
   state.chats = state.chats.filter((chat) => chat.task_id !== id);
   renderList();
+}
+const LIST_PAGE = 500; // The most chats that the worker gives in one answer.
+/**
+ * Read `count` chats of the open list from `offset` on, in as many requests as that takes. Returns the newest answer
+ * with the chats of all of them, or null when a batch, a confirmed move or a list switch came in between. `moved` tells
+ * that the list changed between two requests, so that a chat can be missing here although it still exists.
+ */
+async function readChats(count, offset) {
+  const { mark } = chatBatch;
+  const tasks = new Map();
+  let data = null;
+  let moved = false;
+  let boundary = null;
+  for (let done = 0; done < count; done += LIST_PAGE) {
+    const overlap = done ? 1 : 0;
+    const limit = Math.min(LIST_PAGE, count - done + overlap);
+    const path = `tasks?summary=true&order=pinned_first&archived=${Boolean(state.archived)}&limit=${limit}&offset=${offset + done - overlap}`;
+    const page = await watchRead("list", () => api(path));
+    if (mark !== chatBatch.mark) return null;
+    if (overlap && page.tasks[0]?.task_id !== boundary) moved = true;
+    if (overlap && page.tasks[0]?.task_id === boundary) page.tasks.shift();
+    // A chat that changed its place shifts the others, so one comes twice; a new or deleted one changes the total.
+    if (data && (page.total !== data.total || page.tasks.some((chat) => tasks.has(chat.task_id)))) moved = true;
+    for (const chat of page.tasks) tasks.set(chat.task_id, chat);
+    data = page;
+    boundary = page.tasks.at(-1)?.task_id;
+    if (offset + done - overlap + limit >= page.total) break;
+    if (overlap) done -= 1;
+  }
+  return { ...data, tasks: [...tasks.values()], moved };
 }
 /**
  * Fetch the chat list from the worker: a refresh of the chats already loaded,
@@ -588,15 +617,15 @@ function dropMovedChat(id, archived) {
 async function loadList(older = false, closing = false) {
   if (chatBatch.busy && !closing) return null;
   const { mark } = chatBatch;
-  const count = older ? 20 : Math.max(20, Math.min(500, state.chats.length));
-  const offset = older ? state.chats.length : 0;
-  const path = `tasks?summary=true&order=pinned_first&archived=${Boolean(state.archived)}&limit=${count}&offset=${offset}`;
-  const data = await watchRead("list", () => api(path));
-  if (mark !== chatBatch.mark) return null;
+  const count = older ? 20 : Math.max(20, state.chats.length);
+  const data = await readChats(count, older ? state.chats.length : 0);
+  if (!data) return null;
   chatBatch.listPending = false;
-  // A full refresh covers every loaded chat, so drop entries the server no
-  // longer returns, such as a chat deleted here or in another tab.
-  const kept = older || state.chats.length > 500 ? state.chats : [];
+  // A refresh covers every loaded chat, so drop entries the server no longer
+  // returns, such as a chat deleted here or on another device. When the list
+  // moved during the read, or older chats were loaded meanwhile, a missing
+  // chat may still exist: keep the rows, and the next refresh decides.
+  const kept = older || data.moved || state.chats.length > count ? state.chats : [];
   const hadSelected = state.chats.some((chat) => chat.task_id === state.id);
   const merged = new Map(kept.map((chat) => [chat.task_id, chat]));
   for (const chat of data.tasks) merged.set(chat.task_id, chat);

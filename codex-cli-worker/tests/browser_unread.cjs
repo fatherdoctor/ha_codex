@@ -16,6 +16,7 @@ class MockWorker {
   constructor() {
     this.minute = 0;
     this.posts = [];
+    this.afterPage = null; // What another device does between two pages of the list.
     this.chats = new Map([[OPEN, "Porch lights"], [OTHER, "Garden lights"]].map(([id, title]) =>
       [id, { title, status: "completed", turns: [] }]));
     for (const id of this.chats.keys()) this.answer(id);
@@ -48,9 +49,18 @@ class MockWorker {
     const [, id, action] = new URL(request.url()).pathname.split("/tasks")[1].split("/");
     if (request.method() !== "GET") this.posts.push(request.url());
     if (!id) {
-      const tasks = [...this.chats.keys()].map((key) => this.task(key));
-      return route.fulfill({ json: { ok: true, tasks, total: tasks.length, next_offset: null, queue: [],
-        active_task_id: this.working()[0] || null, active_task_ids: this.working(), full: false } });
+      const query = new URL(request.url()).searchParams;
+      const [from, limit] = [Number(query.get("offset")), Number(query.get("limit"))];
+      assert.ok(limit >= 1 && limit <= 500, "the worker refuses a larger page");
+      const all = [...this.chats.keys()].map((key) => this.task(key))
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      const json = { ok: true, tasks: all.slice(from, from + limit), total: all.length,
+        next_offset: from + limit < all.length ? from + limit : null, queue: [],
+        active_task_id: this.working()[0] || null, active_task_ids: this.working(), full: false };
+      const change = this.afterPage;
+      this.afterPage = null; // It happens once, after the rows of this page were taken.
+      change?.();
+      return route.fulfill({ json });
     }
     if (action === "activity")
       return route.fulfill({ json: { ok: true, steps: [], seq: 0, turn_id: this.task(id).current_turn_id,
@@ -236,6 +246,62 @@ async function checkStorageLimit(browser, errors) {
   await context.close();
 }
 
+// What another device does while this one shows 520 chats; the open chat is the last of them, OTHER the one before it.
+const LONG_LIST_CASES = [
+  { name: "a chat after the first 500 is deleted", change: (worker) => worker.chats.delete(OTHER) },
+  { name: "a chat of the first 500 is deleted", change: (worker) => worker.chats.delete("lamp-517") },
+  { name: "a chat is deleted between two pages", between: true, change: (worker) => worker.chats.delete("lamp-517") },
+  { name: "the last chat moves up between two pages", between: true, change: (worker) => worker.answer(OPEN) },
+];
+
+/** A refresh of more than 500 chats drops a deleted one and no other, also when the list changes during the read. */
+async function checkLongList(browser, errors, { name, between, change }) {
+  const { context, page, worker } = await openPage(browser, errors);
+  for (let index = 0; index < 518; index += 1) {
+    worker.chats.set(`lamp-${index}`, { title: `Lamp ${index}`, status: "completed", turns: [] });
+    worker.answer(`lamp-${index}`);
+  }
+  await page.evaluate(async (id) => {
+    await loadList();
+    while (state.next !== null) await loadList(true);
+    await selectChat(id);
+  }, OPEN);
+  await page.waitForFunction((id) => state.id === id && state.task && !state.loading, OPEN);
+  const listed = () => page.$$eval(".chat-row .row-main", (rows) => rows.map((row) => row.dataset.taskId).sort());
+  const live = () => [...worker.chats.keys()].sort();
+  assert.deepEqual(await listed(), live(), `${name}: every chat is loaded`);
+
+  if (between) worker.afterPage = () => change(worker);
+  else change(worker);
+  await readNow(page);
+  const shown = new Set(await listed());
+  assert.deepEqual(live().filter((id) => !shown.has(id)), [], `${name}: no chat that exists goes away`);
+  if (between) await readNow(page); // The pages did not fit together; the next refresh settles it.
+  assert.deepEqual(await listed(), live(), `${name}: only the chats that exist`);
+  assert.equal(await page.evaluate(() => state.id), OPEN, `${name}: the open chat stays open`);
+  await context.close();
+}
+
+/** A chat moving beyond the loaded range must not hide the open chat at a page boundary. */
+async function checkBoundaryMove(browser, errors) {
+  const { context, page, worker } = await openPage(browser, errors);
+  for (let index = 0; index < 598; index += 1) {
+    worker.chats.set(`lamp-${index}`, { title: `Lamp ${index}`, status: "completed", turns: [] });
+    worker.answer(`lamp-${index}`);
+  }
+  await page.evaluate(async () => {
+    await loadList();
+    while (state.chats.length < 520) await loadList(true);
+    await selectChat(state.chats[500].task_id);
+  });
+  const selected = await page.evaluate(() => state.id);
+  worker.afterPage = () => { worker.chats.get("lamp-597").updated_at = "2000-01-01T00:00:00.000Z"; };
+  await readNow(page);
+  assert.equal(await page.evaluate(() => state.id), selected, "the open chat stays open when a chat moves down");
+  assert.ok(await page.evaluate((id) => state.chats.some((chat) => chat.task_id === id), selected));
+  await context.close();
+}
+
 async function testUnread(browser, output, errors) {
   for (const item of CASES) await checkOpenChat(browser, errors, item);
   for (const next of ["running", "cancelled"]) await checkMissedAnswer(browser, errors, next);
@@ -243,7 +309,10 @@ async function testUnread(browser, output, errors) {
   await checkTwoSizesInOneFrame(browser, errors);
   await checkOtherChat(browser, output, errors);
   await checkStorageLimit(browser, errors);
+  for (const item of LONG_LIST_CASES) await checkLongList(browser, errors, item);
+  await checkBoundaryMove(browser, errors);
   console.log("PASS: an answer that was not seen marks its chat on this device until the end of the chat is in view");
+  console.log("PASS: a chat deleted on another device leaves a list of more than 500 chats");
 }
 
 module.exports = testUnread;
