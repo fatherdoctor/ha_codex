@@ -256,11 +256,11 @@ async function checkSchedulesInNode() {
 
   // 3. The words of a save stand above the composer while Settings is closed, and not in the closed Settings.
   el("settings").open = false;
-  el("notice").textContent = "";
-  el("notice").hidden = true;
+  el("notice").textContent = "Answer the question above first.";
+  el("notice").hidden = false;
   el("schedule-result").textContent = "";
   await save();
-  assert.equal(el("notice").textContent, SAVED, "the words are where the person is");
+  assert.equal(el("notice").textContent, `Answer the question above first. ${SAVED}`, "the save keeps the existing instruction");
   assert.equal(el("notice").hidden, false, "the line above the composer is shown");
   assert.equal(el("schedule-result").textContent, "", "nothing is written in the closed Settings");
 
@@ -272,7 +272,9 @@ async function checkSchedulesInNode() {
   // Words of the message box itself are about the chat, and stay.
   el("notice").textContent = "Another chat is working.";
   document.dispatchEvent({type: "chat-view"});
-  assert.equal(el("notice").textContent, "Another chat is working.", "the message box keeps its own words");
+  assert.equal(el("notice").textContent, `Another chat is working. ${SAVED}`, "the message box keeps its own words");
+  document.dispatchEvent({type: "chat-view"});
+  assert.equal(el("notice").textContent, `Another chat is working. ${SAVED}`, "the words are not repeated");
   // Another chat open: the words of a save belong to the chat they were made in.
   el("notice").textContent = "";
   el("notice").hidden = true;

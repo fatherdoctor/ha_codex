@@ -24,13 +24,14 @@
   /**
    * The words of the last save that stands above the composer: for which chat, and what. null while none stands.
    * The message box draws its own notice line after every read of the chat and then sends chat-view, so the words
-   * of a save are written again after each such draw, while that chat is open and its line says nothing of its own.
+   * of a save are written again after each such draw, alongside any notice the composer already shows.
    */
   let savedWords = null;
-  function showSavedWords(force) {
+  function showSavedWords() {
     if (!savedWords || savedWords.chat !== state.id || dialog.open) return;
-    if (!force && el("notice").textContent) return;
-    el("notice").textContent = savedWords.text;
+    const notice = el("notice");
+    if (notice.textContent.includes(savedWords.text)) return;
+    notice.textContent = [notice.textContent, savedWords.text].filter(Boolean).join(" ");
     el("notice").hidden = false;
   }
   /**
@@ -40,9 +41,9 @@
   function savedNote(text) {
     if (dialog.open) { savedWords = null; return message(text); }
     savedWords = { chat: state.id, text };
-    showSavedWords(true);
+    showSavedWords();
   }
-  document.addEventListener("chat-view", () => showSavedWords(false));
+  document.addEventListener("chat-view", showSavedWords);
   function node(tag, text, className) {
     const value = document.createElement(tag);
     value.textContent = text;
@@ -452,9 +453,9 @@
   function openEditor(schedule, start = {}) {
     const masked = Boolean(schedule?.prompt_redacted);
     // The words of the last save are done with, and the notice line above the composer is the message box's again.
-    if (savedWords && el("notice").textContent === savedWords.text) {
-      el("notice").textContent = "";
-      el("notice").hidden = true;
+    if (savedWords && el("notice").textContent.includes(savedWords.text)) {
+      el("notice").textContent = el("notice").textContent.replace(savedWords.text, "").trim();
+      el("notice").hidden = !el("notice").textContent;
     }
     savedWords = null;
     el("schedule-form").reset();
