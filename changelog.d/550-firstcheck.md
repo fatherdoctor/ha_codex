@@ -1,0 +1,1 @@
+**On a slow first open, closing Settings before the ChatGPT sign-in state answers no longer ends the check: the page keeps reading until the first result arrives.** The Codex line at the foot of the side bar says Unavailable while the reads fail. The sign-in steps and the status line show as soon as the worker answers, without reopening Settings.

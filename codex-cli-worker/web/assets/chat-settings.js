@@ -614,7 +614,8 @@ function drawSigninView(key, { step, title, help, body }) {
  * Show the ChatGPT sign-in state in the settings dialog and, while the assistant is not signed in, on the sign-in
  * page or in the line above the message box. polls.login checks again every three seconds while a sign-in waits,
  * every 30 seconds while signed out, and every five minutes while signed in, so an expired sign-in shows. After a
- * failed read it checks again in three seconds, so the code screen does not miss a sign-in that worked.
+ * failed read it checks again in three seconds, so the code screen does not miss a sign-in that worked. A failed
+ * read asks for another run even when a closed Settings window stopped the check, until the first result arrives.
  */
 async function loadLogin() {
   let auth;
@@ -624,12 +625,28 @@ async function loadLogin() {
     setFootRow("codex-status-row", "error", "Unavailable");
     noteAttention("chatgpt", "unavailable");
     showChatColumn();
+    // Closing Settings stops the check while its read is still in flight, and poll() then drops the next run.
+    // Until the first account result arrives nothing else would read again, so ask for a run here; the check
+    // then goes on until the worker answers (FIRST_CHECK_CASES and FIRST_CHECK_ROWS in
+    // tests/browser_signin_state.cjs).
+    if (!signinPage.auth) polls.login.after(3000);
     throw error;
   }
   if (!auth.codex_login?.status_ok) await readSavedChats();
   renderLogin(auth);
   return auth;
 }
+// A closed Settings stops the check and clears the run it had scheduled (chat-connections_parts.js). The guard in
+// loadLogin arms a run after a failed read, but a close inside that window clears it for good. While the first
+// account result is still missing, arm it again so the check keeps reading until the worker answers. This listener
+// must run after the one in chat-connections_parts.js that stops the check, so it is added once every script has
+// run. A microtask is not enough: after a browser's own close event, microtasks run between the listeners.
+// (FIRST_CHECK_CASES and FIRST_CHECK_ROWS in tests/browser_signin_state.cjs.)
+document.addEventListener("DOMContentLoaded", () => {
+  $("settings").addEventListener("close", () => {
+    if (!signinPage.auth) polls.login.after(3000);
+  });
+});
 /*
  * The ChatGPT sign-in details under its status line, like GitHub's: the sign-in method the Codex CLI reports, the
  * plan, OpenAI's last answer and the weekly quota left. Two reads feed it (auth/status and status), so each keeps
