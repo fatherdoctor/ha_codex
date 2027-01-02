@@ -142,7 +142,8 @@ ctx.katex = {
   },
 };
 const out = __CASES__.map(([label]) => {
-  const link = ctx.renderMarkdown(`[${label}](https://example.com/a)`, "message").children[0].children[0];
+  // The link stands in a sentence: a message that starts with "[$$" gets a line break before the formula.
+  const link = ctx.renderMarkdown(`Open [${label}](https://example.com/a)`, "message").children[0].children[1];
   return [link.tagName, link.children[0].tagName, link.children.slice(1).map((part) => part.textContent).join("")];
 });
 console.log(JSON.stringify(out));
