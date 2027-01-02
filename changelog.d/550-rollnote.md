@@ -1,0 +1,1 @@
+**The guide now explains how to edit a message you already sent.** **Edit** sends your correction as a new message. The first message, its answer, and the work already done for it stay. The notes of 0.8.0-beta.3 now also say what going back to 0.7.1 does with a waiting message that **Send now** may already have delivered, and with a draft in the message box.
