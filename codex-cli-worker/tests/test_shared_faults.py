@@ -4,12 +4,14 @@ import json
 import threading
 import unittest
 import uuid
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from test_live_exchange import LiveCodex, LiveExchangeCase, server
 from test_codex_host import FakeSession, ReleaseHookLock
 from test_shared_host import PAGE_TURN, THREAD, LockedConnection, SocketPeer, build_host
 from codex_host import HostError
+import remote_host
 import remote_host_parts
 import worker_constants
 
@@ -143,6 +145,53 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
         self.assertIn("message was not sent", task["summary"])
         self.assertFalse(self.started_alone)
         revive.assert_not_called()
+
+    def test_a_refused_message_on_the_shared_connection_does_not_say_codex_could_not_start(self):
+        """The detail of a message the shared connection did not take names the connection, never a start of Codex.
+
+        Every refusal of the shared path carries the start of its own detail; run_task records a refusal with the
+        summary and that start, so the second line of the failed turn is the connection's, not a start that never
+        happened. # label, the line is up, the chat loads, the turn is sent, the summary
+        """
+        cases = (
+            ("the line stays down", False, False, False, server.SHARED_NOT_READY),
+            ("the chat does not load", True, False, False, server.SHARED_NOT_READY),
+            ("the connection ends while the message is sent", True, True, True,
+             "The shared connection ended while sending. Check the chat history before retrying."),
+        )
+        for label, up, loads, sent, summary in cases:
+            with self.subTest(label=label):
+                host = Mock(spec=remote_host.SharedHost)
+                host.generation = 1
+                host.join.return_value = up
+                host.ready_for_message.return_value = up
+                if not loads:
+                    host.follow.side_effect = HostError("the chat did not load")
+                session = Mock()
+                if sent:
+                    session.start.side_effect = OSError("the connection ended")
+                # Remote Control off, so revive_gone_host looks at nothing and the message waits for its line only.
+                # The worker's own supervisor holds the folders of the worker, not the ones a case patches.
+                with patch.object(server.state, "live_codex", host), \
+                        patch.object(worker_constants, "SHARED_JOIN_SECONDS", 0), \
+                        patch.object(server, "checkpoint"), \
+                        patch.object(server.remote_control_supervisor, "enabled", return_value=False), \
+                        patch.object(server, "create_approval_session", return_value=session):
+                    with self.assertRaises(server.LaunchRefused) as caught:
+                        server.run_live_exchange("task", "hi", Path("final.json"), THREAD, {}, {}, [], 1, 1)
+                refused = caught.exception
+                self.assertEqual(refused.summary, summary)
+                self.assertTrue(refused.detail_prefix, "the refusal names the step that failed")
+                server.fail_task_launch("task", refused.cause, summary=refused.summary,
+                                        detail_prefix=refused.detail_prefix)
+                task = server.state.tasks["task"]
+                self.assertEqual((task["status"], task["summary"]), ("failed", summary))
+                self.assertTrue(task["details"].startswith(f"{refused.detail_prefix}: "), task["details"])
+                self.assertEqual(task["error"], task["details"])
+                self.assertNotIn("could not start", task["details"].lower(), "Codex was never started for it")
+                log = self.log()
+                self.assertIn(task["details"], log, "the task log says the same")
+                self.assertNotIn("could not start", log.lower())
 
     def test_a_chat_that_starts_while_a_line_is_given_up_is_not_cut_off(self):
         def join_shared_threads():
