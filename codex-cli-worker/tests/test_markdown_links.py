@@ -19,7 +19,14 @@ CASES = [
      "https://example.com (other.example.org)", "https://other.example.org/x", "_blank"),
     ("[**home-assistant.io**](https://elsewhere.example.net/a)",
      "home-assistant.io (elsewhere.example.net)", "https://elsewhere.example.net/a", "_blank"),
+    ("[192.0.2.5:8123](https://example.com/a)",
+     "192.0.2.5:8123 (example.com)", "https://example.com/a", "_blank"),
+    # A picture is shown as a link with its own words, so the same rule holds for it.
+    ("![home-assistant.io](https://example.com/a.png)",
+     "home-assistant.io (example.com)", "https://example.com/a.png", "_blank"),
+    ("![A chart](https://example.com/a.png)", "A chart", "https://example.com/a.png", "_blank"),
     # A label that already names the host it opens adds nothing, with or without its scheme.
+    ("[192.0.2.5](http://192.0.2.5:8123/)", "192.0.2.5", "http://192.0.2.5:8123/", "_blank"),
     ("[example.com](https://example.com/a)", "example.com", "https://example.com/a", "_blank"),
     ("[https://example.com](https://example.com/a)",
      "https://example.com", "https://example.com/a", "_blank"),

@@ -139,9 +139,11 @@ function markdownLinkLabel(token) {
   }
   return label.trim();
 }
-// The words of a label that read as one address: a name with a dot and letters behind it, with or without a
-// scheme, a port and a path. Ordinary words, a name with no dot and a plain number never match.
-const markdownAddressLabel = /^(?:[a-z][a-z0-9+.-]*:\/\/)?[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i;
+// The words of a label that read as one address: a name with a dot and letters behind it, or the four numbers of a
+// device on the network, with or without a scheme, a port and a path. Ordinary words, a name with no dot and a
+// plain number never match.
+const markdownAddressLabel =
+  /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[a-z0-9.-]+\.[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:[/?#]\S*)?$/i;
 /** Return the host of an address, or nothing when the address cannot be read. */
 function markdownHostName(address) {
   try {
@@ -209,7 +211,10 @@ function markdownInline(tokens, parent, inCell = false, fileLink = null) {
       const label = token.text || token.href;
       if (href) {
         const link = markdownLink(href, token.title);
-        link.textContent = label;
+        link.append(label);
+        // The words of a picture can read as another address too.
+        const host = markdownOpenedHost(token, href);
+        if (host) link.append(` (${host})`);
         parent.append(link);
       } else parent.append(label);
     } else if (token.tokens) markdownInline(token.tokens, parent, inCell, fileLink);
