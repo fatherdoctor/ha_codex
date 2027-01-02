@@ -153,13 +153,21 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
         self.addCleanup(join_shared_threads)  # Last of all: the threads end after their host and their peers.
         self.stack.enter_context(patch.object(remote_host_parts, "CLOSE_SECONDS", 0.2))
         self.stack.enter_context(patch.object(server, "live_tool_programs", return_value=[]))
-        cases = (  # label, the saved chat, the lines that answer no load, the start's reply is lost, status, loads, starts
-            ("a new chat, the first line is silent", None, 1, False, "completed", 2, 1),
-            ("a saved chat, the first line is silent", THREAD, 1, False, "completed", 2, 1),
-            ("every line is silent", THREAD, 99, False, "failed", 2, 0),
-            ("the reply to turn/start is lost", None, 0, True, "failed", 1, 1),
+        # label, the saved chat, the lines that answer no load, such a line answers the probe, another chat works on
+        # the line, the start's reply is lost, status, loads, starts
+        cases = (
+            ("a new chat, the first line is silent", None, 1, False, False, False, "completed", 2, 1),
+            ("a saved chat, the first line is silent", THREAD, 1, False, False, False, "completed", 2, 1),
+            ("every line is silent", THREAD, 99, False, False, False, "failed", 2, 0),
+            ("the reply to turn/start is lost", None, 0, False, False, True, "failed", 1, 1),
+            ("a new chat, the first line answers the probe only", None, 1, True, False, False, "completed", 2, 1),
+            ("a saved chat, the first line answers the probe only", THREAD, 1, True, False, False, "completed", 2, 1),
+            ("every line answers the probe only", THREAD, 99, True, False, False, "failed", 2, 0),
+            # The line is kept for the chat that works on it: its one load without a reply is sent on it once more.
+            ("the line answers the probe only while another chat works on it", THREAD, 0, True, True, False,
+             "completed", 2, 1),
         )
-        for label, saved, silent, lost, status, loads, starts in cases:
+        for label, saved, silent, probe, sibling, lost, status, loads, starts in cases:
             with self.subTest(label=label), patch.dict(server.state.tasks, clear=True):
                 peers: list[SocketPeer] = []
 
@@ -168,15 +176,20 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
                         peer.stop()
                         peer.connection.shutdown(0)
 
-                def connector(_path, peers=peers, saved=saved, silent=silent, lost=lost):
+                def connector(_path, peers=peers, saved=saved, silent=silent, probe=probe, lost=lost):
                     peer = SocketPeer(LockedConnection())
                     peer.thread_id = saved or str(uuid.uuid4())
+                    peer.held = 0  # How many loads from now on get no reply.
                     if len(peers) < silent:
-                        peer.silent = {"thread/start", "thread/resume", "thread/loaded/list"}
+                        peer.held = 99
+                        peer.silent = set() if probe else {"thread/loaded/list"}
                     answer = peer._answer
 
                     def serve(message):
-                        if message.get("method") != "turn/start":
+                        if message.get("method") in ("thread/start", "thread/resume") and peer.held:
+                            peer.held -= 1
+                            peer.served.append(message)
+                        elif message.get("method") != "turn/start":
                             answer(message)
                         elif lost:
                             peer.served.append(message)
@@ -198,6 +211,16 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
                 self.addCleanup(end_peers)
                 self.addCleanup(host.close)
                 ended: list[dict] = []
+                other = FakeSession("busy")
+                earlier = 0  # The requests of the other chat, which are not of this message.
+                if sibling:
+                    self.assertTrue(host.join())
+                    peers[0].thread_id = str(uuid.uuid4())
+                    host.wake("busy", {}, [])
+                    host.attach("busy", other)
+                    peers[0].thread_id = saved
+                    earlier = len(peers[0].served)
+                    peers[0].held = 1
                 with patch.object(server.state, "live_codex", host):
                     runner = threading.Thread(target=lambda: ended.append(self.message(saved)), daemon=True)
                     runner.start()
@@ -205,7 +228,10 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
                     self.assertFalse(runner.is_alive(), "the message ended without an answer of the silent line")
                 task = ended[0]
                 self.assertEqual(task["status"], status, task.get("error"))
-                served = [message for peer in peers for message in peer.served]
+                self.assertFalse(other.failed, "the exchange of another chat on the line goes on")
+                if sibling:
+                    self.assertEqual(len(peers), 1, "the line with a working chat is kept")
+                served = [message for peer in peers for message in peer.served][earlier:]
                 load_requests = [m for m in served if m.get("method") in ("thread/start", "thread/resume")]
                 self.assertEqual(len(load_requests), loads)
                 self.assertEqual([m["params"].get("threadId") for m in load_requests], [saved] * loads)
@@ -216,3 +242,4 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
                 self.assertEqual(self.started_alone, [], "no process beside the host")
                 if not starts:
                     self.assertEqual(task["summary"], server.SHARED_NOT_READY)
+                    self.assertNotIn("could not start", task["details"].lower(), "Codex was never started for it")
