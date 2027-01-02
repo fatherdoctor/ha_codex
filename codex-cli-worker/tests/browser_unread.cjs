@@ -1,15 +1,22 @@
 // A chat gets the unread mark when an answer arrives that was not seen, and loses it once the end of the chat is in
 // view, the page is in front and nothing covers it. The mark is kept on the device: the worker hears nothing of it.
+// A list of more chats than one read brings is read a page at a time; a chat another device deleted leaves it at the
+// next refresh, also past the first page. The long list is checked in node without a browser or a fixture too, as the
+// comment at the call below says; the browser check draws the rows for real.
 // Run with tests/web_fixture.py serving the page; the chats are answers mocked here. Every text is synthetic.
 // browser_smoke.cjs runs this file; it also runs alone.
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
+const vm = require("node:vm");
+const { spawnSync } = require("node:child_process");
 
 const BASE = "http://127.0.0.1:9137/preview/";
 const [OPEN, OTHER] = ["chat-open", "chat-other"];
 const LONG_ANSWER = Array.from({ length: 60 }, (_, n) => `Invented light ${n + 1} is off.`).join("\n\n");
+/** The long list holds more chats than one read of it brings; long-0 is the newest of the chats it adds. */
+const LONG_COUNT = 505;
 
 /** A worker with two finished chats whose answers are longer than the window. */
 class MockWorker {
@@ -31,25 +38,47 @@ class MockWorker {
       created_at: time, updated_at: time, summary: status === "running" ? "" : LONG_ANSWER });
   }
 
+  /** Chats older than the two above, so that the list holds more than one read of it brings. */
+  olderChats(count) {
+    for (let index = 0; index < count; index += 1) {
+      const at = new Date(Date.UTC(2026, 0, 1, 12) - index * 60000).toISOString();
+      this.chats.set(`long-${index}`, { title: `Chat long-${index}`, status: "completed", created_at: at,
+        updated_at: at, turns: [] });
+    }
+  }
+
   /** The ids of the chats that work. */
   working() {
     return [...this.chats.keys()].filter((id) => this.chats.get(id).status === "running");
   }
 
+  /** The record the list and the chat route answer with. A chat of the long list has no turns to draw. */
   task(id) {
-    const { title, status, updated_at, turns } = this.chats.get(id);
-    return { task_id: id, title, status, created_at: turns[0].created_at, updated_at, summary: "Every light is off.",
-      question: "", pinned: false, archived: false, unread: false, can_continue: true, permission_required: false,
-      history_incomplete: false, turns, current_turn_id: turns.at(-1).turn_id, queued_message: null };
+    const { title, status, updated_at, turns, created_at } = this.chats.get(id);
+    return { task_id: id, title, status, created_at: turns[0]?.created_at ?? created_at ?? updated_at, updated_at,
+      summary: "Every light is off.", question: "", pinned: false, archived: false, unread: false, can_continue: true,
+      permission_required: false, history_incomplete: false, turns, current_turn_id: turns.at(-1)?.turn_id,
+      queued_message: null };
+  }
+
+  /** The order of the worker: pinned first, then the newest first, then by id. */
+  listed() {
+    return [...this.chats.keys()].map((key) => this.task(key))
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.task_id.localeCompare(a.task_id));
   }
 
   reply(route) {
     const request = route.request();
-    const [, id, action] = new URL(request.url()).pathname.split("/tasks")[1].split("/");
+    const url = new URL(request.url());
+    const [, id, action] = url.pathname.split("/tasks")[1].split("/");
     if (request.method() !== "GET") this.posts.push(request.url());
     if (!id) {
-      const tasks = [...this.chats.keys()].map((key) => this.task(key));
-      return route.fulfill({ json: { ok: true, tasks, total: tasks.length, next_offset: null, queue: [],
+      // One page of the list, as the worker answers it: the limit and the offset of the request decide the rows.
+      const all = this.listed();
+      const from = Number(url.searchParams.get("offset") || 0);
+      const size = url.searchParams.get("limit");
+      const tasks = size === null ? all.slice(from) : all.slice(from, from + Number(size));
+      return route.fulfill({ json: { ok: true, tasks, total: all.length, next_offset: null, queue: [],
         active_task_id: this.working()[0] || null, active_task_ids: this.working(), full: false } });
     }
     if (action === "activity")
@@ -236,33 +265,204 @@ async function checkStorageLimit(browser, errors) {
   await context.close();
 }
 
+/**
+ * A chat that another device deleted leaves the list of this device at its next refresh, also when the list holds more
+ * chats than one read of it brings. The refresh reads the pages that reach the oldest loaded chat, and the rows past
+ * the first page stay loaded.
+ */
+const LONG_CASES = [
+  { name: "the newest of the long chats", index: 0 },
+  { name: "a chat inside the first read", index: 250 },
+  { name: "the oldest chat, past the first read", index: LONG_COUNT - 1 },
+];
+
+/** One case of that table: the long list is loaded, then another device deletes one chat of it. */
+async function checkDeletedFromLongList(browser, errors, item) {
+  const { context, page, worker } = await openPage(browser, errors);
+  worker.olderChats(LONG_COUNT);
+  await page.evaluate(async () => { await loadList(); while (state.next !== null) await loadList(true); });
+  assert.equal(await page.evaluate(() => state.chats.length), LONG_COUNT + 2, "every loaded chat has a row");
+  const id = `long-${item.index}`;
+  worker.chats.delete(id); // Another device deleted the chat.
+  await readNow(page);
+  assert.equal(await page.locator(`#chat-list [data-task-id="${id}"]`).count(), 0, item.name);
+  assert.equal(await page.locator("#chat-list .row-main").count(), LONG_COUNT + 1,
+    `${item.name}: the other chats keep their rows`);
+  await context.close();
+}
+
+/**
+ * Load the real chat-unread.js in a small stubbed page (node:vm), without a browser, a fixture or Playwright, and give
+ * back its loadList() beside the page's state. renderList() and controls() draw rows and controls with the rest of the
+ * page, and this check reads the list itself, so both stand for nothing here. The browser check above draws the same
+ * list for real.
+ */
+function loadListCode() {
+  const assets = path.join(__dirname, "..", "web", "assets");
+  const context = vm.createContext({
+    // What a browser hands to the scripts of the page.
+    $: () => ({ innerHTML: "", clientHeight: 0, scrollHeight: 0, scrollTop: 0, hidden: false, dataset: {},
+      classList: { add() {}, remove() {}, toggle() { return false; }, contains: () => false },
+      setAttribute() {}, removeAttribute() {}, addEventListener() {}, focus() {} }),
+    document: { hidden: false, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [],
+      activeElement: null },
+    window: { addEventListener() {} },
+    ResizeObserver: class { observe() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    // The state chat-core.js and chat-select.js keep while the page runs.
+    state: { id: null, task: null, chats: [], queue: [], next: null, active: null, busy: false, loading: false,
+      archived: false, listSignature: "", activeIds: new Set(), full: false },
+    chatBatch: { busy: false, action: "", progress: "", plan: null, mark: 0, listPending: true },
+    // The worker answers here; the other routes of a chat are not part of this check.
+    watchRead: async (_name, send) => send(),
+    api: async () => { throw new Error("the check answers the list itself"); },
+    chatWorks: () => false,
+    noteAttention() {},
+    selectChat: async () => {},
+    renderTask() {},
+  });
+  vm.runInContext(
+    fs.readFileSync(path.join(assets, "chat-unread.js"), "utf8") + "\n;globalThis.__loadList = loadList;",
+    context,
+    { filename: "chat-unread.js" },
+  );
+  // Drawing the rows needs the rest of the page, and the check reads the list itself, not the rows.
+  vm.runInContext("renderList = () => {};\ncontrols = () => {};", context, { filename: "chat-unread-stub.js" });
+  return context;
+}
+
+/** The chats the worker holds: the two of the page, then LONG_COUNT older ones, the newest first. */
+function workerChats() {
+  return [
+    { task_id: OPEN, status: "completed", updated_at: "2026-12-01T12:02:00.000Z" },
+    { task_id: OTHER, status: "completed", updated_at: "2026-12-01T12:01:00.000Z" },
+    ...Array.from({ length: LONG_COUNT }, (_, index) => ({
+      task_id: `long-${index}`,
+      status: "completed",
+      updated_at: new Date(Date.UTC(2026, 0, 1, 12) - index * 60000).toISOString(),
+    })),
+  ];
+}
+
+/**
+ * The same table as the browser check above, in node: the long list is loaded, another device deletes one chat of it,
+ * and the next refresh drops that chat and keeps the others, also the rows past the first read. Each read of the
+ * refresh starts where the one before it stopped, so the reads cover the loaded chats instead of leaving a hole, and
+ * the answer carries every row they read. It ends with a move that the worker confirms during such a refresh.
+ */
+async function checkLongListInNode() {
+  for (const item of LONG_CASES) {
+    const context = loadListCode();
+    const gone = `long-${item.index}`;
+    const all = workerChats().filter((chat) => chat.task_id !== gone); // Another device deleted the chat.
+    const asked = [];
+    context.api = async (askedFor) => {
+      const url = new URL(askedFor, "http://worker.invalid/");
+      const from = Number(url.searchParams.get("offset"));
+      const size = Number(url.searchParams.get("limit"));
+      asked.push([from, size]);
+      return { ok: true, tasks: all.slice(from, from + size), total: all.length, next_offset: null, queue: [],
+        active_task_id: null, active_task_ids: [], full: false };
+    };
+    context.state.chats = workerChats();
+    const data = await context.__loadList();
+    const ids = new Set(context.state.chats.map((chat) => chat.task_id));
+    assert.equal(ids.has(gone), false, `${item.name}: a chat another device deleted leaves the list`);
+    assert.equal(context.state.chats.length, all.length, `${item.name}: the other chats keep their rows`);
+    assert.equal(ids.has(all.at(-1).task_id), true, `${item.name}: the chat past the first read stays`);
+    assert.equal(data.tasks.length, all.length, `${item.name}: the answer carries every row the refresh read`);
+    assert.ok(asked.length > 1, `${item.name}: the refresh reads more than one page of the long list`);
+    for (const [index, [from]] of asked.entries())
+      assert.equal(from, index ? asked[index - 1][0] + asked[index - 1][1] : 0,
+        `${item.name}: every read starts where the one before it stopped`);
+  }
+  await checkMovedChatDuringPage();
+}
+
+/**
+ * A move that the worker confirms while the second page of one refresh of a long list is on its way. The page was
+ * asked for before the move and still holds the chat; the mark goes up with the move, so the refresh ends without an
+ * answer and the row the move took out stays out.
+ */
+async function checkMovedChatDuringPage() {
+  const context = loadListCode();
+  const all = workerChats();
+  const moved = "long-3";
+  context.api = async (askedFor) => {
+    const url = new URL(askedFor, "http://worker.invalid/");
+    const from = Number(url.searchParams.get("offset"));
+    const tasks = all.slice(from, from + Number(url.searchParams.get("limit")));
+    if (from > 0) {
+      // The worker built this page before the move; the move is confirmed while the page travels back.
+      context.chatBatch.mark += 1;
+      context.state.chats = context.state.chats.filter((chat) => chat.task_id !== moved);
+    }
+    return { ok: true, tasks, total: all.length, next_offset: null, queue: [], active_task_id: null,
+      active_task_ids: [], full: false };
+  };
+  context.state.chats = workerChats();
+  assert.equal(await context.__loadList(), null, "a move confirmed during the read drops the answer of the refresh");
+  assert.equal(context.state.chats.some((chat) => chat.task_id === moved), false,
+    "the moved chat stays out of the list");
+}
+
 async function testUnread(browser, output, errors) {
   for (const item of CASES) await checkOpenChat(browser, errors, item);
   for (const next of ["running", "cancelled"]) await checkMissedAnswer(browser, errors, next);
+  for (const item of LONG_CASES) await checkDeletedFromLongList(browser, errors, item);
   await checkGrowingBox(browser, errors);
   await checkTwoSizesInOneFrame(browser, errors);
   await checkOtherChat(browser, output, errors);
   await checkStorageLimit(browser, errors);
-  console.log("PASS: an answer that was not seen marks its chat on this device until the end of the chat is in view");
+  console.log("PASS: an answer that was not seen marks its chat on this device until the end of the chat is in view, "
+    + "and a chat another device deleted leaves the long list");
 }
 
 module.exports = testUnread;
 
-if (require.main === module) {
-  const { chromium } = require("playwright");
-  (async () => {
-    const output = process.env.CODEX_CHAT_QA_DIR || path.join(os.tmpdir(), "codex-chat-qa");
-    fs.mkdirSync(output, { recursive: true });
-    const browser = await chromium.launch();
-    const errors = [];
-    try {
-      await testUnread(browser, output, errors);
-      assert.deepEqual(errors, []);
-    } finally {
-      await browser.close();
-    }
-  })().catch((error) => {
-    console.error(error);
-    process.exit(1);
+// The node check has to wait for loadList(), and a load of this file must end with an error when the check fails, so
+// the check runs in a child of this process and the load reads the end of it. A change to loadList() then turns the
+// load itself red even where the browser check below cannot start. Where no child can start, the end of the check
+// stays in the exit code of this process.
+const core = process.argv[2] === "core"; // The check alone, as "node browser_unread.cjs core" asks for it.
+const child = process.env.CODEX_UNREAD_CORE === "1"; // The child the block below sends.
+if (!core && !child) {
+  const end = spawnSync(process.execPath, [__filename, "core"], {
+    encoding: "utf8",
+    env: { ...process.env, CODEX_UNREAD_CORE: "1" },
   });
+  if (end.error) checkLongListInNode().catch((error) => { console.error(error); process.exitCode = 1; });
+  else if (end.status !== 0)
+    throw new Error(`the node check of the long list failed:\n${end.stderr || end.stdout}`);
+}
+
+if (require.main === module) {
+  if (core || child) {
+    checkLongListInNode().then(
+      () => console.log("PASS (core): a chat another device deleted leaves the long list at its next refresh, the "
+        + "other chats keep their rows, the reads of one refresh run on, the answer carries every row it read, and a "
+        + "move confirmed during a read drops the answer of that refresh"),
+      (error) => {
+        console.error(error);
+        process.exit(1);
+      },
+    );
+  } else {
+    const { chromium } = require("playwright");
+    (async () => {
+      const output = process.env.CODEX_CHAT_QA_DIR || path.join(os.tmpdir(), "codex-chat-qa");
+      fs.mkdirSync(output, { recursive: true });
+      const browser = await chromium.launch();
+      const errors = [];
+      try {
+        await testUnread(browser, output, errors);
+        assert.deepEqual(errors, []);
+      } finally {
+        await browser.close();
+      }
+    })().catch((error) => {
+      console.error(error);
+      process.exit(1);
+    });
+  }
 }

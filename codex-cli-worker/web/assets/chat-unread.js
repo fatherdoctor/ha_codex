@@ -566,10 +566,10 @@ function renderList() {
   $("list-empty").hidden = state.chats.length + queue.length > 0;
 }
 /**
- * The worker confirmed that one chat was archived or restored: take its row out of the list it left. A refresh of more
- * than 500 loaded chats keeps the rows it does not cover, so the row would stay. A list answer asked for before this
- * moment may still hold the chat in its old place, so it is not used. The user can have switched to the other list
- * meanwhile; the chat belongs there, and its row stays.
+ * The worker confirmed that one chat was archived or restored: take its row out of the list it left at once, instead
+ * of waiting for the list that is read again after this. The mark goes up first, so a list answer asked for before
+ * this moment - which may still hold the chat in its old place - is dropped and cannot put the row back. The user can
+ * have switched to the other list meanwhile; the chat belongs there, and its row stays.
  */
 function dropMovedChat(id, archived) {
   chatBatch.mark += 1;
@@ -589,19 +589,33 @@ async function loadList(older = false, closing = false) {
   if (chatBatch.busy && !closing) return null;
   const { mark } = chatBatch;
   const count = older ? 20 : Math.max(20, Math.min(500, state.chats.length));
-  const offset = older ? state.chats.length : 0;
-  const path = `tasks?summary=true&order=pinned_first&archived=${Boolean(state.archived)}&limit=${count}&offset=${offset}`;
-  const data = await watchRead("list", () => api(path));
+  const listPath = (from, size) =>
+    `tasks?summary=true&order=pinned_first&archived=${Boolean(state.archived)}&limit=${size}&offset=${from}`;
+  const data = await watchRead("list", () => api(listPath(older ? state.chats.length : 0, count)));
   if (mark !== chatBatch.mark) return null;
   chatBatch.listPending = false;
-  // A full refresh covers every loaded chat, so drop entries the server no
-  // longer returns, such as a chat deleted here or in another tab.
-  const kept = older || state.chats.length > 500 ? state.chats : [];
+  const tasks = [...data.tasks];
+  // The worker answers at most 500 chats at a time. A refresh of more loaded chats reads the pages that reach the
+  // oldest one, so that the answer covers every loaded chat.
+  const oldest = state.chats.at(-1);
+  let total = data.total;
+  while (!older && oldest && tasks.length > 0 && tasks.length < total
+    && chatOrder(oldest, tasks.at(-1)) > 0) {
+    const more = await watchRead("list", () =>
+      api(listPath(tasks.length, Math.min(500, Math.max(20, state.chats.length - tasks.length)))));
+    if (mark !== chatBatch.mark) return null; // A batch began meanwhile; it settles its own chats.
+    if (!more.tasks.length) break; // The worker holds nothing more to read.
+    tasks.push(...more.tasks);
+    total = more.total;
+  }
+  // A full refresh covers every loaded chat, so it drops entries the worker no longer returns, such as a chat
+  // deleted here, in another tab or on another device.
+  const kept = older ? state.chats : [];
   const hadSelected = state.chats.some((chat) => chat.task_id === state.id);
   const merged = new Map(kept.map((chat) => [chat.task_id, chat]));
-  for (const chat of data.tasks) merged.set(chat.task_id, chat);
+  for (const chat of tasks) merged.set(chat.task_id, chat);
   state.chats = [...merged.values()].sort(chatOrder);
-  state.next = state.chats.length < data.total ? state.chats.length : null;
+  state.next = state.chats.length < total ? state.chats.length : null;
   const worked = chatWorks(state.id);
   noteWorking(data);
   state.queue = Array.isArray(data.queue) ? data.queue : [];
@@ -625,7 +639,9 @@ async function loadList(older = false, closing = false) {
   renderList();
   if (worked !== chatWorks(state.id) && state.task) renderTask();
   controls();
-  return data;
+  // The answer carries every row this refresh read, so that a caller that asks what the list holds is not answered
+  // with the first page of a long list alone.
+  return { ...data, tasks, total };
 }
 /** Take over which chats work from an answer of the list. An older worker names one chat and never says full. */
 function noteWorking(data) {
