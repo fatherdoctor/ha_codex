@@ -94,6 +94,7 @@ function loadSchedules() {
   const listeners = new Map();
   const document = {
     hidden: false,
+    body: {dataset: {}},
     getElementById: el,
     createElement: (tag) => makeElement(tag, "", registry),
     createElementNS: (_namespace, tag) => makeElement(tag, "", registry),
@@ -116,7 +117,7 @@ function loadSchedules() {
   // What the worker answers, every request the page code sent, and the answers held back for a chat it lost.
   const asked = [];
   const held = [];
-  const worker = {timezone: "America/Chicago", schedules: [], runs: [], chats: {c-open: "The open chat"}};
+  const worker = {timezone: "America/Chicago", schedules: [], runs: [], chats: {"c-open": "The open chat"}};
   const api = async (url, body, method) => {
     const request = {url: String(url), body, method: method || "GET"};
     asked.push(request);
@@ -125,7 +126,7 @@ function loadSchedules() {
       return {ok: true, schedule: {...(body || {}), id: "s-sent", approved: true, enabled: true, revision: "r2"}};
     }
     const id = request.url.replace(/^tasks\//, "");
-    if (Object.hasOwn(worker.chats, id)) return {ok: true, task: {task_id: id, title: worker.chats[id], turns: [{message: "The first message."}]}};
+    if (Object.hasOwn(worker.chats, id)) return {ok: true, task: {task_id: id, title: worker.chats[id], permission_mode: worker.modes?.[id], turns: [{message: "The first message."}]}};
     return new Promise((_resolve, reject) => held.push(() => {
       const error = new Error("This chat was not found.");
       error.status = 404;
@@ -219,6 +220,21 @@ async function checkSchedulesInNode() {
     assert.equal(note().hidden, !shown, `the sentence of ${label}`);
     if (shown) assert.match(note().textContent, NARROWS, label);
   }
+  // Full access narrows like Ask for approval while its switch is off, and not while it is on.
+  state.task.permission_mode = "read-only";
+  el("schedule-chat").value = "c-open";
+  el("schedule-mode").value = "full-access";
+  for (const [setting, shown] of [["off", true], ["on", false]]) {
+    document.body.dataset.fullAccess = setting;
+    el("schedule-mode").onchange();
+    assert.equal(note().hidden, !shown, `a run set to Full access while the switch is ${setting}`);
+  }
+  // A chat the page has not opened: its mode is asked of the worker.
+  worker.chats["c-unseen"] = "An unseen chat";
+  worker.modes = {"c-unseen": "read-only"};
+  ownSchedule("s-unseen", "c-unseen");
+  await openFor("c-unseen");
+  assert.equal(note().hidden, false, "the sentence of a Read only chat the page has not opened");
   // The same choice moves the row of the editor that says where the answers come.
   el("schedule-chat").value = "";
   el("schedule-chat").onchange();

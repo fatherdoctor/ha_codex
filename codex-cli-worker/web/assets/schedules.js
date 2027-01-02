@@ -321,17 +321,26 @@
     list.value = selected;
     showTargetNote();
     showModeNote();
+    // The chat list carries no mode, so ask for the one of a chat that this page has not opened.
+    if (offered && offered !== state.id && !state.permissionModes.has(offered)) {
+      api(`tasks/${encodeURIComponent(offered)}`).then((data) => {
+        askedModes.set(offered, data.task.permission_mode || "default");
+        showModeNote();
+      }, () => {}); // The title of the chat tells when it is gone; without a mode nothing is said.
+    }
   }
+  /** The saved modes of chats this page has not opened, as the worker last answered them. */
+  const askedModes = new Map();
   /**
    * The permission mode the page knows for the chat a run works in: the open chat's own mode, else the mode this
-   * page picked for another chat of the list. "default" while the page knows none, and whenever the run opens a new
+   * page picked for another chat of the list, else the one the worker answered. "default" while the page knows none, and whenever the run opens a new
    * chat: nothing is selected, or the worker no longer has the chat.
    */
   function chatMode() {
     const target = el("schedule-chat").selectedOptions[0];
     if (!target?.value || target.dataset.gone === "true") return "default";
     if (target.value === state.id && state.task) return state.task.permission_mode || "default";
-    return state.permissionModes.get(target.value) || "default";
+    return state.permissionModes.get(target.value) || askedModes.get(target.value) || "default";
   }
   /**
    * Tell in the editor when the Read only mode of the chat a run goes to narrows a run set to Ask for approval: the
@@ -341,7 +350,10 @@
    */
   function showModeNote() {
     const note = el("schedule-mode-note");
-    const words = el("schedule-mode").value === "default" && chatMode() === "read-only"
+    const mode = el("schedule-mode").value;
+    // While Full access is off, a run set to it uses Ask for approval, so Read only narrows it too.
+    const asks = mode === "default" || (mode === "full-access" && document.body.dataset.fullAccess !== "on");
+    const words = asks && chatMode() === "read-only"
       ? "The chat this schedule runs in is set to Read only, so a run set to Ask for approval runs read-only and stops at its first change."
       : "";
     note.textContent = words;
