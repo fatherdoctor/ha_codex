@@ -35,7 +35,9 @@ SIGN_IN_REJECTED_RE = re.compile(
     r"\bworkspace routing discovery unauthorized \(401\)(?!\w)",
     re.IGNORECASE,
 )
-SIGN_IN_EXPIRED_SUMMARY = "Your ChatGPT sign-in has expired or was revoked. Sign in again from the worker page."
+# The sentence a failed turn leaves in the chat. It names the place a person knows (the Codex app, the name the
+# start-up notice below uses) and never a name of the worker's own: "the worker page" is on no screen.
+SIGN_IN_EXPIRED_SUMMARY = "Your ChatGPT sign-in has expired or was revoked. Sign in again in the Codex app."
 SIGN_IN_EXPIRED_MESSAGE = "Signed out: OpenAI no longer accepts this sign-in (it expired or was revoked). Sign in again."
 
 # Why a sign-out was refused or did not count as done.

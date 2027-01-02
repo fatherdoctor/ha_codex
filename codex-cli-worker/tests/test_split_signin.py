@@ -383,6 +383,57 @@ class MovedBehaviourTests(unittest.TestCase):
                     self.assertTrue(process.stopped.is_set(), "the running sign-in was stopped")
 
 
+class EndedSignInTextTests(unittest.TestCase):
+    """The words an ended sign-in leaves: they say where to sign in again, in the person's own words only."""
+
+    def test_a_failed_turn_says_where_to_sign_in_again(self):
+        """Each row fails one launch and expects the one sentence the task ends with.
+
+        The first row's failure is a refusal by OpenAI, so the ended sign-in's sentence takes the place of the
+        launch's own; the row holds that sentence whole, so it is red on the sentence that sent the person to "the
+        worker page", a name of the worker's own that no screen shows. Both rows turn red on any word of the worker's
+        own: its own name, or a `returncode=` line. The second row keeps the launch's own sentence when the failure
+        is not about the sign-in, and so holds no word of the ended sign-in.
+        """
+        refused = "workspace routing discovery unauthorized (401)"
+        ended = "Your ChatGPT sign-in has expired or was revoked. Sign in again in the Codex app."
+        cases = (
+            # label, what Codex gave, the whole sentence the task must end with (None: the launch keeps its own),
+            # the words that sentence must hold, the words it must not hold
+            ("OpenAI refused the sign-in", refused, ended, ("sign in again", "the Codex app"),
+             ("worker page", "worker", "returncode")),
+            ("the launch failed for another reason", "no such file or directory", None, ("Could not start",),
+             ("worker page", "worker", "returncode", "the Codex app", "expired")),
+        )
+        for label, failure, sentence, holds, not_holds in cases:
+            with self.subTest(case=label), ExitStack() as stack:
+                summaries: list[str] = []
+                stack.enter_context(patch.object(server, "record_diagnostic"))
+                stack.enter_context(patch.object(server, "task_cancellation_requested", return_value=False))
+                stack.enter_context(patch.object(server, "write_task_log"))
+                stack.enter_context(patch.object(
+                    server, "update_task",
+                    side_effect=lambda _task_id, **fields: summaries.append(str(fields["summary"])) or True))
+                stack.enter_context(patch.object(server, "fire_ha_event", return_value=(True, "")))
+                stack.enter_context(patch.object(server, "notify_task_outcome"))
+                stack.enter_context(patch.object(server, "refresh_usage_status_async"))
+                stack.enter_context(patch.dict(server.state.sign_in_check,
+                                               {"result": "", "auth_signature": None, "checked_at": ""}, clear=True))
+                # The summary the task ends with is what the chat shows and what the codex_cli_task_result event
+                # carries. A failed turn sends no notice: notices.py sends one only for a question.
+                server.fail_task_launch("20261229T000000Z-t000001", RuntimeError(failure))
+                self.assertEqual(len(summaries), 1, summaries)
+                text = summaries[0]
+                if sentence is not None:
+                    # The summary is the whole sentence of the row, with none of the launch's own words in it.
+                    self.assertEqual(text, sentence)
+                lowered = text.casefold()
+                for word in holds:
+                    self.assertIn(word.casefold(), lowered)
+                for word in not_holds:
+                    self.assertNotIn(word, lowered)
+
+
 class WorkerSignInReaderRaceTests(unittest.TestCase):
     """A canceled or replaced login reader never restores codes or leaves a stale notice."""
 
