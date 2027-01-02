@@ -428,7 +428,12 @@ class TaskRecords:
                     else:
                         task[key] = value
                 return None, "Could not save the conversation. Try again."
-            self.save_task_index()
+            # task.json and memory already hold the move: a failed index write is not a failed move, and the next
+            # index write carries it.
+            try:
+                self.save_task_index()
+            except OSError as exc:
+                print(f"Could not save the task index for {task_id}: {self._redact(str(exc))}", flush=True)
             return task, None
 
     def task_cancellation_requested(self, task_id: str) -> bool:

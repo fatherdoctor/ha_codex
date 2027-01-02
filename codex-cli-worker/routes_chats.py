@@ -402,7 +402,12 @@ class ChatRoutes:
             except OSError:
                 return jsonify({"ok": False, "error": "Could not save conversation settings. Try again."}), 500
             self._state.tasks[task_id] = updated
-            self._save_task_index()
+            # task.json and memory already hold the settings: a failed index write is not a failed save, and the
+            # next index write carries them.
+            try:
+                self._save_task_index()
+            except OSError as exc:
+                print(f"Could not save the task index for {task_id}: {self._redact(str(exc))}", flush=True)
         warning = self._keep_saved_chat_choice(settings if "chat_settings" in payload else None,
                                                permission_mode if "permission_mode" in payload else None)
         result = {"ok": True, "chat_settings": settings, "permission_mode": permission_mode}
@@ -444,7 +449,12 @@ class ChatRoutes:
             except OSError:
                 return jsonify({'ok': False, 'error': 'Could not save the archive choice.'}), 500
             self._state.tasks[task_id] = updated
-            self._save_task_index()
+            # task.json and memory already hold the move: a failed index write is not a failed move, and the next
+            # index write carries it.
+            try:
+                self._save_task_index()
+            except OSError as exc:
+                print(f"Could not save the task index for {task_id}: {self._redact(str(exc))}", flush=True)
         return jsonify({'ok': True, 'archived': updated['archived']})
 
     def pin_task(self, task_id: str) -> Response:

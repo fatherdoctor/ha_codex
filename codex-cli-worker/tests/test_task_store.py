@@ -243,6 +243,95 @@ class TaskStoreTests(unittest.TestCase):
         self.assertEqual(task_store.steer_records(loaded[-1])[0]["text"], "Also check the porch light")
 
 
+class SavedMoveTests(QueueCase, unittest.TestCase):
+    """A move is saved when task.json holds it and the chat in memory carries it; the task index is only a summary
+    the next save writes again, so a failed index write does not turn a saved move into a failed one."""
+
+    def test_a_saved_move_is_not_reported_failed_when_only_the_index_write_fails(self):
+        """Archive, restore, pin, read, rename and settings answer ok while only the index write fails, and the
+        same moves report failure while the task.json write fails, because then the move did not happen."""
+        chat = self.create()
+        self.finish(chat)
+        (self.root / "data").mkdir()
+        self.stack.enter_context(patch.object(server.paths, "data_root", self.root / "data"))
+        index = self.root / "index.json"
+        real_write = task_store.atomic_json_write
+
+        def index_entry():
+            """The task's entry in the index on disk."""
+            return json.loads(index.read_text(encoding="utf-8"))[chat]
+
+        def refuse_index(path, value):
+            """Let every write through but the task index, which the disk refuses."""
+            if path == index:
+                raise OSError("disk full")
+            return real_write(path, value)
+
+        def refuse_task_json(path, value):
+            """Let every write through but task.json, which the disk refuses."""
+            if path.name == "task.json":
+                raise OSError("disk full")
+            return real_write(path, value)
+
+        # Each case: a label, the route, its body, the view the route calls, and the answer field that carries the
+        # moved value. The view is called directly too: an error that escapes it fails the case at once, whatever
+        # Flask makes of it over HTTP.
+        cases = (
+            ("archive", f"/tasks/{chat}/archive", {"archived": True}, "archived",
+             lambda: server.archive_task(chat)),
+            ("restore", f"/tasks/{chat}/archive", {"archived": False}, "archived",
+             lambda: server.archive_task(chat)),
+            ("pin", f"/tasks/{chat}/pin", {"pinned": True}, "pinned",
+             lambda: server.pin_task(chat)),
+            ("read", f"/tasks/{chat}/read", {}, "unread",
+             lambda: server.read_task(chat)),
+            ("rename", f"/tasks/{chat}/title", {"title": "Porch light"}, "title",
+             lambda: server.rename_task(chat)),
+            ("settings", f"/tasks/{chat}/settings", {"chat_settings": {}}, "chat_settings",
+             lambda: server.save_chat_settings(chat)),
+        )
+
+        def answer_of(view_call):
+            """Run the real view in a request and return its status and JSON body, as the page receives them."""
+            answer = view_call()
+            body, status = answer if isinstance(answer, tuple) else (answer, 200)  # Flask answers (body, status).
+            return status, body.get_json()
+
+        for label, path, body, field, view_call in cases:
+            with self.subTest(case=label, disk="the index"):
+                stale = index_entry()
+                with patch.object(task_store, "atomic_json_write", side_effect=refuse_index):
+                    with server.app.test_request_context(path, method="POST", json=body):
+                        status, direct = answer_of(view_call)
+                    response = self.post(path, body)
+                # The move answers ok both to the page over HTTP and to the view called directly: no error of the
+                # index escape either call.
+                self.assertEqual((status, direct["ok"]), (200, True), f"{label}: the direct call")
+                self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+                self.assertTrue(response.json["ok"])
+                # The chat in memory and its task.json hold the move, though the index on disk stays behind.
+                self.assertEqual(server.state.tasks[chat][field], response.json[field])
+                saved = json.loads((server.get_task_dir(chat) / "task.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved[field], response.json[field])
+                self.assertEqual(index_entry(), stale)
+            with self.subTest(case=label, disk="task.json"):
+                before = copy.deepcopy(server.state.tasks[chat])
+                with patch.object(task_store, "atomic_json_write", side_effect=refuse_task_json):
+                    with server.app.test_request_context(path, method="POST", json=body):
+                        status, direct = answer_of(view_call)
+                    response = self.post(path, body)
+                # The move did not happen: both calls say so, and the chat in memory keeps the values it had.
+                self.assertEqual((status, direct["ok"]), (500, False), f"{label}: the direct call")
+                self.assertEqual(response.status_code, 500, response.get_data(as_text=True))
+                self.assertFalse(response.json["ok"])
+                self.assertEqual(server.state.tasks[chat], before)
+        # The index write on disk stayed behind; a later successful save carries every move.
+        server.save_task_index()
+        listed = next(item for item in self.get("/tasks?summary=true")["tasks"] if item["task_id"] == chat)
+        self.assertEqual((listed["archived"], listed["pinned"], listed["unread"], listed["title"]),
+                         (False, True, False, "Porch light"))
+
+
 class SteerSession:
     """The running exchange's session as far as a steer sees it: it answers each added text as the case says.
 
