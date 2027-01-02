@@ -1,5 +1,14 @@
 # Changelog
 
+### Updating from 0.7 to 0.8
+
+- **Turn on the backup option in the update window.** Restoring that backup is the sure way back, but it also takes your chats and settings back to that moment.
+- **A restore does not bring back GitHub or SSH.** The app's backup settings leave out the GitHub sign-in and the SSH folder. After a restore, connect GitHub again and set up the SSH connections that Codex used again.
+- **Restart Home Assistant once after the update.** The chat works before that, but the new **Disk space used** sensor comes only with the restart. If you installed the integration from the Marketplace, HACS, or by hand, update it there first.
+- **New: Send now.** While Codex answers, this button adds your text to the current answer instead of leaving it in the queue.
+- **Coming from 0.7.0?** Read the notes of 0.7.1 too, under **Earlier versions** below. What these notes say about going back is about 0.7.1; from 0.7.0, count on the backup only.
+- Stored data: 0.7.1 can read what 0.8 saves, with these exceptions. It drops a waiting message that has only files, and it does not show messages from your phone. It does not show or send a waiting message that **Send now** may already have delivered. The message box starts empty; a draft typed in 0.8 comes back when you update again in the same browser.
+
 ## 0.8.0-beta.3 - 2027-01-01
 
 A test build of 0.8 for the maintainer. The changes since 0.8.0-beta.2 are listed here.

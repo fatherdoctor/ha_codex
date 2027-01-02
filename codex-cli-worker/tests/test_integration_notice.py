@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from test_server import server
+import integration_sync
 import worker_constants
 
 
@@ -177,6 +178,27 @@ class IntegrationStatusTests(unittest.TestCase):
         with patch.dict(server.state.tasks, {}, clear=True):
             self.assertEqual(self.client.get("/tasks", headers={"Authorization": "Bearer test-token"}).status_code, 200)
         self.assertEqual(self.state(), "ok")
+
+
+class UpdateTextTests(unittest.TestCase):
+    """The texts about an update agree: the sensors need a restart, and a restore leaves two sign-ins out."""
+
+    def test_each_text_names_what_the_user_must_know(self):
+        """One row per text: what it is, the text, and the subjects it must name."""
+        worker = Path(integration_sync.__file__).parent
+        guide = (worker / "DOCS.md").read_text(encoding="utf-8")
+        restore = next(part for part in guide.split("\n- ") if part.startswith("**Restoring a backup:**"))
+        banner = (worker / "web" / "assets" / "update_banner.js").read_text(encoding="utf-8")
+        words = banner.split("function restartWords(", 1)[1].split("\n}", 1)[0]
+        rows = [("the banner", words, ("restart home assistant", "sensors")),
+                ("the guide on a restore", restore, ("github", "ssh"))]
+        for action in ("installed", "updated", "foreign"):
+            result = integration_sync.SyncResult(action, version="0.2.0", installed_version="0.1.0")
+            rows.append((action, integration_sync.notice_for(result, "0.2.0")[2], ("restart", "sensors")))
+        for name, text, subjects in rows:
+            for subject in subjects:
+                with self.subTest(text=name, subject=subject):
+                    self.assertIn(subject, text.lower())
 
 
 if __name__ == "__main__":
