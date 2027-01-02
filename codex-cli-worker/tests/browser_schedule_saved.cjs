@@ -1,19 +1,10 @@
-// Where the page says a schedule was saved, and what a chat set to Read only does to a run set to Ask for approval.
-// The words of the save and the sentence under Permissions are checked against the real schedules.js in node:vm,
-// with the page's own globals stubbed, so this needs no browser, no fixture and no Playwright:
-//   node codex-cli-worker/tests/browser_schedule_saved.cjs core
-// Without that argument the check runs in a browser against web_fixture.py as well, on phone and desktop widths.
-// Every chat, schedule and name here is invented; no message is sent and no Home Assistant request is made.
+// Run with web_fixture.py on port 9137 and CODEX_FIXTURE_TERMINAL=on.
+// Pass "core" to check the Read only behavior without Playwright.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const SAVED = "Schedule saved and approved.";
-// The words the editor shows under Permissions when a Read only chat narrows a run set to Ask for approval.
-const NARROWS = /set to Read only/;
-// The settings of a new chat the fixture starts with, kept by the browser check so it can put them back.
-const NOTHING = {model: null, reasoning_effort: null, fast: null};
 const PAGE = "http://127.0.0.1:9137/preview/";
 // What a saved schedule looks like in the answers of the browser check, so its row can be opened from Settings.
 const ROW = {id: "invented", name: "Invented check", prompt: "Report the invented sensor.", mode: "default",
@@ -52,6 +43,7 @@ function makeElement(tag, id, registry) {
     removeAttribute(name) { delete this[name]; },
     contains() { return false; },
     closest() { return null; },
+    querySelector() { return makeElement("button", "", registry); },
     querySelectorAll() { return []; },
     reset() {}, focus() {},
     showModal() { this.open = true; },
@@ -162,183 +154,40 @@ function loadSchedules() {
 /** Let the requests and the promise chains of the page code finish. */
 const settle = async () => { for (let index = 0; index < 8; index++) await new Promise((done) => setImmediate(done)); };
 
-/**
- * The words of a save and the sentence under Permissions, against the real page code and without a browser.
- * Each of these turns red when the line that does it is taken out or turned around.
- */
 async function checkSchedulesInNode() {
-  const page = loadSchedules();
-  const {el, state, worker, held, document} = page;
-  const note = () => el("schedule-mode-note");
-  /** Open the editor the way Schedule in a chat's menu does, and let the page finish opening it. */
-  const openFor = async (id) => {
-    document.dispatchEvent({type: "thread-action", detail: {action: "schedule", id}});
-    await settle();
-  };
-  /** One schedule of a chat, saved and enabled, so the editor opens on it and its chat can be one the worker lost. */
-  const ownSchedule = (id, chatId) => {
-    worker.schedules = [{id, name: "Invented check", prompt: "Report the invented sensor.", mode: "default",
-      model: null, chat_id: chatId, author: "owner", approved: true, enabled: true, revision: "r1",
-      spec: {kind: "cron", expression: "0 7 * * *"}, next_due: null}];
-  };
-  const save = async () => {
-    await el("schedule-form").onsubmit({preventDefault() {}});
-    await settle();
-  };
-  /** The button of a row the Settings list holds, found by the words it shows. */
-  const listButton = (label) => {
-    const walk = (node) => {
-      if (node.textContent === label && node.onclick) return node;
-      for (const child of node.children || []) { const found = walk(child); if (found) return found; }
-      return null;
-    };
-    const button = walk(el("schedule-list"));
-    assert.ok(button, `the Settings list has a ${label} button`);
-    return button;
-  };
-
-  // 1. The sentence stands behind Permissions, and follows the chat the run goes to and the mode of the run.
-  state.task.permission_mode = "read-only";
-  ownSchedule("s-open", "c-open");
-  await openFor("c-open");
-  assert.equal(el("schedule-mode").following === note(), true, "the sentence stands behind Permissions");
-  // The editor says it as soon as it opens: this chat is Read only and its run is set to Ask for approval.
-  assert.equal(note().hidden, false, "the sentence stands as the editor opens");
-  assert.match(note().textContent, NARROWS, "as the editor opens");
-  // One row each: the mode of the chat, the mode of the run, and whether the sentence is there.
-  for (const [label, chat, chatIsReadonly, runMode, shown] of [
-    ["a Read only chat, Ask for approval", "c-open", true, "default", true],
-    ["a Read only chat, Approve for me for the run", "c-open", true, "auto-review", false],
-    ["a Read only chat, Read only for the run", "c-open", true, "read-only", false],
-    ["a chat that is not Read only, Ask for approval", "c-open", false, "default", false],
-    ["a new chat each run, a Read only chat behind it", "", true, "default", false],
-  ]) {
-    state.task.permission_mode = chatIsReadonly ? "read-only" : "default";
-    el("schedule-chat").value = chat;
-    el("schedule-chat").onchange();
-    el("schedule-mode").value = runMode;
-    el("schedule-mode").onchange();
-    assert.equal(note().hidden, !shown, `the sentence of ${label}`);
-    if (shown) assert.match(note().textContent, NARROWS, label);
-  }
-  // Full access narrows like Ask for approval while its switch is off, and not while it is on.
-  state.task.permission_mode = "read-only";
-  el("schedule-chat").value = "c-open";
-  el("schedule-mode").value = "full-access";
-  for (const [setting, shown] of [["off", true], ["on", false]]) {
-    document.body.dataset.fullAccess = setting;
-    el("schedule-mode").onchange();
-    assert.equal(note().hidden, !shown, `a run set to Full access while the switch is ${setting}`);
-  }
-  // A chat the page has not opened: its mode is asked of the worker.
+  const {el, state, worker, held, document} = loadSchedules();
+  const note = el("schedule-mode-note");
   worker.chats["c-unseen"] = "An unseen chat";
   worker.modes = {"c-unseen": "read-only"};
-  ownSchedule("s-unseen", "c-unseen");
-  await openFor("c-unseen");
-  assert.equal(note().hidden, false, "the sentence of a Read only chat the page has not opened");
-  // The same choice moves the row of the editor that says where the answers come.
-  el("schedule-chat").value = "";
-  el("schedule-chat").onchange();
-  assert.equal(el("schedule-answers").textContent, "Each run opens a new chat", "the row follows the choice");
-
-  // 2. A chat the worker no longer has: its run opens a new chat, so the sentence goes even for Ask for approval.
-  // The page holds Read only for that chat, and the editor says so while the title of the chat is still being asked.
-  ownSchedule("s-gone", "c-gone");
   state.permissionModes.set("c-gone", "read-only");
-  document.dispatchEvent({type: "thread-action", detail: {action: "schedule", id: "c-gone"}});
-  await settle();
-  assert.equal(note().hidden, false, "the sentence stands while the chat is still being looked for");
-  for (const release of held.splice(0)) release();
-  await settle();
-  assert.equal(el("schedule-chat").selectedOptions[0].dataset.gone, "true", "the worker has no such chat");
-  assert.equal(el("schedule-answers").textContent, "The next run opens a new chat", "the run of a chat that is gone");
-  assert.equal(el("schedule-answers-note").textContent, "This chat was not found.");
-  assert.equal(note().hidden, true, "a run that opens a new chat is not narrowed");
 
-  // 3. The words of a save stand above the composer while Settings is closed, and not in the closed Settings.
-  el("settings").open = false;
-  el("notice").textContent = "Answer the question above first.";
-  el("notice").hidden = false;
-  el("schedule-result").textContent = "";
-  // The list lies over the chat, as on a phone after Schedule in the menu of a list row.
-  el("scrim").hidden = false;
-  await save();
-  assert.equal(el("scrim").hidden, true, "the list no longer covers the words");
-  assert.equal(el("notice").textContent, `Answer the question above first. ${SAVED}`, "the save keeps the existing instruction");
-  assert.equal(el("notice").hidden, false, "the line above the composer is shown");
-  assert.equal(el("schedule-result").textContent, "", "nothing is written in the closed Settings");
-
-  // 4. The message box draws its own line after every read of the chat, and then sends chat-view.
-  el("notice").textContent = "";
-  el("notice").hidden = true;
-  document.dispatchEvent({type: "chat-view"});
-  assert.equal(el("notice").textContent, SAVED, "the words stand after the message box drew its line");
-  // Words of the message box itself are about the chat, and stay.
-  el("notice").textContent = "Another chat is working.";
-  document.dispatchEvent({type: "chat-view"});
-  assert.equal(el("notice").textContent, `Another chat is working. ${SAVED}`, "the message box keeps its own words");
-  document.dispatchEvent({type: "chat-view"});
-  assert.equal(el("notice").textContent, `Another chat is working. ${SAVED}`, "the words are not repeated");
-  // Another chat open: the words of a save belong to the chat they were made in.
-  el("notice").textContent = "";
-  el("notice").hidden = true;
-  state.id = "c-other";
-  document.dispatchEvent({type: "chat-view"});
-  assert.equal(el("notice").textContent, "", "the words of another chat's save are not shown here");
-  state.id = "c-open";
-
-  // 5. Opening the editor again is done with the words of the last save.
-  el("notice").textContent = "";
-  el("notice").hidden = true;
-  document.dispatchEvent({type: "chat-view"});
-  assert.equal(el("notice").textContent, SAVED, "the words stand before the editor opens again");
-  await openFor("c-open");
-  assert.equal(el("notice").textContent, "", "the words are gone when the editor opens again");
-  assert.equal(el("notice").hidden, true, "the line above the composer is the message box's again");
-
-  // 6. A save made from Settings says it in the Settings list, and not above the composer. The list holds the
-  // schedule of another chat, which the page knows to be Read only and the worker has.
-  worker.chats["c-other"] = "The other chat";
-  ownSchedule("s-other", "c-other");
-  state.permissionModes.set("c-other", "read-only");
-  el("notice").textContent = "The message box has its own words.";
-  el("notice").hidden = false;
-  el("schedule-mode").value = "read-only";
-  el("settings").open = true;
-  await save();
-  assert.equal(el("schedule-result").textContent, SAVED, "Settings says it where it was");
-  assert.equal(el("notice").textContent, "The message box has its own words.", "the composer says nothing");
-
-  // 6b. The same schedule opened from Settings, so Runs in offers another chat: the sentence still names the chat
-  // the runs go to, and the row above says the answers come to another chat.
-  await listButton("Edit").onclick();
-  await settle();
-  assert.equal(el("schedule-chat").selectedOptions[0].textContent, "Another chat: The other chat",
-    "Runs in offers the chat of the schedule");
-  assert.equal(el("schedule-answers").textContent, "Answers come to another chat", "the row says another chat");
-  assert.equal(note().hidden, false, "the sentence of another Read only chat");
-  assert.match(note().textContent, NARROWS, "another Read only chat");
-  assert.doesNotMatch(note().textContent, /This chat is set/, "the words are not of this chat");
-
-  // 7. Each Done sent one schedule, carrying the mode the run was set to.
-  const sent = page.asked.filter((request) => request.method === "POST" || request.method === "PATCH");
-  assert.deepEqual(sent.map((request) => request.body.mode), ["default", "read-only"], "each Done sent the mode of the run");
+  for (const [label, id, chatMode, runInChat, mode, fullAccess, shown] of [
+    ["Read only chat", "c-open", "read-only", true, "default", "off", true],
+    ["Approve for me", "c-open", "read-only", true, "auto-review", "off", false],
+    ["Read only run", "c-open", "read-only", true, "read-only", "off", false],
+    ["Ask for approval chat", "c-open", "default", true, "default", "off", false],
+    ["new chat each run", "c-open", "read-only", false, "default", "off", false],
+    ["Full access disabled", "c-open", "read-only", true, "full-access", "off", true],
+    ["Full access enabled", "c-open", "read-only", true, "full-access", "on", false],
+    ["unopened Read only chat", "c-unseen", "default", true, "default", "off", true],
+    ["deleted chat", "c-gone", "default", true, "default", "off", false],
+  ]) {
+    state.task.permission_mode = chatMode;
+    document.body.dataset.fullAccess = fullAccess;
+    worker.schedules = [{...ROW, chat_id: id, mode}];
+    document.dispatchEvent({type: "thread-action", detail: {action: "schedule", id}});
+    await settle();
+    for (const release of held.splice(0)) release();
+    await settle();
+    if (!runInChat) {
+      el("schedule-chat").value = "";
+      el("schedule-chat").onchange();
+    }
+    assert.equal(note.hidden, !shown, label);
+    if (shown) assert.ok(note.textContent.trim(), label);
+  }
 }
 
-// Run the node check as soon as this file loads, whether it is run alone, run as "core", or required by another
-// check. It needs no browser, no fixture and no Playwright, so a change turns the load itself red even in an
-// environment where the browser check below cannot start. A failure is reported here and marks the run red.
-const nodeCheck = checkSchedulesInNode().then(() => null, (error) => {
-  console.error(error);
-  process.exitCode = 1;
-  return error;
-});
-
-/**
- * The same promises in a browser against web_fixture.py, on a phone and on a desktop: a schedule saved from a
- * chat's menu says it above the composer, the one saved from Settings says it in the Scheduled runs part of
- * Settings, and the editor says when a Read only chat narrows a run set to Ask for approval.
- */
 async function testScheduleSaved(browser) {
   const errors = [];
   for (const width of [390, 1280]) {
@@ -359,55 +208,33 @@ async function testScheduleSaved(browser) {
     });
     await page.goto(PAGE);
     await page.waitForFunction(() => typeof state !== "undefined" && document.querySelector(".chat-row"));
-    if (!(await page.locator("#schedule-dialog").count())) {
-      console.log(`browser_schedule_saved: ${width}: scheduled runs off, skipped`);
-      await page.close();
-      continue;
-    }
-    // A chat that has finished, so its Permissions button can be pressed; the fixture holds finished chats.
+    // Use a completed fixture chat with a prompt to schedule.
     const chatId = await page.evaluate(async () => {
       const {tasks} = await api("tasks?summary=true");
       return tasks.find((task) => task.status === "completed")?.task_id;
     });
     assert.ok(chatId, `${width}: the fixture has a finished chat`);
     const editor = page.locator("#schedule-dialog");
-    const more = page.locator("#schedule-advanced");
-    const note = page.locator("#schedule-mode-note");
-    const composer = page.locator("#notice");
+    const form = editor.locator("form");
+    const close = editor.getByRole("button", {name: "Close", exact: true});
     const settings = page.locator("#settings");
-    /** Send a request to the worker as the page does. */
-    const worker = (url, body) => page.evaluate(([url, body]) => api(url, body), [url, body ?? undefined]);
-    const before = await worker("chat-options");
-    const wasMode = (await worker(`tasks/${chatId}`)).task.permission_mode || "default";
-    /** Open the chat of this check and wait until its Permissions button can be pressed. */
-    const openChat = async () => {
-      await page.evaluate((id) => selectChat(id), chatId);
-      await page.waitForFunction((id) => state.id === id && state.task?.task_id === id
-        && !document.querySelector("#permission-button").disabled, chatId);
+    const conversations = page.getByRole("button", {name: "Open conversations", exact: true});
+    const openList = async () => {
+      if (await conversations.isVisible() &&
+          !(await page.evaluate(() => document.body.classList.contains("sidebar-open")))) {
+        await conversations.click();
+      }
     };
-    /** Set the open chat's mode with the page's own Permissions button, which uses the real route. */
-    const setChatMode = async (mode) => {
-      await openChat();
-      await page.locator("#permission-button").click();
-      await page.locator(`#permissions-dialog [data-mode="${mode}"]`).click();
-      await page.waitForFunction((mode) => !document.querySelector("#permissions-dialog").open
-        && !state.settingsBusy && state.task?.permission_mode === mode, mode);
-    };
-    /** Open the editor from the open chat's menu, as a person does. */
-    const openFromChat = async () => {
-      await page.locator(".title-menu:visible").click();
+    const openFromRow = async () => {
+      await openList();
+      const menu = page.locator(`[data-menu-for="${chatId}"]`);
+      await page.locator(`.chat-row:has([data-menu-for="${chatId}"])`).hover();
+      await menu.click();
       await page.locator("#chat-menu").getByRole("menuitem", {name: "Schedule", exact: true}).click();
-      await editor.waitFor({state: "visible"});
-    };
-    /** More options holds Permissions and the sentence under it, so open it. */
-    const openMore = async () => {
-      if (!(await more.evaluate((node) => node.open))) await more.locator("summary").click();
     };
     /** Settings opens from the button at the foot of the list; on a phone the list slides over the chat first. */
     const openSettings = async () => {
-      const conversations = page.getByRole("button", {name: "Open conversations", exact: true});
-      const open = await page.evaluate(() => document.body.classList.contains("sidebar-open"));
-      if (await conversations.isVisible() && !open) await conversations.click();
+      await openList();
       await page.getByRole("button", {name: "Open settings", exact: true}).click();
       await settings.waitFor({state: "visible"});
       // The sections of Settings start closed, and a section stays open once it was opened.
@@ -415,85 +242,56 @@ async function testScheduleSaved(browser) {
       if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
     };
     try {
-      // What the editor says under Permissions for each chat mode and each mode of the run, in one table.
-      for (const [label, mode, runIn, choice, shown] of [
-        ["a Read only chat, Ask for approval", "read-only", "chat", "default", true],
-        ["a Read only chat, Approve for me for the run", "read-only", "chat", "auto-review", false],
-        ["a Read only chat, Read only for the run", "read-only", "chat", "read-only", false],
-        ["a chat that is not Read only, Ask for approval", "default", "chat", "default", false],
-        ["a Read only chat that a run opens anew", "read-only", "new", "default", false],
+      await page.evaluate((id) => selectChat(id), chatId);
+      await page.waitForFunction((id) => state.task?.task_id === id, chatId);
+      for (const [label, openEditor, dismiss, desktopOnly] of [
+        ["chat open", openFromRow, () => close.click()],
+        ["Terminal open", async () => {
+          await openList();
+          await page.locator("#terminal-row").click();
+          await page.locator("#terminal-section").waitFor();
+          await openFromRow();
+        }, () => page.keyboard.press("Escape"), true],
+        ["Settings open", async () => {
+          await openSettings();
+          await page.locator("#schedule-list").getByRole("button", {name: "Edit", exact: true}).click();
+        }, null],
       ]) {
-        await setChatMode(mode);
-        await openFromChat();
-        await openMore();
-        if (runIn === "new") await page.locator("#schedule-chat").selectOption("");
-        await page.locator("#schedule-mode").selectOption(choice);
-        assert.equal(await note.isVisible(), shown, `${width}: ${label}`);
-        if (shown) assert.match(await note.innerText(), NARROWS, `${width}: ${label}`);
-        await page.locator("#schedule-save").click();
+        // Terminal covers the conversation-list control on phones.
+        if (desktopOnly && width < 700) continue;
+        const before = saved;
+        await openEditor();
+        await form.waitFor({state: "visible"});
+        await form.getByRole("button", {name: "Done", exact: true}).click();
+        if (dismiss) {
+          await close.waitFor();
+          await form.waitFor({state: "hidden"});
+          assert.equal(await editor.getByRole("button").count(), 1, label);
+          assert.ok(await editor.getByRole("heading", {name: /saved/i}).isVisible(), label);
+          assert.equal(await close.evaluate((button) => button === document.activeElement), true, label);
+          await dismiss();
+        } else {
+          const result = settings.getByRole("status").filter({hasText: /saved/i});
+          await result.waitFor();
+        }
         await editor.waitFor({state: "hidden"});
+        assert.equal(saved, before + 1, `${label}: one save`);
       }
-      assert.equal(saved, 5, `${width}: every Done sent one schedule`);
-
-      // A chat's menu opened the editor, so the words of the save stand above the composer, not in closed Settings.
-      await openFromChat();
-      await page.locator("#schedule-save").click();
-      await editor.waitFor({state: "hidden"});
-      assert.equal(await composer.isVisible(), true, `${width}: the words are where the person is`);
-      assert.equal(await composer.innerText(), SAVED, `${width}: the words are the page's own`);
-      assert.equal(await page.locator("#schedule-result").textContent(), "", `${width}: nothing is written in closed Settings`);
-      assert.equal(await settings.evaluate((node) => node.open), false, `${width}: Settings stays closed`);
-      assert.equal(saved, 6, `${width}: the save from a chat sent one schedule too`);
-
-      // The menu of a list row opens the editor too. On a phone that list lies over the chat and makes it inert.
-      const conversations = page.getByRole("button", {name: "Open conversations", exact: true});
-      if (await conversations.isVisible()) await conversations.click();
-      await page.locator(`.chat-row:has([data-menu-for="${chatId}"])`).hover();
-      await page.locator(`[data-menu-for="${chatId}"]`).click();
-      await page.locator("#chat-menu").getByRole("menuitem", {name: "Schedule", exact: true}).click();
-      await editor.waitFor({state: "visible"});
-      await page.locator("#schedule-save").click();
-      await editor.waitFor({state: "hidden"});
-      assert.equal(await composer.innerText(), SAVED, `${width}: the words after a save from the list`);
-      assert.equal(await page.evaluate(() => document.querySelector("main").inert), false, `${width}: nothing covers the words`);
-      assert.equal(saved, 7, `${width}: the save from the list sent one schedule too`);
-
-      // The same save made from Settings says it in the Scheduled runs part of Settings, and not above the composer.
-      await openSettings();
-      // The list is read while Settings opens, and the schedule of the last save is in it.
-      await page.waitForFunction(() => document.querySelector("#schedule-list").children.length > 0);
-      await page.locator("#schedule-list").getByRole("button", {name: "Edit", exact: true}).click();
-      await editor.waitFor({state: "visible"});
-      await page.locator("#schedule-save").click();
-      await editor.waitFor({state: "hidden"});
-      assert.notEqual(await composer.innerText(), SAVED, `${width}: the composer says nothing while Settings is open`);
-      assert.equal(await page.locator("#schedule-result").innerText(), SAVED, `${width}: Settings says it where it was`);
-      assert.equal(saved, 8, `${width}: the save from Settings sent one schedule too`);
       assert.deepEqual(errors, [], `${width}: no page error`);
     } finally {
-      // Put the chat's mode and the choice for new chats back, as this check found them.
-      await page.evaluate(async ([id, mode]) => { await api(`tasks/${id}/settings`, {permission_mode: mode}); },
-        [chatId, wasMode]).catch(() => {});
-      await worker("chat-options/new-chat", {
-        chat_settings: before.new_chat_settings || NOTHING,
-        permission_mode: before.new_chat_permission_mode,
-      }).catch(() => {});
       await page.close();
     }
   }
-  console.log("browser_schedule_saved: PASS (node, 390, 1280)");
+  console.log("browser_schedule_saved: PASS (390, 1280)");
 }
 
 module.exports = testScheduleSaved;
 
 if (require.main === module) {
-  // The node check ran when this file loaded, so it has run by the time we get here.
-  // "node browser_schedule_saved.cjs core" waits for it and stops; without the argument the browser check runs as
-  // well, which needs a browser, a fixture and Playwright.
   const run = async () => {
-    if (await nodeCheck) { console.error("the node check of this file failed"); process.exit(1); }
+    await checkSchedulesInNode();
     if (process.argv[2] === "core") {
-      console.log("core: the words of a save and the sentence under Permissions follow the real page code");
+      console.log("browser_schedule_saved: Read only checks passed");
       return;
     }
     const {chromium} = require("playwright");

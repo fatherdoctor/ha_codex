@@ -21,37 +21,35 @@
   function message(error) {
     el("schedule-result").textContent = String(error.message || error);
   }
-  /**
-   * The words of the last save that stands above the composer: for which chat, and what. null while none stands.
-   * The message box draws its own notice line after every read of the chat and then sends chat-view, so the words
-   * of a save are written again after each such draw, alongside any notice the composer already shows.
-   */
-  let savedWords = null;
-  function showSavedWords() {
-    if (!savedWords || savedWords.chat !== state.id || dialog.open) return;
-    const notice = el("notice");
-    if (notice.textContent.includes(savedWords.text)) return;
-    notice.textContent = [notice.textContent, savedWords.text].filter(Boolean).join(" ");
-    el("notice").hidden = false;
-  }
-  /**
-   * Say that the schedule was saved where the person is: in the Scheduled runs part of Settings while it is open,
-   * and on the notice line above the composer while it is closed, as it is when a chat's menu opened the editor.
-   */
-  function savedNote(text) {
-    if (dialog.open) { savedWords = null; return message(text); }
-    savedWords = { chat: state.id, text };
-    // The menu of a list row opens the editor too; on a phone the list then still lies over the chat and its notice.
-    if (!el("scrim").hidden) { sidebar(false); el("menu").focus(); }
-    showSavedWords();
-  }
-  document.addEventListener("chat-view", showSavedWords);
   function node(tag, text, className) {
     const value = document.createElement(tag);
     value.textContent = text;
     if (className) value.className = className;
     return value;
   }
+  const form = el("schedule-form");
+  const title = el("schedule-title");
+  const editorDismiss = editor.querySelector(".icon-close");
+  const confirmationClose = node("button", "Close");
+  confirmationClose.type = "button";
+  confirmationClose.hidden = true;
+  confirmationClose.onclick = () => editor.close();
+  editor.append(confirmationClose);
+
+  function confirmSave() {
+    const words = "Schedule saved and approved.";
+    if (dialog.open) {
+      editor.close();
+      message(words);
+    } else if (editor.open) {
+      title.textContent = words;
+      editorDismiss.hidden = true;
+      form.hidden = true;
+      confirmationClose.hidden = false;
+      confirmationClose.focus();
+    }
+  }
+
   /** A moment as Home Assistant's wall time, "2027-03-12T09:00"; "" while the time zone is unknown. */
   function localParts(seconds) {
     if (!zone) return "";
@@ -454,14 +452,11 @@
    */
   function openEditor(schedule, start = {}) {
     const masked = Boolean(schedule?.prompt_redacted);
-    // The words of the last save are done with, and the notice line above the composer is the message box's again.
-    if (savedWords && el("notice").textContent.includes(savedWords.text)) {
-      el("notice").textContent = el("notice").textContent.replace(savedWords.text, "").trim();
-      el("notice").hidden = !el("notice").textContent;
-    }
-    savedWords = null;
-    el("schedule-form").reset();
-    el("schedule-title").textContent = schedule ? "Edit schedule" : "Schedule this chat";
+    confirmationClose.hidden = true;
+    editorDismiss.hidden = false;
+    form.hidden = false;
+    form.reset();
+    title.textContent = schedule ? "Edit schedule" : "Schedule this chat";
     el("schedule-id").value = schedule?.id || "";
     openedRevision = schedule?.revision || null;
     el("schedule-name").value = schedule?.name || start.name || "";
@@ -548,8 +543,9 @@
     } catch (error) { message(error); }
     finally { refreshing = false; }
   }
-  el("schedule-form").onsubmit = async (event) => {
+  form.onsubmit = async (event) => {
     event.preventDefault();
+    if (!editor.open || form.hidden || el("schedule-save").disabled) return;
     if (!zone) { editorError("Home Assistant time zone unavailable; schedule entry is paused."); return; }
     const id = el("schedule-id").value;
     el("schedule-save").disabled = true;
@@ -561,8 +557,7 @@
       // The revision the editor opened with: a newer change elsewhere refuses this edit, and the draft stays.
       if (id) data.revision = openedRevision;
       await api(id ? `schedules/${id}` : "schedules", data, id ? "PATCH" : "POST");
-      editor.close();
-      savedNote("Schedule saved and approved.");
+      confirmSave();
       await refresh();
     } catch (error) { editorError(error); }
     finally { el("schedule-save").disabled = false; }
