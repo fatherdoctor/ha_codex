@@ -103,6 +103,8 @@ class PhoneLayoutTests(unittest.TestCase):
                 self.assertLessEqual(covered, allowed, f"the arrow covers {covered} px of the typing field")
                 # The sheet is one rule of the page; chat-shell.js gives it the class on a phone.
                 self.assertEqual(declaration(self.chat, "", ".chat-menu.sheet", "max-height"), limit)
+                # Its bottom edge follows an open keyboard too, or the last rows stay under the keyboard.
+                self.assertIn("--visible-height", declaration(self.chat, "", ".chat-menu.sheet", "inset") or "")
                 self.assertEqual(
                     declaration(self.chat, "", ".chat-menu.sheet", "overflow-y") in ("auto", "scroll"),
                     scrolls,

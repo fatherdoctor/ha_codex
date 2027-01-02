@@ -364,10 +364,10 @@ aside {
   border-radius: 0;
 }
 .chat-menu.sheet {
-  inset: auto 0 0 0;
+  /* A short screen keeps the whole sheet in reach: it stands above an open keyboard (keyboard.js gives the height),
+     is never taller than that part of the screen, and scrolls inside itself. */
+  inset: auto 0 calc(100dvh - var(--visible-height, 100dvh)) 0;
   min-width: 0;
-  /* A short screen keeps the whole sheet in reach: it stops at the part above an open keyboard and scrolls inside
-     itself, so its first rows stay where a thumb can get them. */
   max-height: calc(var(--visible-height, 100dvh) - 24px);
   overflow-y: auto;
   padding: 10px 12px max(12px, env(safe-area-inset-bottom));
