@@ -139,11 +139,10 @@ function markdownLinkLabel(token) {
   }
   return label.trim();
 }
-// The words of a label that read as one address: a name with a dot and letters behind it, or the four numbers of a
-// device on the network, with or without a scheme, a port and a path. Ordinary words, a name with no dot and a
-// plain number never match.
-const markdownAddressLabel =
-  /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[a-z0-9.-]+\.[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:[/?#]\S*)?$/i;
+// Bare addresses need a recognizable host so ordinary words and plain numbers stay as they are.
+const markdownBareAddress =
+  /^(?:[\p{L}\p{M}\p{N}.-]+\.[\p{L}\p{M}][\p{L}\p{M}\p{N}-]*\.?|\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:.]+\])(?::\d+)?(?:[/?#]\S*)?$/iu;
+const markdownAddressScheme = /^[a-z][a-z0-9+.-]*:\/\//i;
 /** Return the host of an address, or nothing when the address cannot be read. */
 function markdownHostName(address) {
   try {
@@ -160,8 +159,9 @@ function markdownHostName(address) {
  */
 function markdownOpenedHost(token, href) {
   const label = markdownLinkLabel(token);
-  if (!markdownAddressLabel.test(label)) return "";
-  const shown = markdownHostName(label.includes("://") ? label : `https://${label}`);
+  const hasScheme = markdownAddressScheme.test(label);
+  if (/\s/.test(label) || (!hasScheme && !markdownBareAddress.test(label))) return "";
+  const shown = markdownHostName(hasScheme ? label : `https://${label}`);
   const opened = markdownHostName(href);
   // A label whose address cannot be read has no host to compare with, so it adds nothing.
   return shown && shown !== opened ? opened : "";
