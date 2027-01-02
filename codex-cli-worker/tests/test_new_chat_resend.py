@@ -7,6 +7,7 @@ so its retry begins a chat of its own.
 """
 from __future__ import annotations
 
+import base64
 import tempfile
 import unittest
 from contextlib import ExitStack
@@ -137,6 +138,36 @@ class NewChatResendTests(unittest.TestCase):
             self.assertNotEqual(second.get_json()["task_id"], first_id)
             self.assertEqual(self.started, [first_id, second.get_json()["task_id"]])
 
+        def other_files_are_a_new_send() -> None:
+            # The files are part of the Send: the same file again is the retry, another file is new work.
+            def body(text: bytes) -> dict:
+                data = base64.b64encode(text).decode("ascii")
+                return {"prompt": "", "submission_id": "send-k",
+                        "attachments": [{"name": "notes.txt", "kind": "file", "data": data}]}
+            with patch.object(server, "full_locked", return_value=False):
+                replies = [self.send(body(text)) for text in (b"first", b"first", b"second")]
+            self.assertEqual([reply.status_code for reply in replies], [200, 200, 200])
+            first_id, again_id, other_id = [reply.get_json()["task_id"] for reply in replies]
+            self.assertEqual(again_id, first_id)
+            self.assertNotEqual(other_id, first_id)
+            self.assertEqual(self.started, [first_id, other_id])
+
+        def a_deleted_chat_is_no_answer() -> None:
+            # The chat, or the waiting message, of the first Send was deleted: the same Send starts the work anew.
+            first_id = self.send({"prompt": prompt, "submission_id": "send-l"}).get_json()["task_id"]
+            server.state.tasks.pop(first_id)
+            server.state.active_task_runners.discard(first_id)
+            second_id = self.send({"prompt": prompt, "submission_id": "send-l"}).get_json()["task_id"]
+            self.assertNotEqual(second_id, first_id)
+            self.assertEqual(self.started, [first_id, second_id])
+            with patch.object(server, "full_locked", return_value=True):
+                body = {"prompt": prompt, "queue": True, "submission_id": "send-m"}
+                queued_id = self.send(body).get_json()["task_id"]
+                server.state.message_queue.clear()
+                again_id = self.send(body).get_json()["task_id"]
+            self.assertNotEqual(again_id, queued_id)
+            self.assertEqual([item["task_id"] for item in server.state.message_queue], [again_id])
+
         def a_queue_refusal_keeps_no_identity() -> None:
             # The first Send could not wait (the queue is full): no identity is kept, so the retry starts a chat.
             with (
@@ -183,6 +214,8 @@ class NewChatResendTests(unittest.TestCase):
             ("a failed upload retries on its own", failed_upload_then_repeated),
             ("a queue refusal keeps no identity", a_queue_refusal_keeps_no_identity),
             ("a replayed identity with other text is a new send", a_replayed_identity_with_other_text_is_a_new_send),
+            ("other files are a new send", other_files_are_a_new_send),
+            ("a deleted chat is no answer", a_deleted_chat_is_no_answer),
             ("another identity is another send", other_identity_is_another_send),
             ("no identity keeps the old behavior", no_identity_at_all),
             ("a bad identity is refused", a_bad_identity_is_refused),
@@ -215,12 +248,9 @@ class NewChatResendTests(unittest.TestCase):
         source = chat_script("chat-compose.js")
         lines = (
             "const submissionId = id === null ? newChatSubmissionId(message) : \"\";",
-            "if (submissionId) pendingNewChatSend = message;",
             "...(submissionId ? { submission_id: submissionId } : {}),",
-            "clearNewChatSubmissionId(message);",
-            "pendingNewChatSend = null;",
-            "if (pendingNewChatSend !== null && state.id === null && $(\"message\").value.trim() !== pendingNewChatSend) {",
-            "clearNewChatSubmissionId(pendingNewChatSend);",
+            "if (submissionId) keepOnlyNewChatSubmission(null);",
+            "if (state.id === null) keepOnlyNewChatSubmission($(\"message\").value.trim());",
         )
         # One assertion over the whole table: the missing lines are named, and the test is red even on a runner
         # that would not report a failure raised per line.

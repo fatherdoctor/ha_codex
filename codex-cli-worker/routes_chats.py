@@ -7,6 +7,7 @@ constants stay in server.py.
 from __future__ import annotations
 
 import copy
+import hashlib
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -202,10 +203,10 @@ class ChatRoutes:
         self._discard_queued_files = discard_queued_files
         self._steer_submission = steer_submission
         # The identities of the new-chat Sends this worker has reserved or answered, each with the chat or wait its
-        # answer is and the prompt of that Send: the page keeps one submission_id across a retry after a lost reply,
-        # so the second request answers with the chat the first one started, and an identity replayed with other
-        # text is a new Send, not that chat again.
-        self._new_chat_submissions: dict[str, tuple[str, str, int, str]] = {}
+        # answer is and the content of that Send (its prompt, and the name and hash of each file): the page keeps one
+        # submission_id across a retry after a lost reply, so the second request answers with the chat the first one
+        # started, and an identity replayed with other text or files is a new Send, not that chat again.
+        self._new_chat_submissions: dict[str, tuple[str, str, int, Any]] = {}
 
     def register(self, app: Any) -> None:
         """Register the chat, task, file, share, helper-stop, approval, and queue routes on app."""
@@ -500,14 +501,20 @@ class ChatRoutes:
             return jsonify({"ok": False, "error": error}), DELETE_STATUS_CODES[outcome]
         return jsonify({"ok": True, "task_id": task_id, "deleted": True})
 
+    def _chat_kept_locked(self, task_id: str) -> bool:
+        """Whether a chat is still there: saved, about to start (its runner is reserved), or waiting in the queue."""
+        return (task_id in self._state.tasks or task_id in self._state.active_task_runners
+                or any(entry["task_id"] == task_id for entry in self._state.message_queue))
+
     def create_task(self) -> Response:
         """Start a new chat from a prompt, with its settings and attached files.
 
         The prompt may be empty when at least one valid file comes with it; the first file's name is then the title.
         When every place is taken (full_locked), the message waits with `queue` and is refused without it.
         An optional `submission_id` names this one Send: when its reply was lost and the page sends the same one
-        again with the same prompt, the worker answers with the chat it already started instead of opening a second
-        one. An identity replayed with other text is a new Send and starts a chat of its own.
+        again with the same prompt and files, the worker answers with the chat it already started instead of opening a
+        second one. An identity replayed with other text or files, or after that chat was deleted, is a new Send and
+        starts a chat of its own.
         """
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict) or not isinstance(payload.get("prompt"), str):
@@ -536,19 +543,21 @@ class ChatRoutes:
         turn = self._new_turn(prompt)
         turn["permission_mode"] = permission_mode
         turn["execution_settings"] = execution
+        content = (prompt, tuple((str(name), hashlib.sha256(data).hexdigest()) for name, data in uploads))
         self._check_host_restart()
         with self._state.lock:
             if submission:
                 reserved = self._new_chat_submissions.get(submission)
-                if reserved is not None and reserved[3] == prompt:
+                if reserved is not None and reserved[3] == content and self._chat_kept_locked(reserved[0]):
                     # This very Send was answered before and the page lost the reply: answer with the chat it started.
                     known_id, status, code = reserved[:3]
                     return jsonify({"ok": True, "task_id": known_id, "status": status}), code
                 # Keep the identity now, so a second Send that arrives while this one still works gets the same chat.
-                # A record with other text falls through: this Send reserves the identity for its own chat.
+                # A record with other content, or of a deleted chat, falls through: this Send reserves the identity for
+                # its own chat.
                 while len(self._new_chat_submissions) >= 500:
                     self._new_chat_submissions.pop(next(iter(self._new_chat_submissions)))
-                self._new_chat_submissions[submission] = (task_id, "queued", 200, prompt)
+                self._new_chat_submissions[submission] = (task_id, "queued", 200, content)
             full = self._full_locked(task_id)
             # The same readiness gate as a send to an existing chat, before a runner is reserved: a handoff to or
             # from the shared host holds the new chat's first message in the queue too.
@@ -557,7 +566,7 @@ class ChatRoutes:
                                                    new_chat=True, permission_mode=permission_mode)
                 if submission:
                     if code == 202:
-                        self._new_chat_submissions[submission] = (task_id, IN_QUEUE_STATUS, code, prompt)
+                        self._new_chat_submissions[submission] = (task_id, IN_QUEUE_STATUS, code, content)
                     else:
                         # The message did not wait: the retry of this Send starts on its own.
                         self._new_chat_submissions.pop(submission, None)
