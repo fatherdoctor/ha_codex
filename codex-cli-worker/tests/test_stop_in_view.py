@@ -72,6 +72,7 @@ class StopInViewTests(unittest.TestCase):
             ("chat-accounts.css", "", ".activity.running", "top", "0"),
             ("chat-accounts.css", "", ".activity.running", "z-index", "2"),
             ("chat-accounts.css", "", ".activity.running", "background", "var(--bg)"),
+            ("chat-accounts.css", "", ".pending:has(> .stop-button)", "position", "sticky"),
             ("chat-accounts.css", "", ".activity.running > .activity-steps", "max-height", "40vh"),
             ("chat-accounts.css", "", ".activity.running > .activity-steps", "overflow-y", "auto"),
             # A finished list keeps its plain place above the answer.
@@ -80,14 +81,13 @@ class StopInViewTests(unittest.TestCase):
         for name, condition, selector, property, wanted in cases:
             with self.subTest(selector=selector, declaration=property):
                 self.assertEqual(declaration(self.sheets[name], condition, selector, property), wanted)
-        # Only the running block sticks, in any of the page's stylesheets: a second sticky rule would pin
-        # something else over the chat as well.
+        # Only the running block or its waiting line sticks in the page's stylesheets.
         stuck = {selector.strip()
                  for sheet in self.sheets.values()
                  for _, selectors, body in rules(sheet)
                  if re.search(r"position\s*:\s*sticky", body)
                  for selector in selectors.split(",")}
-        self.assertEqual(stuck, {".activity.running"})
+        self.assertEqual(stuck, {".activity.running", ".pending:has(> .stop-button)"})
         # The script side of the promise: renderActivity puts the running class on the block while the exchange runs,
         # and placeStop keeps the button in the heading.
         self.assertIn('block.classList.toggle("running", running);', self.activity)

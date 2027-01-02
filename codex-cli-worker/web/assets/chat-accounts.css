@@ -413,7 +413,8 @@ main > .chat-header h1 {
    word of the answer. The heading stays at the top of the chat while they scroll past, on a background of its own,
    so a press on Stop is always near; once the exchange ends the line returns to its place above the answer.
    An open list scrolls inside a limited height, so the pinned block never grows taller than the chat. */
-.activity.running {
+.activity.running,
+.pending:has(> .stop-button) {
   position: sticky;
   top: 0;
   z-index: 2;
