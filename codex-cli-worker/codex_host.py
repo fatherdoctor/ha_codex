@@ -22,10 +22,15 @@ What the host does:
 - A stopped turn that does not end in time makes a restart due, and its chat keeps working (`wait_ended`) until its
   turn and the turns of its helpers complete, or the process is gone. A restart does not wait for such a turn, only
   for the other chats.
-- A crash (the end of the output, or an unresponsive host) fails every running exchange and starts a
-  new process. After `CRASH_LIMIT` crashes in `CRASH_WINDOW` seconds the host starts none for `CRASH_PAUSE` seconds.
+- A crash fails every running exchange and starts a new process. It comes from the end of the output, and from a
+  request that gets no answer; a load of a chat is the one request that spares the other chats (below). After
+  `CRASH_LIMIT` crashes in `CRASH_WINDOW` seconds the host starts none for `CRASH_PAUSE` seconds.
 - A load of a chat that gets no answer writes one log line first: how long ago the last line came and where the two
-  reader threads stand (`_log_silent_load`). Then a short read-only request decides whether the process still answers.
+  reader threads stand (`_log_silent_load`). Then a short read-only request decides whether the process still
+  answers; when it answers nothing either, the load gives up alone, and only its own message, while another chat
+  works on a process that still lives, for a crash would end the exchange of every other chat on the connection too.
+  A load on a process that has gone, a load with no other chat, and any request that is not a load and gets no
+  answer, are crashes.
 - A process that fails before it is ready counts as one crash, and no new one starts by itself: the first message
   after `START_PAUSE` seconds tries again.
 - Before a turn, the host compares the chat's session file with what it recorded at the end of the last exchange.
@@ -59,7 +64,9 @@ from helper_activity import STOP_REQUEST, HelperTracker
 
 
 class ThreadLoadTimeout(HostError):
-    """A thread request expired while the process still answers. Do not retry on a separate process."""
+    """A load of a chat got no answer while the host still answers a small check, or while another chat keeps working
+    on a process that lives. Not a crash: that one load gives up, and its caller retries it or fails that one message.
+    """
 
 
 class CodexHost(HostChats, HostReader):
@@ -409,10 +416,11 @@ class CodexHost(HostChats, HostReader):
     def drop_line(self, generation: int, reason: str) -> bool:
         """Give up the connection of this number when no chat works on it; False when one does, and it stays.
 
-        This is for a shared connection that answers a small request and holds back the reply to the load of a chat
-        (ThreadLoadTimeout): the load can then be tried on a new connection, as after a connection that answers
-        nothing. The end of a connection fails every exchange that runs on it, so a connection with a running
-        exchange is kept. A connection that is gone already, or has another number by now, counts as given up.
+        This is for a shared connection that holds back the reply to the load of a chat (ThreadLoadTimeout), whether
+        it answers a small request or answers nothing while another chat works on it: the load can then be tried on a
+        new connection, as after a connection that answers nothing, or on this one while a chat is using it. The end
+        of a connection fails every exchange that runs on it, so a connection with a running exchange is kept. A
+        connection that is gone already, or has another number by now, counts as given up.
 
         Keep the connection during a wake or pause, too. The idle check and the removal hold the same host lock.
         If the removal wins, the arriving exchange finds its chat paused before sending a turn and can reload it.
@@ -444,7 +452,7 @@ class CodexHost(HostChats, HostReader):
             load = method in ("thread/start", "thread/resume")
             if load:
                 self._log_silent_load(method, generation)
-            if load and self._responding(generation, replies):
+            if load and (self._responding(generation, replies) or self._another_chat_works(generation)):
                 raise ThreadLoadTimeout(f"{method}: no reply")
             self._crash(generation, f"no reply to {method}")
             raise HostError(f"{method}: no reply")
@@ -483,6 +491,25 @@ class CodexHost(HostChats, HostReader):
                 return False
         with self.lock:  # The reply to the probe is in the count too.
             return self._reply_count != replies and self._generation == generation and self.process is not None
+
+    def _another_chat_works(self, generation: int) -> bool:
+        """Whether another chat's exchange runs on a process that still lives, so a load with no answer ends that
+        load alone and not the exchanges of the other chats.
+
+        A crash fails every running exchange of the connection, which is right for a connection that is gone: those
+        exchanges end with it. A load that hangs on a living process is not: the other chats keep their turns and
+        this one message gives up, so its caller retries the load or fails that one message. A process that cannot
+        say whether it lives is not spared, for the host cannot then tell a hung daemon from a gone one.
+        """
+        with self.lock:  # The state of the host; the process is asked outside the lock.
+            if generation != self._generation or self.process is None or not self._anyone_working():
+                return False
+            process = self.process
+        poll = getattr(process, "poll", None)
+        try:
+            return poll is not None and poll() is None  # A process that has gone is a crash, whichever chat works.
+        except OSError:
+            return False
 
     def _request(self, method: str, params: dict[str, Any], generation: int,
                  timeout: float) -> dict[str, Any] | None:
