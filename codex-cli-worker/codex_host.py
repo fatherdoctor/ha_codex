@@ -414,14 +414,14 @@ class CodexHost(HostChats, HostReader):
         nothing. The end of a connection fails every exchange that runs on it, so a connection with a running
         exchange is kept. A connection that is gone already, or has another number by now, counts as given up.
 
-        The look and the take are one step under the lock, so no exchange can start between them: one that arrives
-        after it finds its chat paused (attach refuses it) before anything is sent, and loads it on a new connection.
+        Keep the connection during a wake or pause, too. The idle check and the removal hold the same host lock.
+        If the removal wins, the arriving exchange finds its chat paused before sending a turn and can reload it.
         The caller makes that new connection; nothing joins by itself here.
         """
         with self.lock:
             if generation != self._generation or self.process is None:
                 return True
-            if self._anyone_working():
+            if self._wake_lock.locked() or self._anyone_working():
                 return False
             taken = self._take_process()
         self.log(f"Codex host: giving up the connection ({reason}).")

@@ -197,20 +197,22 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
         self.stack.enter_context(patch.object(remote_host_parts, "CLOSE_SECONDS", 0.2))
         self.stack.enter_context(patch.object(server, "live_tool_programs", return_value=[]))
         # label, the saved chat, the lines that answer no load, such a line answers the probe, another chat works on
-        # the line, the start's reply is lost, status, loads, starts
+        # the line, the start's reply is lost, scheduled, status, loads, starts
         cases = (
-            ("a new chat, the first line is silent", None, 1, False, False, False, "completed", 2, 1),
-            ("a saved chat, the first line is silent", THREAD, 1, False, False, False, "completed", 2, 1),
-            ("every line is silent", THREAD, 99, False, False, False, "failed", 2, 0),
-            ("the reply to turn/start is lost", None, 0, False, False, True, "failed", 1, 1),
-            ("a new chat, the first line answers the probe only", None, 1, True, False, False, "completed", 2, 1),
-            ("a saved chat, the first line answers the probe only", THREAD, 1, True, False, False, "completed", 2, 1),
-            ("every line answers the probe only", THREAD, 99, True, False, False, "failed", 2, 0),
+            ("a new chat, the first line is silent", None, 1, False, False, False, False, "completed", 2, 1),
+            ("a saved chat, the first line is silent", THREAD, 1, False, False, False, False, "completed", 2, 1),
+            ("every line is silent", THREAD, 99, False, False, False, False, "failed", 2, 0),
+            ("the reply to turn/start is lost", None, 0, False, False, True, False, "failed", 1, 1),
+            ("a new chat, the first line answers the probe only", None, 1, True, False, False, False, "completed", 2, 1),
+            ("a saved chat, the first line answers the probe only", THREAD, 1, True, False, False, False, "completed", 2, 1),
+            ("a scheduled run, the first line answers the probe only", THREAD, 1, True, False, False, True,
+             "completed", 2, 1),
+            ("every line answers the probe only", THREAD, 99, True, False, False, False, "failed", 2, 0),
             # The line is kept for the chat that works on it: its one load without a reply is sent on it once more.
-            ("the line answers the probe only while another chat works on it", THREAD, 0, True, True, False,
+            ("the line answers the probe only while another chat works on it", THREAD, 0, True, True, False, False,
              "completed", 2, 1),
         )
-        for label, saved, silent, probe, sibling, lost, status, loads, starts in cases:
+        for label, saved, silent, probe, sibling, lost, scheduled, status, loads, starts in cases:
             with self.subTest(label=label), patch.dict(server.state.tasks, clear=True):
                 peers: list[SocketPeer] = []
 
@@ -264,6 +266,8 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
                     peers[0].thread_id = saved
                     earlier = len(peers[0].served)
                     peers[0].held = 1
+                if scheduled:
+                    server.state.tasks["task"] = {"task_id": "task", "turns": [], "task_source": "Daily check"}
                 with patch.object(server.state, "live_codex", host):
                     runner = threading.Thread(target=lambda: ended.append(self.message(saved)), daemon=True)
                     runner.start()
@@ -272,8 +276,8 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
                 task = ended[0]
                 self.assertEqual(task["status"], status, task.get("error"))
                 self.assertFalse(other.failed, "the exchange of another chat on the line goes on")
-                if sibling:
-                    self.assertEqual(len(peers), 1, "the line with a working chat is kept")
+                if status == "completed":
+                    self.assertEqual(len(peers), 1 if sibling else 2)
                 served = [message for peer in peers for message in peer.served][earlier:]
                 load_requests = [m for m in served if m.get("method") in ("thread/start", "thread/resume")]
                 self.assertEqual(len(load_requests), loads)

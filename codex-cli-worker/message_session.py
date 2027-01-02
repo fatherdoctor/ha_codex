@@ -796,15 +796,15 @@ class MessageSession:
             except codex_host.HostError as exc:
                 if not shared or PHONE_THREAD_HELD in str(exc):
                     raise
-                # A line that answered the probe and not the load is still up. It is given up like a silent one, so
-                # the second load gets a new line; while another chat works on it, it stays and takes the second load.
+                # A line that answered the probe is still up. Replace it when idle, or retry on it while another
+                # chat is using it.
                 kept = isinstance(exc, codex_host.ThreadLoadTimeout) and not host.drop_line(
                     line, "no reply to the load of a chat")
                 if not kept and not self.fresh_shared_line(host, task_id, line):
                     raise
                 self._write_task_log(task_id, "worker", (
-                    "The shared connection did not answer the load of the chat, and another chat works on it; "
-                    "loading the chat once more on the same connection." if kept else
+                    "The shared connection did not answer the load of the chat, and another chat is using it. "
+                    "Loading the chat once more on the same connection." if kept else
                     "The shared connection was lost before the message was sent; loading the chat once more on a "
                     "new connection."))
                 return load()
