@@ -40,11 +40,17 @@ CRASH_PAUSE = 3600.0
 START_PAUSE = 30.0  # After a start that failed, the next one waits this long; messages use their own process meanwhile.
 STDERR_LINES = 50
 
+TRANSPORT_FAILURE_PREFIX = "Codex permission connection failed: "
+
 UNSUPPORTED = {"code": -32601, "message": "Unsupported worker request"}
 
 
 class HostError(RuntimeError):
     """The host could not do what was asked. The caller uses the start path of today instead."""
+
+
+class ExchangeStartError(ValueError):
+    """An exchange could not start for a reason the user can see."""
 
 
 class AllChatsBusy(HostError):
@@ -458,8 +464,10 @@ class HostReader:
                     return
         try:
             session.receive(message)
+        except ExchangeStartError as exc:
+            session.fail(str(exc))
         except Exception as exc:  # any error of one session ends that exchange, never the reader.
-            session.fail(f"Codex permission connection failed: {exc}")
+            session.fail(f"{TRANSPORT_FAILURE_PREFIX}{exc}")
 
     def _apply_helper_notes(self, notes: Any) -> None:
         """Apply validated helper registrations and the net turn state per helper to this host. Lock held."""

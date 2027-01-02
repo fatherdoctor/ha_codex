@@ -12,6 +12,8 @@ import json
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 from app_server_fixture import StubAppServer
 import test_backups
 from test_server import server
@@ -276,8 +278,8 @@ class RunTaskExitTests(unittest.TestCase):
         self.assertEqual([request.get("method") for request in process.requests], ["initialize"])
         task = self.assert_finished_failed("The Codex exchange could not finish.")
         self.assertIsNone(task["returncode"])
-        self.assertIn("Codex permission connection failed: ", task["details"])
-        self.assertIn("worker: Codex permission connection failed: ", self.log())
+        self.assertIn("start", task["details"].lower())
+        self.assertIn("worker: Could not start", self.log())
         # No turn ran, so there is nothing to tidy.
         self.assertFalse(self.reviewed())
 
@@ -385,8 +387,10 @@ class RunTaskExitTests(unittest.TestCase):
         self.options.update(task_timeout_seconds=30, task_stall_seconds=1)
         process = StubAppServer(SESSION, ANSWER, hold=True)
         self.run_exchange(process)
-        task = self.assert_finished_failed(server.stall_summary(1))
-        self.assertEqual(task["error"], server.stall_summary(1))
+        summary = self.task()["summary"]
+        self.assertRegex(summary, r"\b1 second\b")
+        task = self.assert_finished_failed(summary)
+        self.assertEqual(task["error"], summary)
         self.assertTrue(process.closed)
         self.assertIn("worker: No activity from Codex for 1 seconds; stopping the task.", self.log())
 
@@ -415,6 +419,27 @@ class RunTaskExitTests(unittest.TestCase):
         task = self.assert_finished_failed("Stopped: this run asked for a model the assistant is not set up to use.")
         self.assertIn("Model pin: ", task["details"])
         self.assertIn("invented-other-model", task["details"])
+
+
+@pytest.mark.parametrize(("process_type", "process_options", "stall_seconds", "expected"), [
+    pytest.param(StubAppServer, {"hold": True}, 6, r"\b6 seconds\b", id="stall"),
+    pytest.param(StubAppServer, {"failure": "eof"}, 0, r"\bstopped\b", id="crash"),
+    pytest.param(DiesBeforeTheTurn, {}, 0, r"\bstart\b", id="cold-start"),
+])
+def test_interrupted_run_explains_what_happened(process_type, process_options, stall_seconds, expected):
+    run = RunTaskExitTests()
+    try:
+        run.setUp()
+        run.options.update(task_timeout_seconds=30, task_stall_seconds=stall_seconds)
+        run.run_exchange(process_type(SESSION, **process_options))
+        task = run.task()
+        assert task["status"] == "failed"
+        public_text = " ".join(task[field] for field in ("summary", "details", "error")).lower()
+        run.assertRegex(public_text, expected)
+        for jargon in ("permission connection", "final response file", "returncode=", "1 minute"):
+            assert jargon not in public_text
+    finally:
+        run.doCleanups()
 
 
 if __name__ == "__main__":

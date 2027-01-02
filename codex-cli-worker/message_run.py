@@ -13,8 +13,9 @@ from typing import Any, Callable
 import policy as protected_policy
 import safety_block
 import tool_threads
+from approvals import CODEX_STOPPED
+from codex_host_parts import TRANSPORT_FAILURE_PREFIX
 from exchange_types import Cancelled, LaunchRefused, PhoneHolds, PreparedExchange
-from exchange_wait import stall_summary
 from turn_answer import answers_in_old_style, apply_status_calls, end_without_question, parse_final
 from uploads import left_out_note
 from worker_constants import (
@@ -34,6 +35,13 @@ EXCHANGE_UNCERTAIN = "The Codex exchange could not finish; " + RETRY_WARNING
 def exchange_failure_summary(error: Exception) -> str:
     """Show the retry warning without publishing arbitrary transport errors."""
     return EXCHANGE_UNCERTAIN if RETRY_WARNING in str(error) else EXCHANGE_FAILED
+
+
+def stalled_run_summary(stall_seconds: int) -> str:
+    """Describe the inactivity limit that stopped the run."""
+    unit = "second" if stall_seconds == 1 else "seconds"
+    return (f"Codex stopped responding for {stall_seconds} {unit}, so the run was stopped. "
+            "Send the request again, or continue the conversation.")
 
 
 def task_timeout_seconds(options: dict[str, Any]) -> int:
@@ -568,12 +576,15 @@ class MessageRun:
                 # A process of its own met the phone's hold, for example with warm_start off.
                 self._fail_phone_holds_chat(task_id, lifecycle_error)
                 return
+            if str(lifecycle_error).startswith(TRANSPORT_FAILURE_PREFIX):
+                self._write_task_log(task_id, "worker", self._redact(str(lifecycle_error)))
+                lifecycle_error = RuntimeError(CODEX_STOPPED)
             self._fail_task_launch(
                 task_id,
                 lifecycle_error,
                 session_id=session_holder.get("session_id") or session_id,
                 summary=exchange_failure_summary(lifecycle_error),
-                detail_prefix="Codex permission connection failed",
+                detail_prefix="Could not start the Codex run",
             )
             return
 
@@ -618,15 +629,17 @@ class MessageRun:
         elif stalled:
             final = {
                 "status": "failed",
-                "summary": stall_summary(stall_seconds),
-                "details": final.get("summary", ""),
+                "summary": stalled_run_summary(stall_seconds),
             }
         elif lifecycle_error is not None:
             reason = self._redact(str(lifecycle_error))
+            if reason.startswith(TRANSPORT_FAILURE_PREFIX):
+                reason = CODEX_STOPPED
             final["status"] = "failed"
             final["summary"] = exchange_failure_summary(lifecycle_error)
             final["question"] = ""
-            final["details"] = "\n\n".join(part for part in (str(final.get("details") or "").strip(), reason) if part)
+            answer_details = str(final.get("details") or "").strip() if final_file.exists() else ""
+            final["details"] = "\n\n".join(part for part in (answer_details, reason) if part)
         elif returncode != 0 and final.get("status") in {"completed", "needs_input"}:
             # A backstop, kept on purpose. The app server path does not reach it today: the session's
             # returncode stays non-zero only when it also sets an error (approvals.py, turn/completed and
@@ -634,7 +647,7 @@ class MessageRun:
             # ever reading as a finished answer if that changes.
             final["status"] = "failed"
             final["question"] = ""
-            reason = f"Codex exited with {returncode}."
+            reason = CODEX_STOPPED
             final["details"] = f"{reason} {final.get('details', '')}".strip()
 
         # What the notice tells: a scheduled run ends as completed, and its notice still names the question.

@@ -26,6 +26,7 @@ from approvals_parts import (COMMAND_APPROVAL, DISPLAY_LIMIT, EMPTY_FILE, FILE_A
 from approvals_parts import SESSION_DECISION, TOOL_CARDS, _elicitation_refusal  # noqa: F401 (used by the tests)
 from auto_review import AUTO_REVIEW_EVENTS, auto_review_event
 from codex_host import spawned_threads
+from codex_host_parts import TRANSPORT_FAILURE_PREFIX, ExchangeStartError
 from helper_activity import HelperTracker
 from turn_answer import ANSWER_MAX_LENGTH
 from worker_constants import PASSWORD_LABELS
@@ -50,6 +51,7 @@ QUESTION_CARDS = True
 STEER_REQUEST = "turn/steer"
 STEER_TAKES = ("model", "approvalPolicy", "approvalsReviewer", "sandboxPolicy")
 STEER_TIMEOUT = 30.0  # The wait mirrors codex_host.REPLY_TIMEOUT; no answer within it reads as unconfirmed.
+CODEX_STOPPED = "Codex stopped unexpectedly."
 STEER_LOST = "The chat stopped before the added text got an answer."
 STEER_NO_ANSWER = "No answer to the added text arrived."
 
@@ -255,9 +257,11 @@ class AppServerSession(SessionCards):
                 if self.finished.is_set():
                     break
             if not self.finished.is_set():
-                self.fail("Codex closed the permission connection before the exchange finished.")
+                self.fail(CODEX_STOPPED)
+        except ExchangeStartError as exc:
+            self.fail(str(exc))
         except Exception as exc:
-            self.fail(f"Codex permission connection failed: {exc}")
+            self.fail(f"{TRANSPORT_FAILURE_PREFIX}{exc}")
 
     def fail(self, message: str) -> None:
         """Record a redacted transport error and invalidate every outstanding request."""
@@ -619,7 +623,7 @@ class AppServerSession(SessionCards):
         if message.get("error"):
             if method == self._turn_method:
                 self._turn_requested = False  # Codex refused the turn, so no turn runs.
-            raise ValueError(f"{method}: {message['error'].get('message', 'request failed')}")
+            raise ExchangeStartError(str(message["error"].get("message") or "Codex refused to start the run."))
         result = message.get("result") or {}
         if method == "initialize":
             self._write({"method": "initialized"})
@@ -631,7 +635,7 @@ class AppServerSession(SessionCards):
             self.thread_id = result["thread"]["id"]
             expected = self.thread_params.get("threadId")
             if expected and self.thread_id != expected:
-                raise ValueError("Codex resumed a different conversation")
+                raise ExchangeStartError("Codex resumed a different conversation")
             self._named_thread()
             self.on_event({"type": "thread.started", "thread_id": self.thread_id})
             self._start_turn({**self.turn_params, "threadId": self.thread_id})
