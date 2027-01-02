@@ -158,13 +158,16 @@ function markdownHostName(address) {
  * host of its own, such as a Home Assistant screen or a target that stays text, add nothing.
  */
 function markdownOpenedHost(token, href) {
-  const label = markdownLinkLabel(token);
+  // A picture with no words inside a link shows its own address, so that address is what the link reads as.
+  const picture = (token.tokens || []).find((part) => part.type === "image");
+  // Characters that draw nothing, such as a zero-width space, must not hide an address from the check.
+  const label = (markdownLinkLabel(token) || picture?.href || "").replace(/\p{Cf}/gu, "");
   const hasScheme = markdownAddressScheme.test(label);
   if (/\s/.test(label) || (!hasScheme && !markdownBareAddress.test(label))) return "";
   const shown = markdownHostName(hasScheme ? label : `https://${label}`);
   const opened = markdownHostName(href);
-  // A label whose address cannot be read has no host to compare with, so it adds nothing.
-  return shown && shown !== opened ? opened : "";
+  // A label with an impossible port still reads as an address, so one that cannot be parsed counts as another host.
+  return shown !== opened ? opened : "";
 }
 /**
  * Return the download card for a link or image that points at a file the chat

@@ -42,8 +42,15 @@ CASES = [
     ("[Read the docs](https://example.com/docs)", "Read the docs", "https://example.com/docs", "_blank"),
     ("[open](https://example.com/)", "open", "https://example.com/", "_blank"),
     ("[1.5](https://example.com/)", "1.5", "https://example.com/", "_blank"),
-    # A label that looks like an address but cannot be read, such as a port no port can take, adds nothing.
-    ("[example.com:70000](https://example.com/a)", "example.com:70000", "https://example.com/a", "_blank"),
+    # A label that reads as an address but cannot be parsed, such as one with an impossible port, shows the host too.
+    ("[home-assistant.io:70000](https://example.com/a)",
+     "home-assistant.io:70000 (example.com)", "https://example.com/a", "_blank"),
+    # A character that draws nothing does not hide the address.
+    ("[home-assistant.io\u200b](https://example.com/a)",
+     "home-assistant.io\u200b (example.com)", "https://example.com/a", "_blank"),
+    # A picture with no words inside a link shows the address of the picture, and the link opens another.
+    ("[![](https://home-assistant.io/a.png)](https://example.com/a)",
+     "https://home-assistant.io/a.png (example.com)", "https://example.com/a", "_blank"),
     # A Home Assistant screen has no host of its own, and a target that is not safe stays text.
     ("[home-assistant.io](/config/devices/dashboard)",
      "home-assistant.io", "/config/devices/dashboard", "_top"),
