@@ -1,4 +1,5 @@
-"""The Remote Control host: Codex's three commands with a fake command and a fake clock. No Codex runs."""
+"""The Remote Control host: Codex's three commands with a fake command and a fake clock, and the page's join to a
+host that takes the connection and answers nothing. No Codex runs."""
 from __future__ import annotations
 
 import json
@@ -11,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -542,6 +544,159 @@ class PrivateFilesTests(unittest.TestCase):
                 found = any(part.match(pattern) for part in (path, *path.parents) if part.is_relative_to(data)
                             for pattern in patterns)
                 self.assertEqual(found, left_out)
+
+
+class SilentHostJoinTests(unittest.TestCase):
+    """The page's join to a host that takes the connection and answers no `initialize`, and to a host that ends the
+    line while a join runs: every failed join asks for one join again and not one more, and a break that no join
+    covers starts one."""
+
+    class Side:
+        """The host's side of one connection. It answers `initialize` when `answer` is on, and nothing at all
+        otherwise: a host that takes the connection and says nothing back."""
+
+        def __init__(self, answer: bool = False) -> None:
+            self._condition = threading.Condition()
+            self._frames: list[str | None] = []
+            self.answer, self.answered, self.closed = answer, False, False
+
+        def send(self, text: str) -> None:
+            with self._condition:
+                if self.closed:
+                    raise OSError("the connection is closed")
+                if self.answer:
+                    for line in text.split("\n"):
+                        if line.strip():
+                            request = json.loads(line)
+                            if request.get("method") == "initialize":
+                                self._frames.append(json.dumps({"id": request["id"], "result": {}}))
+                                self.answered = True
+                                self._condition.notify_all()
+
+        def recv(self) -> str | None:
+            with self._condition:
+                while not self._frames and not self.closed:
+                    self._condition.wait(0.02)
+                return self._frames.pop(0) if self._frames else None
+
+        def close(self) -> None:
+            with self._condition:
+                self.closed = True
+                self._condition.notify_all()
+
+    def host_on(self, sides: list, answer_from: int | None,
+                log: Callable[[str], None] | None = None) -> remote_host.SharedHost:
+        """A page host whose connector makes one connection per try. The connection at place `answer_from` of
+        `sides` and every one after it answer `initialize`; the ones before it say nothing. Each joins `sides`."""
+        def connector(_path: Path) -> remote_host.HostLine:
+            side = self.Side(answer=answer_from is not None and len(sides) >= answer_from)
+            sides.append(side)
+            return remote_host.HostLine(side)
+
+        return remote_host.SharedHost(Path("/kept/app-server-control/app-server-control.sock"), connector=connector,
+                                      lock=threading.RLock(), enabled=lambda: True, args=lambda: [], env=lambda: {},
+                                      fingerprint_rows=lambda: {"sign_in": "fixture"}, redact=lambda text: text,
+                                      log=log or (lambda _line: None), reply_timeout=0.2)
+
+    @staticmethod
+    def waiting() -> int:
+        """The threads that join the host again: one runs a join, and the others wait for that join to end."""
+        return sum(1 for thread in threading.enumerate()
+                   if thread.name == "shared-host-restart" and thread.is_alive())
+
+    @staticmethod
+    def started(seen: list) -> None:
+        """Remember every thread the host started to join again. Each lives long enough to be seen between two looks,
+        and the list holds it, so a number the host gives to another thread is still one thread."""
+        for thread in threading.enumerate():
+            if thread.name == "shared-host-restart" and not any(kept is thread for kept in seen):
+                seen.append(thread)
+
+    @staticmethod
+    def end(host: remote_host.SharedHost, sides: list) -> None:
+        """The page left: no thread joins the host again, and no side of it waits for a frame."""
+        host.leave()
+        host.close()  # It waits for the thread that joins again, so none is left running.
+        for side in list(sides):
+            side.close()
+        for thread in threading.enumerate():
+            if thread.name.startswith("shared-host-"):
+                thread.join(2)
+
+    def test_a_host_that_answers_no_hello_does_not_collect_waiting_threads(self):
+        # Each row: the case, the joins that have begun, and the threads the host started to join again.
+        rows = (("the first join fails and a second begins", 2, 2), ("four joins begin", 4, 4),
+                ("seven joins begin", 7, 7))
+        for label, joins, asked in rows:
+            with self.subTest(label=label):
+                sides, seen = [], []
+                host = self.host_on(sides, None)
+                self.addCleanup(self.end, host, sides)
+                self.assertFalse(host.join(), "a host that answers nothing gives the page no line")
+                # One thread waits for the host after that one failed join, and not two: the two tries of a join ask
+                # for one join again between them.
+                self.assertEqual(self.waiting(), 1, "the failed join left one thread that waits")
+                # Every join tries the socket twice, so every join adds two connections. Each of them asks for one
+                # join again and not one more, so the count stays where it is while the host stays silent. The look
+                # ends inside the last try of the last join, after the thread of that join was started.
+                deadline = time.monotonic() + 30
+                while len(sides) < joins * 2 and time.monotonic() < deadline:
+                    self.started(seen)
+                    time.sleep(0.005)
+                self.started(seen)
+                self.assertGreaterEqual(len(sides), joins * 2)
+                self.assertEqual(len(seen), asked, "one thread to join again per failed join")
+                self.assertLessEqual(self.waiting(), 2, "one join runs and one waits, never more")
+                self.end(host, sides)  # Before the next case, so its own threads are the only ones counted.
+
+    def test_a_join_that_came_up_and_then_broke_is_joined_again(self):
+        """A thread that joined and has ended does not keep the next join from starting."""
+        # Each row: the connections that say nothing before one that answers, and the connections after the end.
+        rows = (("the join came up at once", 0, 2), ("a failed join came up on its retry", 1, 3))
+        for label, silent, after in rows:
+            with self.subTest(label=label):
+                sides: list = []
+                host = self.host_on(sides, silent)
+                self.addCleanup(self.end, host, sides)
+                self.assertTrue(host.join(), "the page joined the host")
+                # A thread a failed join left waits for the lock that join holds, and ends once it is over; the join
+                # that came up at once left none.
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline and self.waiting():
+                    time.sleep(0.005)
+                self.assertEqual(self.waiting(), 0, "the thread that joined has ended")
+                self.assertTrue(sides[-1].answered, "the last connection is the one that answered")
+                sides[-1].close()  # The line ends, as the end of a shared connection does.
+                deadline = time.monotonic() + 20
+                while len(sides) < after and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                self.assertEqual(len(sides), after, "the page joined the host again")
+                self.end(host, sides)
+
+    def test_a_line_that_breaks_while_a_join_runs_is_joined_again(self):
+        """A break the reader sees while a join runs: the join that runs does not cover it, so another join starts
+        and the page gets its line back."""
+        sides: list = []
+        started, hold = threading.Event(), threading.Event()
+
+        def log(line: str) -> None:
+            """Hold the join where it is about to say the line is up, so the break lands while the join runs."""
+            if "the process started" in line:
+                started.set()
+                hold.wait(20)
+
+        host = self.host_on(sides, 2, log=log)
+        self.addCleanup(self.end, host, sides)
+        self.addCleanup(hold.set)  # Last in, first out: the join is let go before the page leaves.
+        self.assertFalse(host.join(), "the two silent connections give the page no line")
+        self.assertTrue(started.wait(20), "the join that runs brought the line up")
+        sides[2].close()  # The host ends the connection the join brought up, while the join still runs.
+        hold.set()
+        deadline = time.monotonic() + 10
+        while len(sides) < 4 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(len(sides), 4, "the page joined the host again after the break")
+        self.end(host, sides)
 
 
 class CommandRunnerTests(unittest.TestCase):

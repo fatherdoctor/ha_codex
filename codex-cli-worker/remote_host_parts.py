@@ -170,6 +170,7 @@ class SharedHost(codex_host.CodexHost):
         self.socket_path = remote_host.Path(socket_path)
         self.connector = connector or remote_host.HostLine.connect
         self._join_lock = remote_host.threading.Lock()
+        self._join_queue: set[Any] = set()  # The joins that wait for that lock; one of them joins the line next.
         self._leave = False  # The page left on purpose: the line stays closed and nothing joins again.
         self._early: list[tuple[Any, dict[str, Any]]] = []  # (session, notice) kept until the turn is identified.
         self._restart_due = False
@@ -334,13 +335,21 @@ class SharedHost(codex_host.CodexHost):
 
     def join(self) -> bool:
         """Whether the line is up; join the socket when it is not. A line the page left joins nothing again."""
-        with self._join_lock:  # A second caller waits until the first one has initialized the line.
+        waiting = object()  # This join's place in the queue of the joins that wait for the lock a join takes.
+        with self.lock:
+            self._join_queue.add(waiting)
+        try:
+            with self._join_lock:  # A second caller waits until the first one has initialized the line.
+                with self.lock:
+                    self._join_queue.discard(waiting)
+                    if self._closed or self._leave or not self.enabled():
+                        return False
+                    if self.process is not None:
+                        return True
+                return self._start({})
+        finally:
             with self.lock:
-                if self._closed or self._leave or not self.enabled():
-                    return False
-                if self.process is not None:
-                    return True
-            return self._start({})
+                self._join_queue.discard(waiting)
 
     def ready_for_message(self) -> bool:
         """Whether a new message may start here: never while a restart of the host is due, with or without a line.
@@ -349,7 +358,14 @@ class SharedHost(codex_host.CodexHost):
 
     def _crash(self, generation: int, reason: str) -> None:
         """A broken shared line fails the page's running exchanges and joins again, without charging the crash
-        budget of the worker's own process. A line the page closed on purpose stays closed."""
+        budget of the worker's own process. A line the page closed on purpose stays closed.
+
+        One join waits for the host at a time. A join that waits for the lock a join takes covers a break of the same
+        line: it sees the line down and joins it again. A join that runs does not cover one, for it may bring the line
+        up while the line ends under it, so a break it does not cover starts a join of its own. A host that takes the
+        connection and answers no `initialize` therefore leaves one join running and one waiting, and not one more
+        each time it stays silent.
+        """
         import remote_host
         with self.lock:
             if generation != self._generation or self.process is None or self._leave:
@@ -361,6 +377,8 @@ class SharedHost(codex_host.CodexHost):
         with self.lock:
             if self._closed or self._leave or not self.enabled():
                 return
+            if self._join_queue:
+                return  # A join waits for the lock a join takes already: it joins the line again.
             self.log("The shared connection ended; joining the host's socket again.")
             # join, not ready_for_message: the line comes back also while a restart of the host is due.
             self._restart_thread = remote_host.threading.Thread(target=self.join, daemon=True, name="shared-host-restart")
