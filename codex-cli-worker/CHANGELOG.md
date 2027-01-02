@@ -18,7 +18,7 @@ A test build of 0.8 for the maintainer. The changes since 0.8.0-beta.2 are liste
 - **Turn on the backup option in the update window**, so you can go back if you need to.
 - **Restart Home Assistant once after the update.**
 - **Coming from an older version?** Please also read the notes of [0.8.0-beta.2](https://github.com/fatherdoctor/ha_codex/releases/tag/v0.8.0-beta.2) and [0.8.0-beta.1](https://github.com/fatherdoctor/ha_codex/releases/tag/v0.8.0-beta.1).
-- Stored data: 0.7.1 can read what this version saves, with two exceptions. It drops a waiting message that has only files, and it does not show messages from your phone. To go back for sure, restore the backup.
+- Stored data: 0.7.1 can read what this version saves, with four exceptions. It drops a waiting message that has only files, and it does not show messages from your phone. It can send a waiting message again that **Send now** may already have delivered, and the message box can show the raw data of a saved draft. The last two are repaired after this beta: 0.7.1 then skips that waiting message, and the message box starts empty. To go back for sure, restore the backup.
 
 ### Repaired: long chats with Remote Control on
 
