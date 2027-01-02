@@ -201,5 +201,35 @@ class RepositoryChangelogTests(unittest.TestCase):
         self.assertEqual(lines[-1], notes.EARLIER_LINE)
 
 
+class RepositoryUpdateBlockTests(unittest.TestCase):
+    """The block "Updating from 0.7 to 0.8" names each change a user sees when coming from 0.7."""
+
+    # One table: each change a user can see, and the bold sentence a bullet of the block must hold for it.
+    CASES = (
+        # the change, the bold sentence the block must hold
+        ("the answer shows while Codex writes it", "**New: the answer shows while Codex writes it.**"),
+        ("Helpers with a Stop of their own", "**New: Helpers with a Stop of their own.**"),
+        ("Edit under a sent message", "**New: Edit under a message you sent.**"),
+        ("a draft stays when the browser closes", "**New: a draft stays when you close the browser.**"),
+        ("dropped files and phone messages in the page", "**New: dropped files and phone messages in the page.**"),
+        ("an app backup leaves out files attached to chats",
+         "**A restore does not bring back GitHub, SSH or the files attached to chats.**"),
+    )
+
+    def test_the_update_block_names_each_change(self) -> None:
+        text = (ROOT / notes.CHANGELOG).read_text(encoding="utf-8")
+        heading = "### Updating from 0.7 to 0.8"
+        self.assertIn(heading, text)
+        block = text.split(heading, 1)[1].split("\n## ", 1)[0]
+        bullets = [line for line in block.splitlines() if line.startswith("- ")]
+        for change, sentence in self.CASES:
+            with self.subTest(change):
+                # The bold sentence stands on a bullet of its own, and the script's own reader lifts it from the
+                # bullet the way join lifts it from a note, so a bullet that loses it or breaks the rule is red.
+                line = next((line for line in bullets if sentence in line), None)
+                self.assertIsNotNone(line, f"the block has no bullet with {sentence!r}")
+                self.assertEqual(notes.bold_sentence([line.removeprefix("- ")]), sentence)
+
+
 if __name__ == "__main__":
     unittest.main()
