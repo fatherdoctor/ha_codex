@@ -18,12 +18,14 @@ from exchange_wait import stall_summary
 from turn_answer import answers_in_old_style, apply_status_calls, end_without_question, parse_final
 from uploads import left_out_note
 from worker_constants import (
-    EMPTY_CONFIG_CHECK, PHONE_THREAD_HELD, SANDBOX_MISSING_SUMMARY, SNAPSHOT_FILE, WORKING_FILES,
+    DEFAULT_OPTIONS, EMPTY_CONFIG_CHECK, PHONE_THREAD_HELD, SANDBOX_MISSING_SUMMARY, SNAPSHOT_FILE, WORKING_FILES,
 )
 from worker_state import WorkerState
 
 
 RETRY_WARNING = "the message may have run, so check the chat's history before sending it again."
+# The shipped run time limit of one exchange, used when the saved option is no number.
+DEFAULT_TASK_TIMEOUT_SECONDS = DEFAULT_OPTIONS["task_timeout_seconds"]
 # The two summaries of an exchange whose connection failed; routes_chats_parts.py knows a lost turn by them.
 EXCHANGE_FAILED = "The Codex exchange could not finish."
 EXCHANGE_UNCERTAIN = "The Codex exchange could not finish; " + RETRY_WARNING
@@ -32,6 +34,21 @@ EXCHANGE_UNCERTAIN = "The Codex exchange could not finish; " + RETRY_WARNING
 def exchange_failure_summary(error: Exception) -> str:
     """Show the retry warning without publishing arbitrary transport errors."""
     return EXCHANGE_UNCERTAIN if RETRY_WARNING in str(error) else EXCHANGE_FAILED
+
+
+def task_timeout_seconds(options: dict[str, Any]) -> int:
+    """Return how long one exchange may run, in seconds.
+
+    A saved value that is no number (a hand-edited options.json) leaves the exchange on the shipped limit, so one
+    wrong option costs that setting and never fails every task. A value of no length (0, none, absent) does the same.
+    """
+    value = options.get("task_timeout_seconds")
+    if isinstance(value, bool) or not value:
+        return DEFAULT_TASK_TIMEOUT_SECONDS
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):  # OverflowError: Infinity or 1e999 in options.json
+        return DEFAULT_TASK_TIMEOUT_SECONDS
 
 
 class MessageRun:
@@ -498,7 +515,7 @@ class MessageRun:
             prepared = self._prepare_exchange(task_id, prompt, session_id, reply)
             args = self._start_launch(task_id)
             options_now = self._read_options()
-            timeout = int(options_now.get("task_timeout_seconds") or 3600)
+            timeout = task_timeout_seconds(options_now)
             stall_seconds = max(0, int(options_now.get("task_stall_seconds", 600) or 0))
             session_holder: dict[str, str] = {}
             # The turn's ask_owner and report_failure calls, read from the app server's events.
