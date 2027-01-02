@@ -7,8 +7,9 @@ import uuid
 from unittest.mock import patch
 
 from test_live_exchange import LiveCodex, LiveExchangeCase, server
-from test_codex_host import FakeSession
+from test_codex_host import FakeSession, ReleaseHookLock
 from test_shared_host import PAGE_TURN, THREAD, LockedConnection, SocketPeer, build_host
+from codex_host import HostError
 import remote_host_parts
 import worker_constants
 
@@ -142,6 +143,48 @@ class SharedFaultTests(LiveExchangeCase, unittest.TestCase):
         self.assertIn("message was not sent", task["summary"])
         self.assertFalse(self.started_alone)
         revive.assert_not_called()
+
+    def test_a_chat_that_starts_while_a_line_is_given_up_is_not_cut_off(self):
+        def join_shared_threads():
+            for thread in threading.enumerate():
+                if thread.name.startswith("shared-host-"):
+                    thread.join(5)
+
+        self.addCleanup(join_shared_threads)  # Last of all: the threads end after their host and their peers.
+
+        def connector(_path):
+            peer = SocketPeer()
+            self.addCleanup(peer.stop)
+            return peer.line
+
+        lock = ReleaseHookLock()
+        host = build_host(connector, lock=lock)
+        self.addCleanup(host.close)
+        self.assertTrue(host.join())
+        host.wake("other", {}, [])
+        other = FakeSession("other")
+        refused = []
+
+        def attach_now():
+            # The exchange of another chat arrives the moment the look at the working chats lets go of the lock.
+            try:
+                host.attach("other", other)
+                refused.append(False)
+            except HostError:
+                refused.append(True)
+
+        line = host.generation
+        lock.after_release = attach_now
+        dropped = host.drop_line(line, "no reply to the load of a chat")
+        self.assertEqual(refused, [dropped], "the exchange is refused before its turn, or its line is kept")
+        self.assertFalse(other.failed, "an exchange that attached is never failed by the other chat")
+        if dropped:
+            self.assertTrue(host.join())
+            host.wake("other", {}, [])
+            host.attach("other", other)
+            self.assertNotEqual(host.generation, line)
+        self.assertIs(host.chat("other").session, other)
+        host.detach("other")
 
     def test_a_load_on_a_silent_line_is_tried_once_more_and_a_turn_starts_at_most_once(self):
         """Each line waits as the WebSocket library does, so a close of a silent one must not wait for the host."""
