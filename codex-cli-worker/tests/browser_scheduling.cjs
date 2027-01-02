@@ -72,7 +72,15 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
         await editor.getByRole('button',{name:'Close schedule',exact:true}).click();
         await editor.waitFor({state:'hidden'});
       }
-      async function done() { await save.click(); await editor.waitFor({state:'hidden'}); }
+      /** Save from a chat: the editor stays open and confirms the save in place of the form, until Close. */
+      async function done() {
+        await save.click();
+        const close=editor.getByRole('button',{name:'Close',exact:true});
+        await close.waitFor({state:'visible'});
+        assert.equal(await page.locator('#schedule-form').isVisible(),false);
+        await close.click();
+        await editor.waitFor({state:'hidden'});
+      }
       async function openChat() {
         await page.evaluate(id=>selectChat(id),chatId);
         await page.waitForFunction(id=>state.id===id&&state.task&&!state.loading,chatId);
@@ -351,8 +359,7 @@ const TODAY_7 = seconds('2027-03-10T07:00:00-06:00'), TOMORROW_7 = seconds('2027
       await openFromTitle();
       await openMore();
       await page.locator('#schedule-name').fill('An older rename');
-      await save.click();
-      await editor.waitFor({state:'hidden'});
+      await done();
       assert.equal(schedules[0].name,'An older rename');
       assert.equal(schedules[0].enabled,true);
       // The list: a delete from before the newer change is refused, the row stays, and a fresh delete works.
