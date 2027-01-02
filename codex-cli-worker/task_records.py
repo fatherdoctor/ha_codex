@@ -32,6 +32,14 @@ from worker_constants import (
 )
 from worker_state import WorkerPaths, WorkerState
 
+# The summary of a turn that a restart cut off; routes_chats_parts.py knows a lost turn by it.
+RESTART_SUMMARY = "Worker restarted while this task was active."
+# A turn of the Remote Control host goes on without the worker. This field of such a turn says where its one result
+# event stands: it waits for the end of the turn on the host, or it went out as failed and the chat stays with that.
+RESTART_RESULT = "restart_result"
+RESULT_WAITING = "waiting"
+RESULT_FAILED = "failed"
+
 
 def file_hash(path: Path) -> str:
     """Return the SHA-256 hex digest of a file's content."""
@@ -218,6 +226,8 @@ class TaskRecords:
 
         A task that was active ends here, and its record and the result event of this start carry the time it
         stopped, since open_turn leaves the task level completed_at empty while a turn has not finished.
+        A turn that the Remote Control host knows can still finish there, so it is marked: its event waits
+        (MessageStop.report_interrupted_tasks). The mark is saved, so another restart does not lose the event.
 
         A task that waited for a permission decision no longer waits, so its notice
         is dismissed. A question still waits for its answer and keeps its notice.
@@ -233,12 +243,15 @@ class TaskRecords:
                 self.forget_secret_diffs(approvals)
                 secrets_forgotten = True
         if task.get("status") in {"queued", "running"}:
-            message = "Worker restarted while this task was active."
+            message = RESTART_SUMMARY
             # The turn ended here. It takes the time of its last saved update, or this start's time when the saved
             # record holds none, so neither the record nor the event of this start carries an empty completed_at.
             ended_at = str(task.get("updated_at") or self._utc_now())
             task_store.record_result(task, {"status": "failed", "summary": message, "error": message,
                                             "completed_at": ended_at}, ended_at)
+            turn = task_store.current_turn(task)
+            if turn is not None and turn.get("codex_turn_id") and not turn.get("joined_remote_turn"):
+                turn[RESTART_RESULT] = RESULT_WAITING
         if waited and not notices.task_waits_on_owner(task):
             self._dismiss_wait_notice_async(task_id)
         return secrets_forgotten
