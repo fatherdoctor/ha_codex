@@ -3,9 +3,14 @@
 ### Updating from 0.7 to 0.8
 
 - **Turn on the backup option in the update window.** Restoring that backup is the sure way back, but it also takes your chats and settings back to that moment.
-- **A restore does not bring back GitHub or SSH.** The app's backup settings leave out the GitHub sign-in and the SSH folder. After a restore, connect GitHub again and set up the SSH connections that Codex used again.
+- **A restore does not bring back GitHub, SSH or the files attached to chats.** The app's backup settings leave out the GitHub sign-in, the SSH folder and the files attached to your chats. After a restore, connect GitHub again, set up the SSH connections that Codex used again, and attach the files to your chats again.
 - **Restart Home Assistant once after the update.** The chat works before that, but the new **Disk space used** sensor comes only with the restart. If you installed the integration from the Marketplace, HACS, or by hand, update it there first.
 - **New: Send now.** While Codex answers, this button adds your text to the current answer instead of leaving it in the queue.
+- **New: the answer shows while Codex writes it.** The words of an answer appear in the chat as Codex writes them, and the full answer takes their place when it ends. An answer you stopped keeps the words written so far.
+- **New: Helpers with a Stop of their own.** When Codex starts helpers for a message, the Helpers group in the chat shows each helper with its state and its clock, and **Stop** on a row stops that one helper.
+- **New: Edit under a message you sent.** **Edit** puts the text of a message you sent back in the message box; the correction goes out as a new message, and the first message, its answer and the work already done stay.
+- **New: a draft stays when you close the browser.** An unsent draft of a chat comes back when you open the chat again, also after the browser was closed.
+- **New: drop files on the message box, and see your phone's messages.** You can drag a file onto the message box, and you can send files without a text. A message you send from the ChatGPT app in one of this page's chats shows in that chat, marked **Remote Control**.
 - **Coming from 0.7.0?** Read the notes of 0.7.1 too, under **Earlier versions** below. What these notes say about going back is about 0.7.1; from 0.7.0, count on the backup only.
 - Stored data: 0.7.1 can read what 0.8 saves, with these exceptions. It drops a waiting message that has only files, and it does not show messages from your phone. It does not show or send a waiting message that **Send now** may already have delivered. The message box starts empty; a draft typed in 0.8 comes back when you update again in the same browser.
 

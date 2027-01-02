@@ -201,5 +201,34 @@ class RepositoryChangelogTests(unittest.TestCase):
         self.assertEqual(lines[-1], notes.EARLIER_LINE)
 
 
+class RepositoryUpdateBlockTests(unittest.TestCase):
+    """The block "Updating from 0.7 to 0.8" names each change a user sees when coming from 0.7."""
+
+    # One table: each change a user can see, and the words that one bold sentence of the block holds for it. The
+    # sentence itself may be worded anew.
+    CASES = (
+        ("the answer shows while Codex writes it", ("answer", "while", "writes")),
+        ("Helpers with a Stop of their own", ("helper", "stop")),
+        ("Edit under a sent message", ("edit", "message", "sent")),
+        ("a draft stays when the browser closes", ("draft", "browser")),
+        ("files dropped on the message box", ("drop", "files")),
+        ("phone messages in the page", ("phone", "messages")),
+        ("an app backup leaves out files attached to chats", ("restore", "not", "files", "chats")),
+    )
+
+    def test_the_update_block_names_each_change(self) -> None:
+        text = (ROOT / notes.CHANGELOG).read_text(encoding="utf-8")
+        heading = "### Updating from 0.7 to 0.8"
+        self.assertIn(heading, text)
+        block = text.split(heading, 1)[1].split("\n## ", 1)[0]
+        bullets = [line.removeprefix("- ") for line in block.splitlines() if line.startswith("- ")]
+        # The script's own reader takes the bold sentence, so a bullet that does not start with one does not count.
+        sentences = [(notes.bold_sentence([bullet]) or "").lower() for bullet in bullets]
+        for change, words in self.CASES:
+            with self.subTest(change):
+                self.assertTrue(any(all(word in sentence for word in words) for sentence in sentences),
+                                f"no bold sentence of the block holds all of {words}")
+
+
 if __name__ == "__main__":
     unittest.main()
