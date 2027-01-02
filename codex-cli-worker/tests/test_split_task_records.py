@@ -268,7 +268,7 @@ class LegacyRecordAndSnapshotTests(unittest.TestCase):
 
 
 class InterruptedTaskTests(unittest.TestCase):
-    """A start of the app reports each task that the restart cut off, once."""
+    """A start of the app reports each task that the restart cut off, once, and says when it ended."""
 
     def setUp(self):
         """Give the worker its own folders, no tasks, and no wait between two tries of an event."""
@@ -294,18 +294,28 @@ class InterruptedTaskTests(unittest.TestCase):
                     thread.join(timeout=10)
                     self.assertFalse(thread.is_alive())
 
-    def save(self, name, status, *, index_only=False):
-        """Save one task as an earlier run left it, in its own file or in the index only; return its turn's id."""
+    def save(self, name, status, *, index_only=False, completed_at=None, updated_at=None):
+        """Save one task as an earlier run left it, in its own file or in the index only; return its turn's id.
+
+        `completed_at` and `updated_at` join the saved record when given, and `completed_at` also joins its turn.
+        A field left out holds no key; one saved with "" is the empty time open_turn leaves at the task level.
+        """
         turn_id = uuid.uuid4().hex
         task = {"task_id": name, "status": status, "summary": "", "current_turn_id": turn_id}
+        for field, value in (("completed_at", completed_at), ("updated_at", updated_at)):
+            if value is not None:
+                task[field] = value
         if index_only:
             server.paths.task_state_file.parent.mkdir(parents=True, exist_ok=True)
             server.paths.task_state_file.write_text(json.dumps({name: task}), encoding="utf-8")
         else:
             folder = server.get_task_dir(name)
             folder.mkdir(parents=True)
+            turn = {"turn_id": turn_id, "status": status}
+            if completed_at is not None:
+                turn["completed_at"] = completed_at
             (folder / "task.json").write_text(json.dumps(
-                {**task, "prompt": "Check the porch", "turns": [{"turn_id": turn_id, "status": status}]}), encoding="utf-8")
+                {**task, "prompt": "Check the porch", "turns": [turn]}), encoding="utf-8")
         return turn_id
 
     def test_a_start_sends_one_failed_event_for_each_task_that_was_cut_off(self):
@@ -340,6 +350,94 @@ class InterruptedTaskTests(unittest.TestCase):
         with patch("builtins.print") as printed:
             self.start(lambda _event, _data: (False, "no answer"))
         self.assertTrue(any("porch" in str(line) and "no answer" in str(line) for line in printed.call_args_list))
+
+    def test_a_cut_task_says_when_it_ended_in_its_record_and_in_its_event(self):
+        """One start loads every saved chat of the table; the event it sends and the record it leaves say when it ended.
+
+        A chat the restart cut off ends there: it takes the time of its last saved update, or the time of this start
+        when it saved none, in its own record and in its event, and in its turn too when it holds one, since a chat
+        saved in the index alone holds no turns. A time the record already held is not kept, since a turn that was
+        still working has no end of its own. A chat that had ended keeps the time it saved, and one that waits for
+        its answer keeps none.
+        """
+        saved_at = "2026-03-04T04:05:06+00:00"  # The time an earlier run last saved for this chat.
+        cut_at = "2026-03-04T05:06:07+00:00"    # What this start answers as now, for a chat that saved no time.
+        held_at = "2026-03-04T03:04:05+00:00"   # An end time a record of a chat that was still working holds.
+        # name, saved status, index only, saved completed_at, saved updated_at, one event, status after, time after
+        # The chat saved in the index comes last, since save() writes that one chat into the index file.
+        rows = (
+            ("cut while running", "running", False, "", saved_at, True, "failed", saved_at),
+            ("cut while queued", "queued", False, None, None, True, "failed", cut_at),
+            ("cut with a time of its own", "running", False, held_at, saved_at, True, "failed", saved_at),
+            ("ended before the restart", "completed", False, saved_at, saved_at, False, "completed", saved_at),
+            ("waiting for its answer", "waiting_for_input", False, "", saved_at, False, "waiting_for_input", ""),
+            ("cut in the index only", "running", True, None, None, True, "failed", cut_at),
+        )
+        for name, status, index_only, completed, updated, _sent, _after, _time in rows:
+            self.save(name, status, index_only=index_only, completed_at=completed, updated_at=updated)
+        events: list[tuple[str, str, str]] = []
+
+        def send(_event, data):
+            events.append((data["task_id"], data["status"], data["completed_at"]))
+            return True, "ok"
+
+        with patch.object(server, "utc_now", return_value=cut_at):
+            self.start(send)
+        # The index holds every chat of this start, and keeps the fields that say when a chat ended.
+        index = json.loads(server.paths.task_state_file.read_text(encoding="utf-8"))
+        for name, _status, index_only, completed, _updated, sent, status, ended in rows:
+            with self.subTest(name):
+                task = server.state.tasks[name]
+                self.assertEqual((task.get("status"), task.get("completed_at")), (status, ended),
+                                 f"{name}: the record must say when the chat ended")
+                self.assertEqual([event for event in events if event[0] == name],
+                                 [(name, "failed", ended)] if sent else [],
+                                 f"{name}: the event of this start must carry the time the chat ended")
+                self.assertEqual((index[name].get("status"), index[name].get("completed_at")), (status, ended),
+                                 f"{name}: the task index must say when the chat ended")
+                if index_only:
+                    continue  # The index holds no turns, so no turn of this chat can carry the time.
+                saved_task = json.loads((server.get_task_dir(name) / "task.json").read_text(encoding="utf-8"))
+                self.assertEqual((saved_task.get("status"), saved_task.get("completed_at")), (status, ended),
+                                 f"{name}: the saved record must say when the chat ended")
+                self.assertEqual(saved_task["turns"][-1]["completed_at"], ended if sent else completed,
+                                 f"{name}: the turn must carry the time of its exchange")
+
+
+class RestoreCutTaskTests(unittest.TestCase):
+    """restore_saved_task on its own: what a saved record holds after a start has read it."""
+
+    def test_a_cut_chat_ends_with_a_time_and_the_others_keep_theirs(self):
+        """The method itself, on the records of the table, with a clock of its own and no start around it.
+
+        A chat that was queued or running ends here and takes the time of its last saved update, or the time the
+        clock answers when the record saved none, in the record and in its turn. The other two keep what they saved:
+        a chat that ended holds its own time, and one that waits for its answer holds none.
+        """
+        saved_at = "2026-03-04T04:05:06+00:00"  # The time the chat's last saved update carried.
+        start_at = "2026-03-04T05:06:07+00:00"  # What the clock answers now, for a record that saved no time.
+        # name, saved status, saved completed_at, saved updated_at, status after, time after
+        rows = (
+            ("running", "running", "", saved_at, "failed", saved_at),
+            ("queued with no time", "queued", None, None, "failed", start_at),
+            ("waiting for its answer", "waiting_for_input", "", saved_at, "waiting_for_input", ""),
+            ("already ended", "completed", saved_at, saved_at, "completed", saved_at),
+        )
+        with patch.object(server, "utc_now", return_value=start_at):
+            for name, status, completed, updated, after, ended in rows:
+                with self.subTest(name):
+                    task = {"task_id": name, "status": status, "current_turn_id": "t",
+                            "turns": [{"turn_id": "t", "status": status}]}
+                    for field, value in (("completed_at", completed), ("updated_at", updated)):
+                        if value is not None:
+                            task[field] = value
+                            if field == "completed_at":
+                                task["turns"][0][field] = value
+                    server.restore_saved_task(name, task)
+                    self.assertEqual((task["status"], task.get("completed_at")), (after, ended),
+                                     f"{name}: the record must say when the chat ended")
+                    self.assertEqual(task["turns"][0].get("completed_at"), ended,
+                                     f"{name}: the turn must carry the time of its exchange")
 
 
 if __name__ == "__main__":

@@ -216,6 +216,9 @@ class TaskRecords:
     def restore_saved_task(self, task_id: str, task: dict[str, Any]) -> bool:
         """Restore a saved task after a restart: its prompts expire and a task that was active has failed.
 
+        A task that was active ends here, and its record and the result event of this start carry the time it
+        stopped, since open_turn leaves the task level completed_at empty while a turn has not finished.
+
         A task that waited for a permission decision no longer waits, so its notice
         is dismissed. A question still waits for its answer and keeps its notice.
         An expired card keeps no changed lines of a secret file. Returns whether such
@@ -231,8 +234,11 @@ class TaskRecords:
                 secrets_forgotten = True
         if task.get("status") in {"queued", "running"}:
             message = "Worker restarted while this task was active."
-            task_store.record_result(task, {"status": "failed", "summary": message, "error": message},
-                                     str(task.get("updated_at") or self._utc_now()))
+            # The turn ended here. It takes the time of its last saved update, or this start's time when the saved
+            # record holds none, so neither the record nor the event of this start carries an empty completed_at.
+            ended_at = str(task.get("updated_at") or self._utc_now())
+            task_store.record_result(task, {"status": "failed", "summary": message, "error": message,
+                                            "completed_at": ended_at}, ended_at)
         if waited and not notices.task_waits_on_owner(task):
             self._dismiss_wait_notice_async(task_id)
         return secrets_forgotten
