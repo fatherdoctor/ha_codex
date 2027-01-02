@@ -29,6 +29,8 @@ DEFAULT_TASK_TIMEOUT_SECONDS = DEFAULT_OPTIONS["task_timeout_seconds"]
 # The two summaries of an exchange whose connection failed; routes_chats_parts.py knows a lost turn by them.
 EXCHANGE_FAILED = "The Codex exchange could not finish."
 EXCHANGE_UNCERTAIN = "The Codex exchange could not finish; " + RETRY_WARNING
+# Stands before the reason of a failed run, in the chat's details and in the task log (whose end the chat can show).
+FAILURE_PREFIX = "What happened"
 
 
 def exchange_failure_summary(error: Exception) -> str:
@@ -573,7 +575,7 @@ class MessageRun:
                 lifecycle_error,
                 session_id=session_holder.get("session_id") or session_id,
                 summary=exchange_failure_summary(lifecycle_error),
-                detail_prefix="Codex permission connection failed",
+                detail_prefix=FAILURE_PREFIX,
             )
             return
 
@@ -583,7 +585,7 @@ class MessageRun:
             # and backup path even when its transport fails.
             returncode = 1
             if not safety_blocked:
-                self._write_task_log(task_id, "worker", f"Codex permission connection failed: {lifecycle_error}")
+                self._write_task_log(task_id, "worker", f"{FAILURE_PREFIX}: {lifecycle_error}")
         final, codex_failure = apply_status_calls(
             parse_final(final_file, returncode, old_style=old_style), status_calls)
         self._start_phase(task_id, "review", "Checking the changes")

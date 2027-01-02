@@ -236,7 +236,8 @@ class RunTaskExitTests(unittest.TestCase):
         self.assertIn("Invented upstream failure", task["error"])
         # A started turn may have left copies: the step after it still runs.
         self.assertTrue(self.reviewed())
-        self.assertIn("worker: Codex permission connection failed: ", self.log())
+        self.assertIn("worker: What happened: Invented upstream failure", self.log())
+        self.assertNotIn("permission connection", task["details"])
 
     def test_codex_that_cannot_start_is_failed_with_no_review(self):
         with patch.object(server.subprocess, "Popen", side_effect=OSError("invented: no such file")), \
@@ -276,8 +277,9 @@ class RunTaskExitTests(unittest.TestCase):
         self.assertEqual([request.get("method") for request in process.requests], ["initialize"])
         task = self.assert_finished_failed("The Codex exchange could not finish.")
         self.assertIsNone(task["returncode"])
-        self.assertIn("Codex permission connection failed: ", task["details"])
-        self.assertIn("worker: Codex permission connection failed: ", self.log())
+        self.assertIn("What happened: Codex stopped", task["details"])
+        self.assertNotIn("permission connection", task["details"])
+        self.assertIn("worker: What happened: Codex stopped", self.log())
         # No turn ran, so there is nothing to tidy.
         self.assertFalse(self.reviewed())
 

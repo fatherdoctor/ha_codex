@@ -449,7 +449,7 @@ class ApprovalRunTests(unittest.TestCase):
         self.assertEqual((task["validation_errors"], task["recovery_files"]), ([], []))
         backup = server.get_run_dir("task") / server.BACKUP_DIR / "configuration.yaml"
         self.assertEqual(backup.read_text(encoding="utf-8"), original)
-        expected = {"failed": "Model stopped after editing", "eof": "closed the permission connection",
+        expected = {"failed": "Model stopped after editing", "eof": "Codex stopped before it finished",
                     "no-final": "without a final answer"}[failure]
         self.assertIn(expected, task["details"])
         self.assertIn(expected, task["error"])
