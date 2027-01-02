@@ -38,6 +38,15 @@ def exchange_failure_summary(error: Exception) -> str:
     return EXCHANGE_UNCERTAIN if RETRY_WARNING in str(error) else EXCHANGE_FAILED
 
 
+def stalled_run_summary(stall_seconds: int) -> str:
+    """Say how long Codex was silent: in minutes for a limit of whole minutes, else in seconds, never rounded."""
+    if stall_seconds % 60 == 0:
+        return stall_summary(stall_seconds)
+    unit = "second" if stall_seconds == 1 else "seconds"
+    return (f"Codex stopped responding for {stall_seconds} {unit}, so the task was stopped. "
+            "The network may have dropped. Send the request again, or continue the conversation.")
+
+
 def task_timeout_seconds(options: dict[str, Any]) -> int:
     """Return how long one exchange may run, in seconds.
 
@@ -620,7 +629,7 @@ class MessageRun:
         elif stalled:
             final = {
                 "status": "failed",
-                "summary": stall_summary(stall_seconds),
+                "summary": stalled_run_summary(stall_seconds),
                 "details": final.get("summary", ""),
             }
         elif lifecycle_error is not None:

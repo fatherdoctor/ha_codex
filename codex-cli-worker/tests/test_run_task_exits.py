@@ -15,6 +15,7 @@ from unittest.mock import patch
 from app_server_fixture import StubAppServer
 import test_backups
 from test_server import server
+from message_run import stalled_run_summary  # After test_server, which puts the worker folder on sys.path.
 from worker_constants import SANDBOX_MISSING_SUMMARY
 
 SESSION = "019fc242-910a-7c92-a17d-54c014e19fc4"
@@ -387,10 +388,16 @@ class RunTaskExitTests(unittest.TestCase):
         self.options.update(task_timeout_seconds=30, task_stall_seconds=1)
         process = StubAppServer(SESSION, ANSWER, hold=True)
         self.run_exchange(process)
-        task = self.assert_finished_failed(server.stall_summary(1))
-        self.assertEqual(task["error"], server.stall_summary(1))
+        task = self.assert_finished_failed(stalled_run_summary(1))
+        self.assertEqual(task["error"], stalled_run_summary(1))
+        self.assertIn("1 second,", task["summary"])
         self.assertTrue(process.closed)
         self.assertIn("worker: No activity from Codex for 1 seconds; stopping the task.", self.log())
+
+    def test_a_stall_names_the_real_length_of_the_silence(self):
+        for limit, length in ((6, "6 seconds"), (60, "1 minute"), (90, "90 seconds"), (600, "10 minutes")):
+            with self.subTest(limit=limit):
+                self.assertIn(f" {length},", stalled_run_summary(limit))
 
     # -- refused ----------------------------------------------------------------------------------------------
 
