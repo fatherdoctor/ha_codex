@@ -1,4 +1,5 @@
-"""Synthetic account metadata, never an account or a model call."""
+"""Synthetic values only, never an account or a model call: the Codex account state, and what the door tells a page
+whose Home Assistant cannot be reached."""
 import unittest
 import sys
 from pathlib import Path
@@ -309,3 +310,81 @@ class RunTaskSignInRecoveryTests(unittest.TestCase):
                 task, access = self.exercise_turn(status, protocol)
                 self.assertEqual(task['status'], expected)
                 self.assertTrue(access['needs_sign_in'])
+
+
+class UnreachableHomeAssistantTests(unittest.TestCase):
+    """A Home Assistant that cannot be reached is not blamed on how the page was opened.
+
+    Every click on a permission card and every /schedules request names the person through server.ingress_admin, and
+    each of those routes answers 403 with the sentence it returns. With a cold administrator cache and Home Assistant
+    away, the look-up gets no answer, and the person is still refused: nobody is let in on an identity the worker
+    could not check.
+
+    tests/test_plain_failures.py already spells the sentence out per failure. What this adds beside it is the rest of
+    the promise: that sentence carries no advice about how the page was opened, the failed look-up leaves nothing in
+    the administrator cache, and the same click once Home Assistant answers again goes through. Every value here is
+    invented.
+    """
+
+    ADMIN_ID = 'a' * 32
+    CREDENTIAL = 'x' * 40
+    ADMIN = {'id': ADMIN_ID, 'name': 'Rivet', 'is_active': True, 'group_ids': ['system-admin']}
+    INGRESS = {'X-Ingress-Path': '/api/hassio_ingress/synthetic', 'X-Remote-User-Id': ADMIN_ID}
+    # None of these words belongs in that sentence: the person did open the page through Home Assistant, and
+    # reopening it cannot bring a Home Assistant that is away back.
+    BLAMES_THE_PAGE = r'(?i)reopen|open codex through|could not verify'
+
+    def probe_client(self):
+        """A bare app with one route that answers as a route of the worker does."""
+        from flask import Flask, jsonify
+        from test_server import server
+
+        app = Flask(__name__)
+
+        @app.get('/probe')
+        def probe():
+            admin, refusal = server.ingress_admin('answer permission requests')
+            if admin is None:
+                return jsonify({'ok': False, 'error': refusal}), 403
+            return jsonify({'ok': True, 'admin': admin})
+
+        return app.test_client()
+
+    def test_a_home_assistant_that_cannot_be_reached_is_not_blamed_on_the_page(self):
+        """One cold-cache click per way Home Assistant can be away, then the same click once it answers."""
+        from unittest.mock import patch
+        from test_server import server
+        import ha_client
+        from request_access import HOME_ASSISTANT_UNANSWERING
+
+        # One row for each way the look-up can get no answer at all. A session that answers with a fault is a
+        # different case, and tests/test_plain_failures.py spells out both sides of it.
+        cases = (
+            ('Home Assistant is restarting', ConnectionRefusedError('connection refused')),
+            ('the proxy answers 502', Exception('HTTP 502 from the proxy')),
+            ('the read runs out of time', TimeoutError('the read timed out')),
+            ('the session reaches its deadline', ha_client.WsError('timeout')),
+            ('the session breaks while it reads', ConnectionResetError('the session broke')),
+        )
+        proxy = {'REMOTE_ADDR': server.INGRESS_PROXY_IP}
+        client = self.probe_client()
+        for label, failure in cases:
+            with self.subTest(click=label), \
+                    patch.object(server, 'ha_token', return_value=self.CREDENTIAL), \
+                    patch.object(server.state, 'admin_cache', {}), \
+                    patch.object(ha_client, 'ws', side_effect=failure):
+                answer = client.get('/probe', headers=self.INGRESS, environ_overrides=proxy)
+                error = answer.get_json()['error']
+                self.assertEqual(answer.status_code, 403, f'{label}: the request is still refused')
+                self.assertEqual(error, HOME_ASSISTANT_UNANSWERING, label)
+                self.assertNotRegex(HOME_ASSISTANT_UNANSWERING, self.BLAMES_THE_PAGE, label)
+                self.assertNotIn(self.ADMIN_ID, server.state.admin_cache,
+                                 f'{label}: an identity that was never checked is not kept')
+            # The look-up reads the first result of the session, so the answer is a list holding the user list.
+            with self.subTest(click=label + ', then Home Assistant answers'), \
+                    patch.object(server, 'ha_token', return_value=self.CREDENTIAL), \
+                    patch.object(server.state, 'admin_cache', {}), \
+                    patch.object(ha_client, 'ws', return_value=[[self.ADMIN]]):
+                healed = client.get('/probe', headers=self.INGRESS, environ_overrides=proxy)
+                self.assertEqual(healed.status_code, 200, label)
+                self.assertEqual(healed.get_json()['admin'], {'user_id': self.ADMIN_ID, 'name': 'Rivet'}, label)
