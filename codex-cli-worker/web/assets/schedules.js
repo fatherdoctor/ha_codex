@@ -240,9 +240,8 @@
     if (kind === "cron")
       return `Numeric minute hour day month weekday in ${zone || "Home Assistant time"}. Missing clock-change minutes are skipped; repeated minutes run once, at the first occurrence.`;
     const counted = "Use a whole number, at least 1. It counts from the time you save.";
-    // A day where the clocks go back is 25 hours long, so only a day of 24 hours keeps an hourly schedule inside the limit.
     return kind === "minutes"
-      ? `${counted} A schedule runs at most 24 times a day: 60, which is every hour, is the shortest interval that stays inside that on a day of 24 hours, and a shorter one reaches those 24 runs sooner, so the list then says Daily limit reached until the next day.`
+      ? `${counted} On a 24-hour day, every 60 minutes fits within the 24-run limit. With a shorter interval, the schedule pauses after its 24th run and runs again the next day.`
       : counted;
   }
   /** Show only the fields of the timing in use. */

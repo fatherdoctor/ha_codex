@@ -457,7 +457,7 @@ other people before adding them, because Codex follows what they say.
 
 Open a chat's **⋯** menu — the button in the chat's title row, or a long press on the chat in the list, because the
 list hides that button on a phone — then choose **Schedule**. In a chat that already has a schedule, **Schedule**
-opens that one, so you change it instead of making a second one. Describe what it should do, choose **Every day**,
+opens that schedule for editing. Describe what it should do, choose **Every day**,
 **Weekdays**, **Every week**, or **Once** with a time, and tap **Done**. **More options** adds **Every N minutes**,
 **Every N hours**, **Cron line**, and **Runs in** > **A new chat each run**. Every saved schedule is listed under
 **Settings** > **Scheduled runs**.
