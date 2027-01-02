@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 import task_store
+from task_records import RESTART_RESULT, RESULT_FAILED, RESULT_WAITING
 from worker_constants import (
-    CANCELLABLE_TASK_STATUSES, CANCELLED_TASK_SUMMARY, EMPTY_CONFIG_CHECK, PHONE_HAS_CHAT,
+    CANCELLABLE_TASK_STATUSES, CANCELLED_TASK_SUMMARY, DEFAULT_OPTIONS, EMPTY_CONFIG_CHECK, PHONE_HAS_CHAT,
     SIGN_IN_LOG_STREAMS, TASK_LOG_LINE_RE,
 )
 from worker_state import WorkerState
@@ -21,11 +22,17 @@ from worker_state import WorkerState
 # How often, and how many seconds apart, the events of tasks cut off by a restart are tried: under a minute of waits.
 START_EVENT_ATTEMPTS = 6
 START_EVENT_RETRY_SECONDS = 10
+# A turn that a restart cut off can go on in the Remote Control host, and its event waits for that end. The turn is
+# looked at every LOST_TURN_POLL_SECONDS. The event says failed after LOST_TURN_SILENT_SECONDS without work on the
+# host (one that starts again needs some minutes), and after LOST_TURN_LIMIT_SECONDS in any case.
+LOST_TURN_POLL_SECONDS = 5
+LOST_TURN_SILENT_SECONDS = 600
+LOST_TURN_LIMIT_SECONDS = DEFAULT_OPTIONS["task_timeout_seconds"]
 
 
 def end_event(task_id: str, turn_id: str, status: str, summary: str, *, details: str = "", rc: int | None = None,
               session_id: str = "", completed_at: str = "") -> dict[str, Any]:
-    """Return the codex_cli_task_result data of a task that ended without an answer from Codex.
+    """Return the codex_cli_task_result data of a task whose end did not come through message_run.py.
 
     It has every key of the event that message_run.py sends after an answer.
     """
@@ -235,22 +242,114 @@ class MessageStop:
 
         The events are made now, so a message that starts next in the same chat does not change them. They are sent
         on a thread of their own, because Home Assistant may not answer yet and the start must not wait for it.
+
+        A turn that can still finish on the Remote Control host is marked as waiting (restore_saved_task). Its event
+        is sent later, from another thread, with the result the chat shows then (_send_lost_turns). An earlier start
+        can have left such a turn too, also one that is no longer the last of its chat.
         """
         events = []
+        waiting: dict[tuple[str, str], dict[str, Any]] = {}
         with self._state.lock:
+            for task_id, task in self._state.tasks.items():
+                for turn in task.get("turns") or []:
+                    if turn.get(RESTART_RESULT) == RESULT_WAITING:
+                        turn_id = str(turn.get("turn_id") or "")
+                        waiting[task_id, turn_id] = self._failed_event(task_id, turn_id, task, turn)
             for task_id in task_ids:
                 task = self._state.tasks.get(task_id)
                 if task is not None:
-                    events.append(end_event(
-                        task_id, str(task.get("current_turn_id") or ""), "failed", str(task.get("summary") or ""),
-                        details=str(task.get("details") or ""), rc=task.get("returncode"),
-                        session_id=str(task.get("session_id") or ""),
-                        completed_at=str(task.get("completed_at") or "")))
+                    turn_id = str(task.get("current_turn_id") or "")
+                    if (task_id, turn_id) not in waiting:
+                        events.append(self._failed_event(task_id, turn_id, task, task))
+        if waiting:
+            threading.Thread(target=self._send_lost_turns, args=(waiting,), daemon=True, name="lost-turns").start()
         if not events:
             return None
         thread = threading.Thread(target=self._send_start_events, args=(events,), daemon=True, name="start-events")
         thread.start()
         return thread
+
+    @staticmethod
+    def _failed_event(task_id: str, turn_id: str, task: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+        """Return the failed event of a turn that a restart cut off; record holds its result, the task or the turn."""
+        return end_event(task_id, turn_id, "failed", str(record.get("summary") or ""),
+                         details=str(record.get("details") or ""), rc=record.get("returncode"),
+                         session_id=str(task.get("session_id") or ""),
+                         completed_at=str(record.get("completed_at") or ""))
+
+    def _send_lost_turns(self, waiting: dict[tuple[str, str], dict[str, Any]]) -> None:
+        """Send the one event of each waiting turn once the host ended it, or as failed when that takes too long.
+
+        waiting holds the failed event of each turn by its task and turn id. The result is saved before its event
+        goes out, so the next start does not send it again; a save that fails is tried again on the next look.
+        """
+        begun = time.monotonic()
+        worked = dict.fromkeys(waiting, begun)  # When the host last showed work on the turn.
+        while True:
+            ready = []
+            for key, failed in list(waiting.items()):
+                with self._state.lock:
+                    ended, working, answer = self._lost_turn_locked(key[0], key[1])
+                    now = time.monotonic()
+                    if working:
+                        worked[key] = now
+                    late = (now - begun >= LOST_TURN_LIMIT_SECONDS
+                            or now - worked[key] >= LOST_TURN_SILENT_SECONDS)
+                    if not ended and not late:
+                        continue
+                    try:
+                        ready.append(self._settle_lost_turn_locked(key[0], key[1], failed, answer))
+                    except OSError as exc:
+                        print(f"Could not save the result of interrupted task {key[0]}: {self._redact(str(exc))}",
+                              flush=True)
+                        continue
+                del waiting[key]
+            if ready:
+                self._send_start_events(ready)
+            if not waiting:
+                return
+            time.sleep(LOST_TURN_POLL_SECONDS)
+
+    def _lost_turn_locked(self, task_id: str, turn_id: str) -> tuple[bool, bool, dict[str, Any] | None]:
+        """Return (ended, working, answer) of a turn on the host; a chat that was deleted has ended without one."""
+        shared = getattr(self._state, "shared_chat_turns", None)  # Set by SharedChatTurns when the worker has one.
+        if shared is None or task_id not in self._state.tasks:
+            return True, False, None
+        return shared.lost_turn_locked(task_id, turn_id)
+
+    def _settle_lost_turn_locked(
+        self, task_id: str, turn_id: str, failed: dict[str, Any], answer: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Save the final result of a turn that waited, and return its event; raise OSError when it cannot be saved.
+
+        With an answer, the turn and, while it is the chat's last one, the chat are completed. Without one the turn
+        stays failed, also when the host finishes it later.
+        """
+        task = self._state.tasks.get(task_id)
+        turns = task_store.task_turns(task) if task is not None else []
+        turn = next((turn for turn in turns if turn.get("turn_id") == turn_id), None)
+        if task is None or turn is None:
+            return failed  # The chat was deleted while its event waited.
+        fields: dict[str, Any] = {"turns": turns}
+        event = failed
+        if answer is None:
+            turn[RESTART_RESULT] = RESULT_FAILED
+        else:
+            result = {**answer, "returncode": 0, "completed_at": str(answer.get("completed_at") or self._utc_now())}
+            turn.pop(RESTART_RESULT, None)
+            turn.update(result, updated_at=self._utc_now())
+            if task.get("current_turn_id") == turn_id:
+                fields.update(result, updated_at=turn["updated_at"])
+            event = end_event(task_id, turn_id, result["status"], result["summary"], rc=0,
+                              session_id=str(task.get("session_id") or ""), completed_at=result["completed_at"])
+        self._store().write_task(task_id, {**task, **fields})
+        task.update(fields)
+        try:
+            self._save_task_index()
+        except OSError as exc:
+            # task.json holds the result already, and the next index write carries it.
+            print(f"Could not save the task index: {self._redact(str(exc))}", flush=True)
+        return event
 
     def _send_start_events(self, events: list[dict[str, Any]]) -> None:
         """Send each event once, trying again for a short time; an event that never goes out is logged."""

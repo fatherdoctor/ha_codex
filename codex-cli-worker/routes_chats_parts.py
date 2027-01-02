@@ -24,6 +24,7 @@ from approvals import COMPACT_REQUEST
 from message_queue import CORRECTION_STALE_TURN, STEER_DELIVERED, correction_input, correction_stale
 from message_run import EXCHANGE_FAILED, EXCHANGE_UNCERTAIN
 from message_session import input_signature
+from task_records import RESTART_RESULT, RESTART_SUMMARY, RESULT_FAILED
 from worker_constants import (
     CHAT_MODELS, COMMAND_PASSWORD_RE, CONTINUABLE_STATUSES, DEFAULT_CHAT_SETTINGS, EFFORT_NAMES, HELPER_STOP_GONE,
     HELPER_STOP_IDLE, HELPER_STOP_MISSING, HELPER_STOP_REFUSALS, HELPER_STOP_TRY_AGAIN,
@@ -438,7 +439,7 @@ class ChatRoutesParts:
 
 SHARED_END_STATES = {"completed": "completed", "failed": "failed", "interrupted": "cancelled"}
 # The page's words for its own turn when it lost sight of it (message_run.py, task_records.py); the host can still finish it.
-LOST_TURN_SUMMARIES = (EXCHANGE_FAILED, EXCHANGE_UNCERTAIN, "Worker restarted while this task was active.")
+LOST_TURN_SUMMARIES = (EXCHANGE_FAILED, EXCHANGE_UNCERTAIN, RESTART_SUMMARY)
 SHARED_STEP_TYPES = {
     "agentMessage": "agent_message", "commandExecution": "command_execution", "fileChange": "file_change",
     "mcpToolCall": "mcp_tool_call", "webSearch": "web_search", "reasoning": "reasoning",
@@ -464,6 +465,8 @@ class SharedChatTurns:
         self.retries: set[str] = set()
         self.observed: dict[str, tuple[remote_host.SharedHost, int, bool | str]] = {}
         self.joined: dict[tuple[str, str], list] = {}  # Input sent into another client's turn, not yet claimed.
+        # MessageStop reads it here: a result event after a restart waits for the host's end of the turn.
+        state.shared_chat_turns = self
 
     def _claim_joined(self, task_id, turn_id, items):
         """Claim the host's copy of a page message that joined another client's turn, so it is shown once."""
@@ -854,6 +857,33 @@ class SharedChatTurns:
                         "running": row["status"] == "running", "steps": [step for step in steps if step["seq"] > after]}
         return None
 
+    @staticmethod
+    def _host_answer(owned, row):
+        """The result of a page turn that the page lost and the host completed with an answer, or None."""
+        answers = [item["answer"] for item in row["items"].values() if "answer" in item]
+        if not answers or row["status"] != "completed" or owned.get("status") != "failed" or (
+                owned.get("joined_remote_turn") or owned.get("summary") not in LOST_TURN_SUMMARIES):
+            return None
+        return {"status": "completed", "summary": "\n\n".join(answers), "details": "", "error": "",
+                "completed_at": row.get("completed_at")}
+
+    def lost_turn_locked(self, task_id, turn_id):
+        """Say how a page turn that a restart cut off stands on the host: (ended, working, answer).
+
+        ended: nothing more comes, because the saved history holds the turn's end or the page may not ask the host.
+        working: the host is connected and runs the turn. answer: the result the chat shows for it, or None.
+        A turn that has not ended is read again off this thread (open_locked). Call with the worker lock held.
+        """
+        task = self.state.tasks[task_id]
+        owned = next((turn for turn in task.get("turns") or [] if turn.get("turn_id") == turn_id), {})
+        codex_id = owned.get("codex_turn_id")
+        row = (task.get("shared_turns") or {}).get(codex_id)
+        answer = self._host_answer(owned, row) if row else None
+        if not codex_id or codex_id in (task.get("shared_history_ids") or []):
+            return True, False, answer
+        possible, live = self.open_locked(task_id)
+        return not possible, bool(live and row and row["status"] == "running"), answer
+
     def view(self, task, page):
         rows = task.get("shared_turns") or {}
         if not rows:
@@ -888,12 +918,13 @@ class SharedChatTurns:
                                 filtered.append(item)
                         inputs = filtered
                     owned["shared_inputs"] = inputs
-                    if answers and row["status"] == "completed" and owned.get("status") == "failed" and (
-                        owned.get("summary") in LOST_TURN_SUMMARIES
-                    ):
+                    answer = self._host_answer(owned, row)
+                    if answer and owned.get(RESTART_RESULT) == RESULT_FAILED:
+                        # An automation was told that this turn failed, so it stays failed; the late answer is kept below it.
+                        owned["details"] = answer["summary"]
+                    elif answer:
                         # The page lost its connection or restarted, and the host finished the turn: show that answer.
-                        owned.update(status="completed", summary="\n\n".join(answers), details="", error="",
-                                     completed_at=row.get("completed_at"))
+                        owned.update(answer)
                     continue
                 result.remove(owned)
                 if owned.get("message"):
