@@ -41,6 +41,8 @@
   function savedNote(text) {
     if (dialog.open) { savedWords = null; return message(text); }
     savedWords = { chat: state.id, text };
+    // The menu of a list row opens the editor too; on a phone the list then still lies over the chat and its notice.
+    if (!el("scrim").hidden) { sidebar(false); el("menu").focus(); }
     showSavedWords();
   }
   document.addEventListener("chat-view", showSavedWords);

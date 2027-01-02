@@ -143,6 +143,7 @@ function loadSchedules() {
     setSectionStatus() {},
     showError(error) { asked.push({showError: String(error?.message || error)}); },
     selectChat: async (id) => { state.id = id; },
+    sidebar(open) { el("scrim").hidden = !open; },
     Event: class {
       constructor(type, init = {}) { this.type = type; this.detail = init.detail; this.defaultPrevented = false; }
       preventDefault() { this.defaultPrevented = true; }
@@ -259,7 +260,10 @@ async function checkSchedulesInNode() {
   el("notice").textContent = "Answer the question above first.";
   el("notice").hidden = false;
   el("schedule-result").textContent = "";
+  // The list lies over the chat, as on a phone after Schedule in the menu of a list row.
+  el("scrim").hidden = false;
   await save();
+  assert.equal(el("scrim").hidden, true, "the list no longer covers the words");
   assert.equal(el("notice").textContent, `Answer the question above first. ${SAVED}`, "the save keeps the existing instruction");
   assert.equal(el("notice").hidden, false, "the line above the composer is shown");
   assert.equal(el("schedule-result").textContent, "", "nothing is written in the closed Settings");
@@ -441,6 +445,19 @@ async function testScheduleSaved(browser) {
       assert.equal(await settings.evaluate((node) => node.open), false, `${width}: Settings stays closed`);
       assert.equal(saved, 6, `${width}: the save from a chat sent one schedule too`);
 
+      // The menu of a list row opens the editor too. On a phone that list lies over the chat and makes it inert.
+      const conversations = page.getByRole("button", {name: "Open conversations", exact: true});
+      if (await conversations.isVisible()) await conversations.click();
+      await page.locator(`.chat-row:has([data-menu-for="${chatId}"])`).hover();
+      await page.locator(`[data-menu-for="${chatId}"]`).click();
+      await page.locator("#chat-menu").getByRole("menuitem", {name: "Schedule", exact: true}).click();
+      await editor.waitFor({state: "visible"});
+      await page.locator("#schedule-save").click();
+      await editor.waitFor({state: "hidden"});
+      assert.equal(await composer.innerText(), SAVED, `${width}: the words after a save from the list`);
+      assert.equal(await page.evaluate(() => document.querySelector("main").inert), false, `${width}: nothing covers the words`);
+      assert.equal(saved, 7, `${width}: the save from the list sent one schedule too`);
+
       // The same save made from Settings says it in the Scheduled runs part of Settings, and not above the composer.
       await openSettings();
       // The list is read while Settings opens, and the schedule of the last save is in it.
@@ -451,7 +468,7 @@ async function testScheduleSaved(browser) {
       await editor.waitFor({state: "hidden"});
       assert.notEqual(await composer.innerText(), SAVED, `${width}: the composer says nothing while Settings is open`);
       assert.equal(await page.locator("#schedule-result").innerText(), SAVED, `${width}: Settings says it where it was`);
-      assert.equal(saved, 7, `${width}: the save from Settings sent one schedule too`);
+      assert.equal(saved, 8, `${width}: the save from Settings sent one schedule too`);
       assert.deepEqual(errors, [], `${width}: no page error`);
     } finally {
       // Put the chat's mode and the choice for new chats back, as this check found them.
