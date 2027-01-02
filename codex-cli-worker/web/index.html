@@ -513,7 +513,7 @@
             <label for="schedule-value" id="schedule-value-label">Minutes</label><input id="schedule-value" autocomplete="off" />
             <p id="schedule-format-note" class="muted"></p>
           </div>
-          <p class="muted">Up to 24 runs per schedule and 64 scheduled runs in all per day, in Home Assistant's time zone. A run waits while its own chat is working, or while as many chats work as the app option Chats at the same time allows.</p>
+          <p class="muted">Up to 24 runs per schedule and 64 scheduled runs in all per day, in Home Assistant's time zone. A schedule that is due more often than 24 times a day stops at its 24th run and waits until the next day. A run waits while its own chat is working, or while as many chats work as the app option Chats at the same time allows.</p>
           <div id="schedule-saved" hidden>
             <p id="schedule-state" class="muted"></p>
             <div class="settings-actions"><button id="schedule-toggle" type="button" class="subtle">Pause</button><button id="schedule-delete" type="button" class="subtle">Delete schedule</button></div>
