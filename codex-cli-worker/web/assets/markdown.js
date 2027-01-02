@@ -139,6 +139,45 @@ function markdownLinkLabel(token) {
   }
   return label.trim();
 }
+/** Collect the inline label, including the text shown in place of pictures. */
+function markdownVisibleLabel(token, inCell) {
+  if (token.type === "image") return token.text || token.href;
+  if (token.type === "br" || (inCell && token.type === "html")) return " ";
+  if (token.type === "inlineMath") {
+    // A typeset formula shows its symbols; its source is in a hidden annotation.
+    const math = mathElement(token);
+    if (!math) return token.text;
+    math.querySelector("annotation")?.remove();
+    return math.textContent;
+  }
+  if (["text", "escape", "codespan"].includes(token.type)) return token.text ?? "";
+  if (token.tokens) return token.tokens.map((part) => markdownVisibleLabel(part, inCell)).join("");
+  return token.raw ?? "";
+}
+function markdownParseAddress(address) {
+  try {
+    return new URL(address);
+  } catch (_) {
+    return null;
+  }
+}
+/** Show the destination beside an address-like label that names a different place. */
+function markdownOpenedHost(text, href) {
+  const label = text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").trim();
+  if (!label.includes("://") && (/\s/.test(label) || !/[.:]|\/\//.test(label))) return "";
+  const opened = markdownParseAddress(href);
+  if (!opened) return "";
+
+  const shown = markdownParseAddress(label);
+  if (opened.protocol === "mailto:") {
+    const sameAddress = label === opened.pathname
+      || (shown?.protocol === "mailto:" && shown.pathname === opened.pathname);
+    return sameAddress ? "" : opened.pathname;
+  }
+  const bareAddress = label.startsWith("//") ? `https:${label}` : `https://${label}`;
+  const shownHost = shown?.hostname || markdownParseAddress(bareAddress)?.hostname;
+  return shownHost === opened.hostname ? "" : opened.hostname;
+}
 /**
  * Return the download card for a link or image that points at a file the chat
  * offers, or null. `fileLink` comes from the page and knows the chat's files; it
@@ -174,6 +213,9 @@ function markdownInline(tokens, parent, inCell = false, fileLink = null) {
         : document.createElement("span");
       parent.append(node);
       markdownInline(token.tokens, node, inCell, fileLink);
+      // A label that reads as one address and opens another says where it goes.
+      const host = href && markdownOpenedHost(markdownVisibleLabel(token, inCell), href);
+      if (host) node.append(` (${host})`);
     } else if (token.type === "image") {
       // Images are never loaded from a message, because a remote one would
       // tell its server that the message was read. Offer a link instead.
@@ -181,7 +223,10 @@ function markdownInline(tokens, parent, inCell = false, fileLink = null) {
       const label = token.text || token.href;
       if (href) {
         const link = markdownLink(href, token.title);
-        link.textContent = label;
+        link.append(label);
+        // The words of a picture can read as another address too.
+        const host = markdownOpenedHost(label, href);
+        if (host) link.append(` (${host})`);
         parent.append(link);
       } else parent.append(label);
     } else if (token.tokens) markdownInline(token.tokens, parent, inCell, fileLink);
