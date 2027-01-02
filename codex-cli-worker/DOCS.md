@@ -338,7 +338,8 @@ on Home Assistant's own screens, never in the chat.
   it: the correction goes out as a new message, marked **Edited version of your earlier message.** The first message, its
   answer, and the work Codex already did for it stay; nothing is undone. While Codex answers, the correction waits in the
   queue, or **Send now** adds it to the current answer. **Cancel** above the box stops the edit and brings back the text
-  you had typed before. Commands, answers to questions, and messages from the ChatGPT app have no **Edit**.
+  you had typed before. Commands, answers to questions, text added with **Send now**, and messages from the ChatGPT app
+  have no **Edit**.
 - **Archive or delete several chats:** Open a chat's **⋯** menu — the button in the chat's title row, or a long press
   on the chat in the list, because the list hides that button on a phone — then choose **Select chats**, check idle
   chats, and pick **Archive** or **Delete** (restore archived ones under **Archived chats**; **Delete** asks once and
