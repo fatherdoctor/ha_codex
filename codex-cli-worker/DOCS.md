@@ -57,8 +57,8 @@ you're signed in. If your phone sleeps and the page expires, tap **Reload**.
 
 ### 4. Ask your first question
 
-Pick **Read only** with the **Permissions** button so Codex won't change anything yet. Try these questions, easiest
-first; each one works as you can copy it into the empty chat:
+Pick **Read only** on the mode button — it reads **Ask for approval** until you pick another mode — so Codex won't
+change anything yet. Try these questions, easiest first; each one works as you can copy it into the empty chat:
 
 > List my lights and switches and show which ones are on. Change nothing.
 
@@ -247,7 +247,7 @@ mode: single
 
 ## Permission modes
 
-Pick how much Codex can do on its own with the **Permissions** button:
+Pick how much Codex can do on its own on the mode button beside the message box; it reads the mode the chat uses:
 
 | Mode | What happens |
 |---|---|

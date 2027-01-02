@@ -297,24 +297,31 @@ class NoticeTests(unittest.TestCase):
         return integration_sync.notice_for(integration_sync.SyncResult(action, **fields), "0.2.0")
 
     def test_install_and_update_ask_for_one_restart(self):
-        """Both ask for a restart, under one id, so an update replaces an unread install notice."""
+        """Both ask for one restart under one id, so an update replaces an unread install notice."""
         installed = self.notice("installed", version="0.2.0")
         updated = self.notice("updated", version="0.2.0", installed_version="0.1.0")
         self.assertEqual(installed[0], updated[0])
-        # The install notice starts with the chat; the restart is for automations, and a later restart
-        # loads the integration for its actions and sensors.
-        self.assertEqual(installed[1], "Codex is ready to chat")
-        self.assertTrue(installed[2].startswith("Open the Codex app and choose **Open Web UI**"))
-        self.assertIn("restart Home Assistant once", installed[2])
-        self.assertIn("actions and sensors", installed[2])
-        self.assertIn("Discovered: Codex", installed[2])
-        # After a stop between the two renames the folder is rewritten as "installed" for an integration that
-        # may already be set up, so the text does not claim it is not.
-        self.assertIn("If Codex is not set up yet", installed[2])
-        # The install notice names neither a version nor a folder path.
-        self.assertNotIn("0.2.0", installed[2])
-        self.assertNotIn("custom_components", installed[2])
-        self.assertIn("from version 0.1.0", updated[2])
+        # One row per notice: its title, the phrases its text must hold, and the phrases it must not hold.
+        # The install notice asks for one restart only (the same restart loads the integration for its
+        # actions and sensors), names the discovery card as the guide does, and claims nothing about the
+        # chat: the owner may not have signed in yet. It names neither a version nor a folder path,
+        # because a recovered copy may already be set up.
+        cases = (
+            (installed, "Codex: restart Home Assistant to finish the setup",
+             ("restart Home Assistant once", "actions and sensors", "Discovered: Codex for Home Assistant",
+              "If Codex is not set up yet"),
+             ("later restart", "ready to chat", "0.2.0", "custom_components")),
+            (updated, "Codex: restart Home Assistant to finish the update",
+             ("from version 0.1.0", "restart it once"),
+             ("later restart", "ready to chat")),
+        )
+        for notice, title, held, refused in cases:
+            with self.subTest(title=title):
+                self.assertEqual(notice[1], title)
+                for phrase in held:
+                    self.assertIn(phrase, notice[2])
+                for phrase in refused:
+                    self.assertNotIn(phrase, notice[2])
 
     def test_another_install_is_explained(self):
         """The notice says the folder was left as it is and how to hand it to the app."""
@@ -327,6 +334,24 @@ class NoticeTests(unittest.TestCase):
         """Nothing is shown when the folder is current, the option is off, or there is no bundle."""
         for action in ("current", "disabled", "no_bundle"):
             self.assertIsNone(self.notice(action))
+
+
+class GuideButtonTests(unittest.TestCase):
+    """The guide names the chat's mode button by the text the button shows, not by a label of its own."""
+
+    GUIDE = Path(__file__).resolve().parents[1] / "DOCS.md"
+
+    def test_the_guide_names_the_mode_button_as_it_reads(self):
+        """The button reads the mode the chat uses; the guide says so, and the first steps name what it shows."""
+        guide = self.GUIDE.read_text(encoding="utf-8")
+        self.assertNotIn("the **Permissions** button", guide)
+        self.assertIn("mode button", guide)
+        self.assertIn("it reads the mode the chat uses", guide)
+        # The first question picks Read only on a chat with no pick yet, which shows Ask for approval,
+        # so the first steps name the shown text, not only the word "button".
+        first_steps = guide.split("\n### 4. Ask your first question\n", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("Pick **Read only** on the mode button", first_steps)
+        self.assertIn("it reads **Ask for approval** until you pick another mode", first_steps)
 
 
 class MainTests(SyncTestCase):
