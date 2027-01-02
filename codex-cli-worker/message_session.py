@@ -767,9 +767,10 @@ class MessageSession:
         """Load the chat's thread in the live process and attach a session to it; nothing of the turn is sent yet.
 
         Return None when the worker's own live process cannot load it: the message then gets a process of its own. On
-        the shared host the same failure raises LaunchRefused, and a load that lost its line is first tried once more on
-        a new line to the same host (fresh_shared_line). The turn runs on the thread that the load which succeeded
-        returned; for a new chat, the first load may leave an empty chat behind on the host.
+        the shared host the same failure raises LaunchRefused. A load that got no reply is tried once more, and only
+        while no turn has been sent: on a new line to the same host (fresh_shared_line) when the connection is given
+        up, and on that same connection when another chat keeps it. The turn runs on the thread that the load which
+        succeeded returned; for a new chat, the first load may leave an empty chat behind on the host.
         """
         shared = isinstance(host, remote_host.SharedHost)
         line = host.generation if shared else -1
@@ -796,15 +797,17 @@ class MessageSession:
             except codex_host.HostError as exc:
                 if not shared or PHONE_THREAD_HELD in str(exc):
                     raise
-                # A line that answered the probe is still up. Replace it when idle, or retry on it while another
-                # chat is using it.
+                # A line that answered the probe is still up. drop_line gives it up when no chat works on it and no
+                # wake or pause runs on it, and the load is then tried on a new line; otherwise it stays, and the
+                # load is tried once more on it.
                 kept = isinstance(exc, codex_host.ThreadLoadTimeout) and not host.drop_line(
                     line, "no reply to the load of a chat")
                 if not kept and not self.fresh_shared_line(host, task_id, line):
                     raise
                 self._write_task_log(task_id, "worker", (
-                    "The shared connection did not answer the load of the chat, and another chat is using it. "
-                    "Loading the chat once more on the same connection." if kept else
+                    "The shared connection did not answer the load of the chat, and it stays: another chat is using "
+                    "it, or a wake or a pause runs on it. Loading the chat once more on the same connection."
+                    if kept else
                     "The shared connection was lost before the message was sent; loading the chat once more on a "
                     "new connection."))
                 return load()
