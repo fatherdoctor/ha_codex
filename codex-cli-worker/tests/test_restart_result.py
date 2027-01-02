@@ -51,13 +51,6 @@ class RestartResultTests(unittest.TestCase):
             server.state.tasks.clear()
             return server.load_task_index()
 
-    def wait_for_events(self):
-        """Wait until every result event of this start went out."""
-        for thread in threading.enumerate():
-            if thread.name in ("lost-turns", "start-events"):
-                thread.join(10)
-                self.assertFalse(thread.is_alive(), "a result event still waits")
-
     def host_row(self, codex_id):
         """The saved copy of the host's turn, or an empty one while the worker has not read it."""
         with server.state.lock:
@@ -101,7 +94,7 @@ class RestartResultTests(unittest.TestCase):
                         self.until(lambda: self.host_row(codex_id).get("status") == "running")
                         self.assertEqual(self.events, [], "the host still works, so there is no result yet")
                         self.peer.history = [shared.turn(codex_id, *items, status=later)]
-                    self.wait_for_events()
+                    self.until(lambda: self.events)
                 # The page reads the host's turn now at the latest, also when the event did not wait for it.
                 self.until(lambda: self.get() and self.host_row(codex_id).get("status") not in (None, "running"))
                 event, = self.events
@@ -114,8 +107,9 @@ class RestartResultTests(unittest.TestCase):
                 self.assertEqual(event["summary"] == HOST_ANSWER, expected == "completed")
 
                 self.until(lambda: not server.shared_chat_turns.pending)
+                before = frozenset(threading.enumerate())
                 server.report_interrupted_tasks(self.load())
-                self.wait_for_events()
+                self.join_threads(before)  # Whatever this start began has ended, so a second event would be here.
                 self.assertEqual(len(self.events), 1, "the next start must not send the event again")
                 turn, = self.get()["turns"]
                 self.assertEqual((turn["status"], turn["summary"]), (event["status"], event["summary"]))
