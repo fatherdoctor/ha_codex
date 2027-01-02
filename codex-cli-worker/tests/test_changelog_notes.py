@@ -211,7 +211,8 @@ class RepositoryUpdateBlockTests(unittest.TestCase):
         ("Helpers with a Stop of their own", "**New: Helpers with a Stop of their own.**"),
         ("Edit under a sent message", "**New: Edit under a message you sent.**"),
         ("a draft stays when the browser closes", "**New: a draft stays when you close the browser.**"),
-        ("dropped files and phone messages in the page", "**New: dropped files and phone messages in the page.**"),
+        ("dropped files and phone messages in the page",
+         "**New: drop files on the message box, and see your phone's messages.**"),
         ("an app backup leaves out files attached to chats",
          "**A restore does not bring back GitHub, SSH or the files attached to chats.**"),
     )

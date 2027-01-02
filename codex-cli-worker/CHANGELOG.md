@@ -10,7 +10,7 @@
 - **New: Helpers with a Stop of their own.** When Codex starts helpers for a message, the Helpers group in the chat shows each helper with its state and its clock, and **Stop** on a row stops that one helper.
 - **New: Edit under a message you sent.** **Edit** puts the text of a message you sent back in the message box; the correction goes out as a new message, and the first message, its answer and the work already done stay.
 - **New: a draft stays when you close the browser.** An unsent draft of a chat comes back when you open the chat again, also after the browser was closed.
-- **New: dropped files and phone messages in the page.** A waiting message that has files you dropped stays in the queue and shows in the page, and a message you send from the ChatGPT app shows in the chat, marked **Remote Control**.
+- **New: drop files on the message box, and see your phone's messages.** You can drag a file onto the message box, and you can send files without a text. A message you send from the ChatGPT app in one of this page's chats shows in that chat, marked **Remote Control**.
 - **Coming from 0.7.0?** Read the notes of 0.7.1 too, under **Earlier versions** below. What these notes say about going back is about 0.7.1; from 0.7.0, count on the backup only.
 - Stored data: 0.7.1 can read what 0.8 saves, with these exceptions. It drops a waiting message that has only files, and it does not show messages from your phone. It does not show or send a waiting message that **Send now** may already have delivered. The message box starts empty; a draft typed in 0.8 comes back when you update again in the same browser.
 
