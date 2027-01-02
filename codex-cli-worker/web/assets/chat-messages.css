@@ -547,6 +547,13 @@ main .page-banner {
   width: calc(100% - 18px); /* Room for the arrow of #message-size. */
   min-height: calc(1.65em + 8px);
 }
+/* With a finger the arrow is 44 px wide (chat-accounts.css), and it hangs 10 px past the right edge of the row it
+   stands above, so the field gives up 34 px here instead of 18 and the arrow stays clear of the text. */
+@media (pointer: coarse) {
+  #composer > #message {
+    width: calc(100% - 34px);
+  }
+}
 #composer.tall > #message {
   height: max(180px, var(--visible-height, 100dvh) * 0.6) !important; /* resizeInput sets a height on the element. */
   max-height: none;
