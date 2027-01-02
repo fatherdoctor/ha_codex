@@ -1,0 +1,1 @@
+**On a phone, the arrow that enlarges the message box no longer covers your text, and the actions menu of a chat scrolls on a short screen.** With a touch screen, the message box now leaves enough room for the larger arrow beside it. The actions menu never grows taller than the visible part of the screen, so you can reach every action, also while the keyboard is open.
