@@ -26,6 +26,7 @@ from approvals_parts import (COMMAND_APPROVAL, DISPLAY_LIMIT, EMPTY_FILE, FILE_A
 from approvals_parts import SESSION_DECISION, TOOL_CARDS, _elicitation_refusal  # noqa: F401 (used by the tests)
 from auto_review import AUTO_REVIEW_EVENTS, auto_review_event
 from codex_host import spawned_threads
+from codex_host_parts import run_error
 from helper_activity import HelperTracker
 from turn_answer import ANSWER_MAX_LENGTH
 from worker_constants import PASSWORD_LABELS
@@ -255,14 +256,17 @@ class AppServerSession(SessionCards):
                 if self.finished.is_set():
                     break
             if not self.finished.is_set():
-                self.fail("Codex closed the permission connection before the exchange finished.")
+                self.fail("Codex stopped before it finished.")
         except Exception as exc:
-            self.fail(f"Codex permission connection failed: {exc}")
+            self.fail(run_error(exc))
 
     def fail(self, message: str) -> None:
-        """Record a redacted transport error and invalidate every outstanding request."""
+        """Record a redacted transport error and invalidate every outstanding request.
+
+        The first error stays: a connection that ends after it is a result of the stop, not the reason.
+        """
         with self.lock:
-            self.error = self.redact(message)
+            self.error = self.error or self.redact(message)
             with suppress(OSError):  # A failed close must not keep the transport alive.
                 self.close()
 

@@ -29,11 +29,22 @@ DEFAULT_TASK_TIMEOUT_SECONDS = DEFAULT_OPTIONS["task_timeout_seconds"]
 # The two summaries of an exchange whose connection failed; routes_chats_parts.py knows a lost turn by them.
 EXCHANGE_FAILED = "The Codex exchange could not finish."
 EXCHANGE_UNCERTAIN = "The Codex exchange could not finish; " + RETRY_WARNING
+# Stands before the reason of a failed run, in the chat's details and in the task log (whose end the chat can show).
+FAILURE_PREFIX = "What happened"
 
 
 def exchange_failure_summary(error: Exception) -> str:
     """Show the retry warning without publishing arbitrary transport errors."""
     return EXCHANGE_UNCERTAIN if RETRY_WARNING in str(error) else EXCHANGE_FAILED
+
+
+def stalled_run_summary(stall_seconds: int) -> str:
+    """Say how long Codex was silent: in minutes for a limit of whole minutes, else in seconds, never rounded."""
+    if stall_seconds % 60 == 0:
+        return stall_summary(stall_seconds)
+    unit = "second" if stall_seconds == 1 else "seconds"
+    return (f"Codex stopped responding for {stall_seconds} {unit}, so the task was stopped. "
+            "The network may have dropped. Send the request again, or continue the conversation.")
 
 
 def task_timeout_seconds(options: dict[str, Any]) -> int:
@@ -573,7 +584,7 @@ class MessageRun:
                 lifecycle_error,
                 session_id=session_holder.get("session_id") or session_id,
                 summary=exchange_failure_summary(lifecycle_error),
-                detail_prefix="Codex permission connection failed",
+                detail_prefix=FAILURE_PREFIX,
             )
             return
 
@@ -583,7 +594,7 @@ class MessageRun:
             # and backup path even when its transport fails.
             returncode = 1
             if not safety_blocked:
-                self._write_task_log(task_id, "worker", f"Codex permission connection failed: {lifecycle_error}")
+                self._write_task_log(task_id, "worker", f"{FAILURE_PREFIX}: {lifecycle_error}")
         final, codex_failure = apply_status_calls(
             parse_final(final_file, returncode, old_style=old_style), status_calls)
         self._start_phase(task_id, "review", "Checking the changes")
@@ -618,7 +629,7 @@ class MessageRun:
         elif stalled:
             final = {
                 "status": "failed",
-                "summary": stall_summary(stall_seconds),
+                "summary": stalled_run_summary(stall_seconds),
                 "details": final.get("summary", ""),
             }
         elif lifecycle_error is not None:

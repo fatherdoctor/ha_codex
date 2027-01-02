@@ -13,12 +13,14 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from test_server import server  # It loads server.py, which puts the worker folder on sys.path.
 import approvals
 from approvals import (AppServerSession, COMMAND_APPROVAL, COMPACT_ANSWER, FILE_APPROVAL, DISPLAY_LIMIT, REQUEST_LIMIT,
                        TOOL_APPROVAL)
+from codex_host_parts import HostReader
 from helper_activity import DONE, RUNNING
 import task_records
 
@@ -376,6 +378,37 @@ class ApprovalTests(unittest.TestCase):
         self.session.read(io.StringIO("not json\n"))
         self.assertTrue(self.session.error)
         self.assertEqual(self.records[-1]["status"], "expired")
+
+    def test_a_stopped_run_says_why_in_plain_words(self):
+        """Each way a run breaks off gives its real reason without internal words, and a later loss does not hide it."""
+        wrong_turn = {"method": "turn/completed", "params": {"threadId": "thread", "turn": {"id": "old"}}}
+        failed_turn = {"method": "turn/completed", "params": {"threadId": "thread", "turn": {
+            "id": "turn", "status": "failed", "error": {"message": "model failed"}}}}
+
+        def own_process(*messages):
+            self.session.read(io.StringIO("".join(json.dumps(message) + "\n" for message in messages)))
+
+        def live_process(message):
+            host = SimpleNamespace(lock=threading.RLock(), _generation=1, _note=lambda *_args: None,
+                                   chats={"chat": SimpleNamespace(session=self.session)},
+                                   chat_for_thread=lambda _thread: "chat")
+            HostReader._route(host, message, 1)
+
+        cases = (  # name, how the output reaches the session, the output, the reason that must show
+            ("Codex ended", own_process, (), "Codex stopped"),
+            ("error on its own process", own_process, (wrong_turn,), "completion does not belong"),
+            ("error on the live process", live_process, (wrong_turn,), "completion does not belong"),
+            ("Codex reported a failure", own_process, (failed_turn,), "model failed"),
+        )
+        for name, deliver, output, reason in cases:
+            with self.subTest(name):
+                self.start_session()
+                deliver(*output)
+                self.assertTrue(self.session.finished.is_set())
+                self.session.fail("The process ended later.")
+                self.assertIn(reason, self.session.error)
+                self.assertNotIn("ended later", self.session.error)
+                self.assertNotIn("permission connection", self.session.error)
 
     def collab(self, sender, receiver, tool="spawnAgent"):
         """Report a completed collab item of the sender's thread that names the receiver."""

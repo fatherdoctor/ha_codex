@@ -15,6 +15,7 @@ from unittest.mock import patch
 from app_server_fixture import StubAppServer
 import test_backups
 from test_server import server
+from message_run import stalled_run_summary  # After test_server, which puts the worker folder on sys.path.
 from worker_constants import SANDBOX_MISSING_SUMMARY
 
 SESSION = "019fc242-910a-7c92-a17d-54c014e19fc4"
@@ -236,7 +237,8 @@ class RunTaskExitTests(unittest.TestCase):
         self.assertIn("Invented upstream failure", task["error"])
         # A started turn may have left copies: the step after it still runs.
         self.assertTrue(self.reviewed())
-        self.assertIn("worker: Codex permission connection failed: ", self.log())
+        self.assertIn("worker: What happened: Invented upstream failure", self.log())
+        self.assertNotIn("permission connection", task["details"])
 
     def test_codex_that_cannot_start_is_failed_with_no_review(self):
         with patch.object(server.subprocess, "Popen", side_effect=OSError("invented: no such file")), \
@@ -276,8 +278,9 @@ class RunTaskExitTests(unittest.TestCase):
         self.assertEqual([request.get("method") for request in process.requests], ["initialize"])
         task = self.assert_finished_failed("The Codex exchange could not finish.")
         self.assertIsNone(task["returncode"])
-        self.assertIn("Codex permission connection failed: ", task["details"])
-        self.assertIn("worker: Codex permission connection failed: ", self.log())
+        self.assertIn("What happened: Codex stopped", task["details"])
+        self.assertNotIn("permission connection", task["details"])
+        self.assertIn("worker: What happened: Codex stopped", self.log())
         # No turn ran, so there is nothing to tidy.
         self.assertFalse(self.reviewed())
 
@@ -385,10 +388,16 @@ class RunTaskExitTests(unittest.TestCase):
         self.options.update(task_timeout_seconds=30, task_stall_seconds=1)
         process = StubAppServer(SESSION, ANSWER, hold=True)
         self.run_exchange(process)
-        task = self.assert_finished_failed(server.stall_summary(1))
-        self.assertEqual(task["error"], server.stall_summary(1))
+        task = self.assert_finished_failed(stalled_run_summary(1))
+        self.assertEqual(task["error"], stalled_run_summary(1))
+        self.assertIn("1 second,", task["summary"])
         self.assertTrue(process.closed)
         self.assertIn("worker: No activity from Codex for 1 seconds; stopping the task.", self.log())
+
+    def test_a_stall_names_the_real_length_of_the_silence(self):
+        for limit, length in ((6, "6 seconds"), (60, "1 minute"), (90, "90 seconds"), (600, "10 minutes")):
+            with self.subTest(limit=limit):
+                self.assertIn(f" {length},", stalled_run_summary(limit))
 
     # -- refused ----------------------------------------------------------------------------------------------
 

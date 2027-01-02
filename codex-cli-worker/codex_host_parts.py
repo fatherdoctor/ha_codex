@@ -51,7 +51,12 @@ class AllChatsBusy(HostError):
     """Every live chat has a running exchange, so no chat can be paused to make room."""
 
 
-def fingerprint(rows: dict[str, Any]) -> dict[str, str]:
+def run_error(exc: Exception) -> str:
+    """Say in plain words that an error ended a run, with the error's own text: that is the real reason."""
+    return f"The run stopped because of an error: {str(exc) or type(exc).__name__}"
+
+
+def fingerprint(rows:dict[str, Any]) -> dict[str, str]:
     """Hash each row of the fingerprint on its own, so a change can be named without its value."""
     return {name: hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
             for name, value in rows.items()}
@@ -459,7 +464,7 @@ class HostReader:
         try:
             session.receive(message)
         except Exception as exc:  # any error of one session ends that exchange, never the reader.
-            session.fail(f"Codex permission connection failed: {exc}")
+            session.fail(run_error(exc))
 
     def _apply_helper_notes(self, notes: Any) -> None:
         """Apply validated helper registrations and the net turn state per helper to this host. Lock held."""
