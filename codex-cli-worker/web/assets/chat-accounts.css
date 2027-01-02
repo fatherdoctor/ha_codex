@@ -409,6 +409,29 @@ main > .chat-header h1 {
 .activity > .stop-button {
   grid-area: 1 / 2;
 }
+/* The running heading holds the Stop button, and the rest of the exchange below it grows with every step and every
+   word of the answer. The heading stays at the top of the chat while they scroll past, on a background of its own,
+   so a press on Stop is always near; once the exchange ends the line returns to its place above the answer.
+   An open list scrolls inside a limited height, so the pinned block never grows taller than the chat. */
+.activity.running,
+.pending:has(> .stop-button) {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+}
+.activity.running > .activity-steps {
+  max-height: 40vh;
+  overflow-y: auto;
+}
+/* The page scrolls once to a new permission request: leave room above it for the pinned block. */
+.activity.running ~ .permission-card,
+.pending:has(> .stop-button) ~ .permission-card {
+  scroll-margin-top: 6em;
+}
+.activity.running:has(> .activity-steps:not([hidden])) ~ .permission-card {
+  scroll-margin-top: calc(40vh + 6em);
+}
 
 @media (max-width: 700px) {
   /* A phone keeps its slim row (chats, title, new chat, chat menu); the status rows are in the chats drawer. */

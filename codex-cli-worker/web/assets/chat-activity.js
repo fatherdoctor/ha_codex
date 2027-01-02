@@ -61,6 +61,8 @@ const stopButton = $("cancel");
 /**
  * Put Stop at the end of the running answer's line: the step list's heading, or the waiting line before the first
  * step. It moves only when that line changes, so a redraw of the steps does not take a press or the focus away.
+ * While the steps run, chat-accounts.css keeps that heading at the top of the chat, so Stop stays in view through
+ * a long answer.
  */
 function placeStop() {
   const active = taskActive();
@@ -429,6 +431,10 @@ function renderActivity() {
     activity.tappedWhileRunning = false;
   }
   const expanded = activity.expanded ?? false;
+  // A running list scrolls on its own (chat-accounts.css) and is built anew here: keep the place of a reader who
+  // scrolled up in it, else show its newest step.
+  const old = block.querySelector(".activity-steps");
+  const kept = old && old.scrollHeight - old.scrollTop - old.clientHeight >= 40 ? old.scrollTop : null;
   const area = $("messages");
   const nearBottom =
     area.scrollHeight - area.scrollTop - area.clientHeight < 100;
@@ -464,6 +470,7 @@ function renderActivity() {
     : null;
   // Under the list, so with the list open the newest thought is next to the newest step.
   fillActivity(block, ...[toggle, list, thinking].filter(Boolean));
+  list.scrollTop = kept ?? list.scrollHeight;
   placeStop();
   tickElapsed();
   if (nearBottom) showChatEnd();

@@ -1,0 +1,1 @@
+**The Stop button stays in view while Codex works on a long answer.** The heading of the step list holds the button and stays at the top of the chat while the rest of the exchange scrolls past, so a press on Stop is always near. An open step list scrolls inside its own limited height while Codex works, and when the exchange ends the heading returns to its place above the answer.
