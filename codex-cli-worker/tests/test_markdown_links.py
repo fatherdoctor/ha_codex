@@ -1,0 +1,75 @@
+"""A link whose label reads as one address shows the host it really opens.
+
+The real web/assets/markdown.js draws every case in node, with the VM harness and the runner that
+test_web_ui_repairs.py holds, so the page code is the code the chat uses.
+"""
+import json
+import shutil
+import unittest
+
+from test_web_ui_repairs import run_js  # The runner and the assets folder stay in the first file.
+
+# Each row: the Markdown, the words the link shows, the address it opens, and the window it opens in. The last two
+# are nothing when the link stays plain text.
+CASES = [
+    # A label that reads as one address and opens another: the host it opens goes beside the words.
+    ("[home-assistant.io](https://example.com/docs)",
+     "home-assistant.io (example.com)", "https://example.com/docs", "_blank"),
+    ("[https://example.com](https://other.example.org/x)",
+     "https://example.com (other.example.org)", "https://other.example.org/x", "_blank"),
+    ("[**home-assistant.io**](https://elsewhere.example.net/a)",
+     "home-assistant.io (elsewhere.example.net)", "https://elsewhere.example.net/a", "_blank"),
+    # A label that already names the host it opens adds nothing, with or without its scheme.
+    ("[example.com](https://example.com/a)", "example.com", "https://example.com/a", "_blank"),
+    ("[https://example.com](https://example.com/a)",
+     "https://example.com", "https://example.com/a", "_blank"),
+    # Words that are no address add nothing, even a single word a bare host could read as a host.
+    ("[Read the docs](https://example.com/docs)", "Read the docs", "https://example.com/docs", "_blank"),
+    ("[open](https://example.com/)", "open", "https://example.com/", "_blank"),
+    ("[1.5](https://example.com/)", "1.5", "https://example.com/", "_blank"),
+    # A label that looks like an address but cannot be read, such as a port no port can take, adds nothing.
+    ("[example.com:70000](https://example.com/a)", "example.com:70000", "https://example.com/a", "_blank"),
+    # A Home Assistant screen has no host of its own, and a target that is not safe stays text.
+    ("[home-assistant.io](/config/devices/dashboard)",
+     "home-assistant.io", "/config/devices/dashboard", "_top"),
+    ("[example.com](javascript:void(0))", "example.com", None, None),
+]
+
+SCRIPT = r"""
+const ctx = createDom();
+loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js"]);
+ctx.__cases = __CASES__;
+vm.runInContext(`
+  const textOf = (node) => (node.children || [])
+    .map((child) => (child.children && child.children.length ? textOf(child) : child.textContent || ""))
+    .join("");
+  const findLink = (node) => {
+    for (const child of node.children || []) {
+      if (child.tagName === "A" || child.tagName === "SPAN") return child;
+      const found = findLink(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  globalThis.__out = __cases.map(([markdown]) => {
+    const node = renderMarkdown(markdown, "message");
+    const link = findLink(node);
+    return link
+      ? [textOf(link), link.href || null, link.target || null]
+      : [textOf(node), null, null];
+  });
+`, ctx);
+console.log(JSON.stringify(ctx.__out));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed here")
+class MarkdownLinkHostTests(unittest.TestCase):
+    def test_a_label_that_reads_as_an_address_shows_the_host_the_link_opens(self):
+        rows = run_js(SCRIPT.replace("__CASES__", json.dumps(CASES)))
+        # The page returns the three fields after the Markdown, not the Markdown itself.
+        self.assertEqual(rows, [list(row)[1:] for row in CASES])
+
+
+if __name__ == "__main__":
+    unittest.main()

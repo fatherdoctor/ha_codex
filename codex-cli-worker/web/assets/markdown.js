@@ -139,6 +139,31 @@ function markdownLinkLabel(token) {
   }
   return label.trim();
 }
+// The words of a label that read as one address: a name with a dot and letters behind it, with or without a
+// scheme, a port and a path. Ordinary words, a name with no dot and a plain number never match.
+const markdownAddressLabel = /^(?:[a-z][a-z0-9+.-]*:\/\/)?[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i;
+/** Return the host of an address, or nothing when the address cannot be read. */
+function markdownHostName(address) {
+  try {
+    return new URL(address).hostname;
+  } catch (_) {
+    return "";
+  }
+}
+/**
+ * Return the host a link really opens when its label reads as one address and opens another, or nothing. A link
+ * shows only its words, so a label of one place can send the owner to another; the host the link opens is added
+ * beside those words. Words that are no address, a label that already names the host it opens, and a target with no
+ * host of its own, such as a Home Assistant screen or a target that stays text, add nothing.
+ */
+function markdownOpenedHost(token, href) {
+  const label = markdownLinkLabel(token);
+  if (!markdownAddressLabel.test(label)) return "";
+  const shown = markdownHostName(label.includes("://") ? label : `https://${label}`);
+  const opened = markdownHostName(href);
+  // A label whose address cannot be read has no host to compare with, so it adds nothing.
+  return shown && shown !== opened ? opened : "";
+}
 /**
  * Return the download card for a link or image that points at a file the chat
  * offers, or null. `fileLink` comes from the page and knows the chat's files; it
@@ -174,6 +199,9 @@ function markdownInline(tokens, parent, inCell = false, fileLink = null) {
         : document.createElement("span");
       parent.append(node);
       markdownInline(token.tokens, node, inCell, fileLink);
+      // A label that reads as one address and opens another says where it goes.
+      const host = markdownOpenedHost(token, href);
+      if (host) node.append(` (${host})`);
     } else if (token.type === "image") {
       // Images are never loaded from a message, because a remote one would
       // tell its server that the message was read. Offer a link instead.
