@@ -40,14 +40,15 @@ class LiveCodex:
     message spawns one. refuse_interrupt refuses the write of turn/interrupt, as a connection that is gone would.
     steer_delay answers each turn/steer that many seconds late; steer_error ends the wait with that RPC error; each
     answer names the turn the text joined, as Codex does. steers records the turn/steer requests the process got,
-    in order.
+    in order. start_delay sends the reply to turn/start and turn/started that many seconds late while the turn is
+    already open, so the worker has no turn id yet; use it with hold, and end the turn by hand.
     """
 
     def __init__(self, *, tool_status: str = "ready", hold: bool = False, crash_on_turn: bool = False,
                  deaf: bool = False, tool_statuses: tuple[str, ...] = (), error_lines: tuple[str, ...] = (),
                  interrupt_delay: float = 0.0, refuse_unload: bool = False, spawn_on_turn: bool = False,
                  refuse_interrupt: bool = False, interrupt_ends: bool = True, steer_delay: float = 0.0,
-                 steer_error: dict | None = None) -> None:
+                 steer_error: dict | None = None, start_delay: float = 0.0) -> None:
         self.tool_status = tool_status
         self.tool_statuses = list(tool_statuses)
         self.hold = hold
@@ -60,6 +61,7 @@ class LiveCodex:
         self.error_lines = error_lines
         self.spawn_on_turn = spawn_on_turn
         self.steer_delay = steer_delay
+        self.start_delay = start_delay
         self.timers: list[threading.Timer] = []  # The late answers that are still on their way.
         self.steer_error = steer_error
         self.steers: list[dict] = []  # The turn/steer requests the process got, in order.
@@ -142,8 +144,14 @@ class LiveCodex:
     def start_turn(self, request_id, thread_id: str) -> None:
         self.turns += 1
         turn = {"id": f"live-turn-{self.turns}"}
-        self.emit(id=request_id, result={"turn": turn})
-        self.emit(method="turn/started", params={"threadId": thread_id, "turn": turn})
+        if self.start_delay:
+            named = partial(self.emit, id=request_id, result={"turn": turn})
+            started = partial(self.emit, method="turn/started", params={"threadId": thread_id, "turn": turn})
+            self.timers.append(threading.Timer(self.start_delay, lambda: (named(), started())))
+            self.timers[-1].start()
+        else:
+            self.emit(id=request_id, result={"turn": turn})
+            self.emit(method="turn/started", params={"threadId": thread_id, "turn": turn})
         if self.spawn_on_turn:
             self.spawn_helper(thread_id, turn["id"])
         if self.crash_on_turn:
@@ -722,6 +730,22 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
             f"/tasks/{task_id}/steer", headers={"Authorization": f"Bearer {server.api_token()}"},
             json={"turn_id": turn_id, "submission_id": submission_id, **body})
 
+    def wait_for_worker_turn(self, task_id: str = "task") -> None:
+        """Wait until the worker itself has the id of the chat's Codex turn, not only the fake process.
+
+        The fake opens a turn before the worker's reader thread has read the turn's lines; a send in that gap finds
+        no running turn and is refused, which is correct product behavior. Under the session's lock, as the steer
+        check reads them, this waits for the turn half of that check: the turn running, with its thread and its
+        turn id. The steer check also wants the session open and active; in these cases the fake holds the turn
+        open until the test ends it, so the session stays so.
+        """
+        def has_turn(session) -> bool:
+            with session.lock:
+                return session.turn_running and session.thread_id and session.turn_id
+
+        self.wait_for(lambda: (session := server.state.approval_sessions.get(task_id)) is not None
+                      and has_turn(session))
+
     def test_a_steer_on_the_live_process_is_recorded_on_the_running_turn(self):
         """The added text goes to the turn that runs now; its delivery record stays on the source turn, in memory
         and in task.json, the outcome and resulting actions reach the ordinary activity history, and the turn finishes."""
@@ -729,6 +753,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
         live = self.spawned[0]
         [(codex_turn, thread_id)] = live.open_turns.items()
         task = server.state.tasks["task"]
@@ -758,6 +783,27 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
             "/tasks/task", headers={"Authorization": f"Bearer {server.api_token()}"}).json["task"]
         self.assertEqual(task_store.steer_records(reloaded["turns"][0])[0]["state"], "delivered to the running turn")
 
+    def test_a_send_now_waits_for_the_workers_own_turn_id(self):
+        """The fake answers a turn's start late, as a busy Codex would: the turn is open in the fake, but the
+        worker's session has no turn id until its reader has taken those lines, and a send in that gap is refused.
+        The case waits for the worker's own turn id before it sends; this test holds that wait in place."""
+        self.next_live = lambda: LiveCodex(hold=True, start_delay=0.3)
+        runner = threading.Thread(target=self.message, daemon=True)
+        runner.start()
+        self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
+        live = self.spawned[0]
+        [(codex_turn, thread_id)] = live.open_turns.items()
+        task = server.state.tasks["task"]
+        response = self.steer_post("task", task["current_turn_id"], "sub-1", text="Also check the porch light")
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertEqual(response.json["state"], "delivered to the running turn")
+        steer_call, = live.methods("turn/steer")
+        self.assertEqual(steer_call["params"]["expectedTurnId"], codex_turn)
+        live.answer(thread_id, codex_turn)
+        runner.join(10)
+        self.assertEqual(server.state.tasks["task"]["status"], "completed")
+
     def test_a_steer_on_a_process_of_its_own_is_recorded(self):
         """With the live process off, the exchange runs on a process of its own; the added text reaches its turn
         there, and the delivery record stays on the source turn."""
@@ -773,6 +819,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
             runner = threading.Thread(target=self.message, daemon=True)
             runner.start()
             self.wait_for(lambda: stubs and stubs[0].started.is_set())
+            self.wait_for_worker_turn()
             stub = stubs[0]
             task = server.state.tasks["task"]
             response = self.steer_post("task", task["current_turn_id"], "sub-1", text="Also check the porch light")
@@ -799,9 +846,11 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         first = threading.Thread(target=self.message, daemon=True)
         first.start()
         self.wait_for(lambda: self.spawned and len(self.spawned[0].open_turns) == 1)
+        self.wait_for_worker_turn("task")
         second = threading.Thread(target=lambda: self.message(task_id="other"), daemon=True)
         second.start()
         self.wait_for(lambda: len(self.spawned[0].open_turns) == 2)
+        self.wait_for_worker_turn("other")
         live = self.spawned[0]
         task_a, task_b = server.state.tasks["task"], server.state.tasks["other"]
         response_a = self.steer_post("task", task_a["current_turn_id"], "sub-1", text="For the first chat")
@@ -828,6 +877,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
         live = self.spawned[0]
         [(codex_turn, thread_id)] = live.open_turns.items()
         task = server.state.tasks["task"]
@@ -856,6 +906,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
         live = self.spawned[0]
         [(codex_turn, thread_id)] = live.open_turns.items()
         task = server.state.tasks["task"]
@@ -886,6 +937,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
         live = self.spawned[0]
         [(codex_turn, thread_id)] = live.open_turns.items()
         task = server.state.tasks["task"]
@@ -919,6 +971,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
         live = self.spawned[0]
         [(codex_turn, thread_id)] = live.open_turns.items()
         task = server.state.tasks["task"]
@@ -962,6 +1015,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
         live = self.spawned[0]
         [(codex_turn, thread_id)] = live.open_turns.items()
         task = server.state.tasks["task"]
