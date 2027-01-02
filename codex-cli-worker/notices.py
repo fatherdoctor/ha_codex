@@ -82,6 +82,21 @@ def task_waits_on_owner(task: dict[str, Any] | None) -> bool:
     return any(isinstance(item, dict) and item.get("status") == "pending" for item in task.get("approvals") or [])
 
 
+def stopped_early_notice_owed(task: dict[str, Any], status: str) -> bool:
+    """Return whether a finished scheduled run sent its one notice, which no wait's end dismisses.
+
+    The notice goes out under the chat's wait id when the run's exchange has a refused step (needs_yes) or ended
+    with a question, and the chat is one a schedule runs unattended. The run saves the chat as completed, so the
+    wait never ends and the notice would stay; message_run.py marks the chat (wait_notice_owed) and the notice
+    goes away when the owner handles the run, by replying or by deleting the chat (routes_chats_parts.py).
+    """
+    if unattended_mode(task) is None:
+        return False
+    if current_turn(task).get("needs_yes"):
+        return True
+    return status == "needs_input" and unattended_run(task)
+
+
 def _pending_permission_count(task: dict[str, Any] | None) -> int:
     """Return how many permission requests are currently pending on an active chat."""
     if not task or task.get("status") in {"completed", "failed", "cancelled"}:

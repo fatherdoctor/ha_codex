@@ -169,7 +169,8 @@ class ChatRoutesParts:
             self._state.task_activity.pop(task_id, None)
             self._helper_tracker().clear(task_id)  # The runtime rows of the helpers of this chat go with its files.
             self._save_task_index()
-            if self._task_waits_on_owner(task):
+            if self._task_waits_on_owner(task) or task.get("wait_notice_owed"):
+                # A chat that no longer waits can still carry a scheduled run's stopped-early or question notice.
                 self._dismiss_wait_notice_async(task_id)
             if self._queue_payload_locked(task_id):
                 # Its waiting message went with the chat's files.
@@ -396,6 +397,11 @@ class ChatRoutesParts:
             except ValueError as exc:
                 return jsonify({"ok": False, "error": str(exc)}), 400
             if wait:
+                if task.get("wait_notice_owed"):
+                    # The owner handled the scheduled run's stopped-early or question notice by replying, even though
+                    # the message waits in the queue; the notice goes with the reply, not with the send.
+                    task.pop("wait_notice_owed", None)
+                    self._dismiss_wait_notice_async(task_id)
                 return self._enqueue_message(
                     task_id, str(task.get("title") or ""), message, settings, uploads,
                     new_chat=False, answers_turn_id=turn_id or "", permission_mode=permission_mode,
@@ -427,6 +433,11 @@ class ChatRoutesParts:
                 self._record_background_start_failure(task_id, exc)
                 self._start_next_queued()  # The question no longer holds the chat's older message.
                 return jsonify({"ok": False, "task_id": task_id, "error": "Could not save the new message"}), 500
+            if task.get("wait_notice_owed"):
+                # The owner's message handled the scheduled run's stopped-early or question notice, so the notice
+                # goes with it; the chat no longer carries it.
+                task.pop("wait_notice_owed", None)
+                self._dismiss_wait_notice_async(task_id)
         try:
             reply = correction_input(task.get("turns"), corrects, message)
             self._start_background_task(task_id, str(task.get("prompt") or ""), session_id=session_id, reply=reply)
