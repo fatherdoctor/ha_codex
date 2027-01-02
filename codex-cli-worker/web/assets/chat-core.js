@@ -515,10 +515,12 @@ const effortDescriptions = {
 const polls = {};
 /**
  * Register a check that repeats. run() calls fn now, unless the page is
- * hidden, and then waits delayFn(result) milliseconds before the next run;
- * null from delayFn ends the repeats until the next run() or after(); a stop()
- * while fn is still working ends them too. result
- * is what fn returned, or undefined when the page was hidden or fn failed.
+ * hidden, and then waits delayFn(result, failed) milliseconds before the next
+ * run; null from delayFn ends the repeats until the next run() or after(); a
+ * stop() while fn is still working ends them too. result
+ * is what fn returned, or undefined when the page was hidden or fn failed;
+ * failed tells whether fn failed, so a delay rule can try a failed read again
+ * at its short step instead of reading the missing result as no data.
  * run() returns what fn returns, and a failure of fn reaches its caller; a
  * failure in a run that the timer started goes to onError. whileHidden is for
  * a check that must also run on a hidden page.
@@ -549,12 +551,16 @@ function poll(name, fn, delayFn, { whileHidden = false, onError = () => {} } = {
       entry.stop();
       const started = stops;
       let result;
+      let failed = false;
       try {
         if (whileHidden || !document.hidden) result = await fn();
         return result;
+      } catch (error) {
+        failed = true;
+        throw error;
       } finally {
         // A stop() during fn (Settings closed while the reply was in flight) ends the repeats.
-        const delay = stops === started ? delayFn(result) : null;
+        const delay = stops === started ? delayFn(result, failed) : null;
         if (delay !== null) entry.after(delay);
       }
     },

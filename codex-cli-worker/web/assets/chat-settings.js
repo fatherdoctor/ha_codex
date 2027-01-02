@@ -613,7 +613,8 @@ function drawSigninView(key, { step, title, help, body }) {
 /**
  * Show the ChatGPT sign-in state in the settings dialog and, while the assistant is not signed in, on the sign-in
  * page or in the line above the message box. polls.login checks again every three seconds while a sign-in waits,
- * every 30 seconds while signed out, and every five minutes while signed in, so an expired sign-in shows.
+ * every 30 seconds while signed out, and every five minutes while signed in, so an expired sign-in shows. After a
+ * failed read it checks again in three seconds, so the code screen does not miss a sign-in that worked.
  */
 async function loadLogin() {
   let auth;
@@ -664,7 +665,8 @@ function renderChatgptDetails() {
   showNodesOrHide("chatgpt-details", detailNodes(chatgptDetailRows(chatgptAccount.auth, chatgptAccount.status)));
 }
 poll("login", loadLogin,
-  (auth) => (!auth || auth.codex_login?.status_ok ? 300000 : signInRuns(auth) ? 3000 : 30000), { whileHidden: true });
+  (auth, failed) => (failed ? 3000 : !auth || auth.codex_login?.status_ok ? 300000 : signInRuns(auth) ? 3000 : 30000),
+  { whileHidden: true });
 // A sign-out or a new sign-in clears the plan and quota of the account before it and reads them again. A read already
 // running for the earlier account is dropped (see loadUsage), so one account's plan never shows beside another's sign-in.
 function forgetAccountOnChange(signedIn) {
