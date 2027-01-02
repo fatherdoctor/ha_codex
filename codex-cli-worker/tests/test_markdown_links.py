@@ -11,6 +11,9 @@ from test_web_ui_repairs import run_js  # The runner and the assets folder stay 
 
 # Each row: the Markdown, the words the link shows, the address it opens, and the window it opens in. The last two
 # are nothing when the link stays plain text.
+MAIL_ADDRESS = "info" + "@" + "example.org"
+MAIL_DESTINATION = "mailto:" + MAIL_ADDRESS
+
 CASES = [
     # A label that reads as one address and opens another: the host it opens goes beside the words.
     ("[home-assistant.io](https://example.com/docs)",
@@ -39,9 +42,19 @@ CASES = [
     ("[https://example.com](https://example.com/a)",
      "https://example.com", "https://example.com/a", "_blank"),
     # Words that are no address add nothing, even a single word a bare host could read as a host.
-    ("[Read the docs](https://example.com/docs)", "Read the docs", "https://example.com/docs", "_blank"),
     ("[open](https://example.com/)", "open", "https://example.com/", "_blank"),
-    ("[1.5](https://example.com/)", "1.5", "https://example.com/", "_blank"),
+    ("[Read the docs.](https://example.com/)", "Read the docs.", "https://example.com/", "_blank"),
+    ("[1.5](https://example.com/)", "1.5 (example.com)", "https://example.com/", "_blank"),
+    ("[README.md](https://github.com/x)", "README.md (github.com)", "https://github.com/x", "_blank"),
+    ("[//example.com/a](https://example.com/b)",
+     "//example.com/a", "https://example.com/b", "_blank"),
+    ("[See https://other.example.org](https://example.com/)",
+     "See https://other.example.org (example.com)", "https://example.com/", "_blank"),
+    ("[info@example.com](https://example.org/)",
+     "info@example.com (example.org)", "https://example.org/", "_blank"),
+    (f"[https://example.com]({MAIL_DESTINATION})",
+     f"https://example.com ({MAIL_ADDRESS})", MAIL_DESTINATION, "_blank"),
+    (f"[{MAIL_ADDRESS}]({MAIL_DESTINATION})", MAIL_ADDRESS, MAIL_DESTINATION, "_blank"),
     # A label that reads as an address but cannot be parsed, such as one with an impossible port, shows the host too.
     ("[home-assistant.io:70000](https://example.com/a)",
      "home-assistant.io:70000 (example.com)", "https://example.com/a", "_blank"),
@@ -51,6 +64,12 @@ CASES = [
     # A picture with no words inside a link shows the address of the picture, and the link opens another.
     ("[![](https://home-assistant.io/a.png)](https://example.com/a)",
      "https://home-assistant.io/a.png (example.com)", "https://example.com/a", "_blank"),
+    ("[**![](https://home-assistant.io/a.png)**](https://example.com/a)",
+     "https://home-assistant.io/a.png (example.com)", "https://example.com/a", "_blank"),
+    ("[**![other.example.org](https://example.net/a.png)**](https://example.com/a)",
+     "other.example.org (example.com)", "https://example.com/a", "_blank"),
+    ("[See **![](https://other.example.org/a.png)**](https://example.com/a)",
+     "See https://other.example.org/a.png (example.com)", "https://example.com/a", "_blank"),
     # A Home Assistant screen has no host of its own, and a target that is not safe stays text.
     ("[home-assistant.io](/config/devices/dashboard)",
      "home-assistant.io", "/config/devices/dashboard", "_top"),
@@ -62,6 +81,17 @@ const ctx = createDom();
 loadAssets(ctx, ["vendor/marked.umd.js", "markdown.js"]);
 ctx.__cases = __CASES__;
 vm.runInContext(`
+  const createElement = document.createElement;
+  document.createElement = (tag) => {
+    const node = createElement(tag);
+    node.closest = (selector) => {
+      for (let part = node; part; part = part.parentElement) {
+        if (part.tagName === selector.toUpperCase()) return part;
+      }
+      return null;
+    };
+    return node;
+  };
   const textOf = (node) => (node.children || [])
     .map((child) => (child.children && child.children.length ? textOf(child) : child.textContent || ""))
     .join("");

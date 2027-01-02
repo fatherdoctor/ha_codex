@@ -139,35 +139,37 @@ function markdownLinkLabel(token) {
   }
   return label.trim();
 }
-// Bare addresses need a recognizable host so ordinary words and plain numbers stay as they are.
-const markdownBareAddress =
-  /^(?:[\p{L}\p{M}\p{N}.-]+\.[\p{L}\p{M}][\p{L}\p{M}\p{N}-]*\.?|\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:.]+\])(?::\d+)?(?:[/?#]\S*)?$/iu;
-const markdownAddressScheme = /^[a-z][a-z0-9+.-]*:\/\//i;
-/** Return the host of an address, or nothing when the address cannot be read. */
-function markdownHostName(address) {
+/** Collect the inline label, including the text shown in place of pictures. */
+function markdownVisibleLabel(token, inCell) {
+  if (token.type === "image") return token.text || token.href;
+  if (token.type === "br" || (inCell && token.type === "html")) return " ";
+  if (["text", "escape", "codespan", "inlineMath"].includes(token.type)) return token.text ?? "";
+  if (token.tokens) return token.tokens.map((part) => markdownVisibleLabel(part, inCell)).join("");
+  return token.raw ?? "";
+}
+function markdownParseAddress(address) {
   try {
-    return new URL(address).hostname;
+    return new URL(address);
   } catch (_) {
-    return "";
+    return null;
   }
 }
-/**
- * Return the host a link really opens when its label reads as one address and opens another, or nothing. A link
- * shows only its words, so a label of one place can send the owner to another; the host the link opens is added
- * beside those words. Words that are no address, a label that already names the host it opens, and a target with no
- * host of its own, such as a Home Assistant screen or a target that stays text, add nothing.
- */
-function markdownOpenedHost(token, href) {
-  // A picture with no words inside a link shows its own address, so that address is what the link reads as.
-  const picture = (token.tokens || []).find((part) => part.type === "image");
-  // Characters that draw nothing, such as a zero-width space, must not hide an address from the check.
-  const label = (markdownLinkLabel(token) || picture?.href || "").replace(/\p{Cf}/gu, "");
-  const hasScheme = markdownAddressScheme.test(label);
-  if (/\s/.test(label) || (!hasScheme && !markdownBareAddress.test(label))) return "";
-  const shown = markdownHostName(hasScheme ? label : `https://${label}`);
-  const opened = markdownHostName(href);
-  // A label with an impossible port still reads as an address, so one that cannot be parsed counts as another host.
-  return shown !== opened ? opened : "";
+/** Show the destination beside an address-like label that names a different place. */
+function markdownOpenedHost(text, href) {
+  const label = text.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").trim();
+  if (!label.includes("://") && (/\s/.test(label) || !/[.:]|\/\//.test(label))) return "";
+  const opened = markdownParseAddress(href);
+  if (!opened) return "";
+
+  const shown = markdownParseAddress(label);
+  if (opened.protocol === "mailto:") {
+    const sameAddress = label === opened.pathname
+      || (shown?.protocol === "mailto:" && shown.pathname === opened.pathname);
+    return sameAddress ? "" : opened.pathname;
+  }
+  const bareAddress = label.startsWith("//") ? `https:${label}` : `https://${label}`;
+  const shownHost = shown?.hostname || markdownParseAddress(bareAddress)?.hostname;
+  return shownHost === opened.hostname ? "" : opened.hostname;
 }
 /**
  * Return the download card for a link or image that points at a file the chat
@@ -205,7 +207,7 @@ function markdownInline(tokens, parent, inCell = false, fileLink = null) {
       parent.append(node);
       markdownInline(token.tokens, node, inCell, fileLink);
       // A label that reads as one address and opens another says where it goes.
-      const host = markdownOpenedHost(token, href);
+      const host = href && markdownOpenedHost(markdownVisibleLabel(token, inCell), href);
       if (host) node.append(` (${host})`);
     } else if (token.type === "image") {
       // Images are never loaded from a message, because a remote one would
@@ -216,7 +218,7 @@ function markdownInline(tokens, parent, inCell = false, fileLink = null) {
         const link = markdownLink(href, token.title);
         link.append(label);
         // The words of a picture can read as another address too.
-        const host = markdownOpenedHost(token, href);
+        const host = markdownOpenedHost(label, href);
         if (host) link.append(` (${host})`);
         parent.append(link);
       } else parent.append(label);
