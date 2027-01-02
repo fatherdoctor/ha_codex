@@ -629,6 +629,9 @@ $("composer").addEventListener("submit", async (event) => {
     }
     // The message send that carries attached files is known to take longer: a large upload needs more
     // than the short limit. A send without files keeps the default REQUEST_TIMEOUT_MS.
+    // One new-chat Send keeps one identity: a retry after a lost reply carries the same submission_id, so the worker
+    // answers with the chat it already started instead of opening a second one (create_task in routes_chats.py).
+    const submissionId = id === null ? state.drafts.submissionId(id, uploadId) : "";
     const result = await api(
       id ? `tasks/${encodeURIComponent(id)}/continue` : "tasks",
       {
@@ -640,6 +643,7 @@ $("composer").addEventListener("submit", async (event) => {
         permission_mode: selectedPermissionMode(),
         // If this chat works or no more chats can, the worker holds this message in its queue.
         queue: true,
+        ...(submissionId ? { submission_id: submissionId } : {}),
       },
       undefined,
       { fromBox: true, ...(attachments.length ? { limitMs: LONG_REQUEST_TIMEOUT_MS } : {}) },
