@@ -43,7 +43,7 @@ def task_timeout_seconds(options: dict[str, Any]) -> int:
     wrong option costs that setting and never fails every task. A value of no length (0, none, absent) does the same.
     """
     value = options.get("task_timeout_seconds")
-    if not value:
+    if isinstance(value, bool) or not value:
         return DEFAULT_TASK_TIMEOUT_SECONDS
     try:
         return int(value)

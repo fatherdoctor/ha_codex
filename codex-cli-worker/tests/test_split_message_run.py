@@ -448,6 +448,7 @@ class TaskTimeoutTests(unittest.TestCase):
             ("no value", {"task_timeout_seconds": None}, shipped),
             ("no option", {}, shipped),
             ("words", {"task_timeout_seconds": "bad"}, shipped),
+            ("a boolean", {"task_timeout_seconds": True}, shipped),
             ("infinity", {"task_timeout_seconds": float("inf")}, shipped),
             ("a list", {"task_timeout_seconds": []}, shipped),
             ("an object", {"task_timeout_seconds": {"seconds": 30}}, shipped),
