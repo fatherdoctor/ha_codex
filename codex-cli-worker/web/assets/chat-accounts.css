@@ -410,15 +410,18 @@ main > .chat-header h1 {
   grid-area: 1 / 2;
 }
 /* The running heading holds the Stop button, and the rest of the exchange below it grows with every step and every
-   word of the answer. The closed heading stays at the top of the chat while they scroll past, on a background of its
-   own, so a press on Stop is always near; once the exchange ends the line returns to its place above the answer.
-   The open list is left out: a pinned block taller than the chat would hold the steps below its first screenful out
-   of reach while the whole answer below them scrolls past. */
-.activity.running:not(.open) {
+   word of the answer. The heading stays at the top of the chat while they scroll past, on a background of its own,
+   so a press on Stop is always near; once the exchange ends the line returns to its place above the answer.
+   An open list scrolls inside a limited height, so the pinned block never grows taller than the chat. */
+.activity.running {
   position: sticky;
   top: 0;
   z-index: 2;
   background: var(--bg);
+}
+.activity.running > .activity-steps {
+  max-height: 40vh;
+  overflow-y: auto;
 }
 
 @media (max-width: 700px) {

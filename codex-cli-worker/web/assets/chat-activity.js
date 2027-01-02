@@ -431,10 +431,10 @@ function renderActivity() {
     activity.tappedWhileRunning = false;
   }
   const expanded = activity.expanded ?? false;
-  // The open class marks a list the heading does not pin: chat-accounts.css keeps the running heading at the top of
-  // the chat only while the list is closed, for a pinned block taller than the chat would hold its lower steps out
-  // of reach while the rest of the exchange scrolls past.
-  block.classList.toggle("open", expanded);
+  // A running list scrolls on its own (chat-accounts.css) and is built anew here: keep the place of a reader who
+  // scrolled up in it, else show its newest step.
+  const old = block.querySelector(".activity-steps");
+  const kept = old && old.scrollHeight - old.scrollTop - old.clientHeight >= 40 ? old.scrollTop : null;
   const area = $("messages");
   const nearBottom =
     area.scrollHeight - area.scrollTop - area.clientHeight < 100;
@@ -470,6 +470,7 @@ function renderActivity() {
     : null;
   // Under the list, so with the list open the newest thought is next to the newest step.
   fillActivity(block, ...[toggle, list, thinking].filter(Boolean));
+  list.scrollTop = kept ?? list.scrollHeight;
   placeStop();
   tickElapsed();
   if (nearBottom) showChatEnd();
