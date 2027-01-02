@@ -96,6 +96,9 @@ class Task(TurnResult, total=False):
     current_turn_id: str
     turns: list[Turn]
     cancellation_requested: bool
+    # A scheduled run that stopped early or ended with a question saves the chat as completed, so no wait ends to
+    # dismiss its notice; this key marks that the chat carries the notice until the owner handles the run.
+    wait_notice_owed: bool
 
 
 def atomic_json_write(path: Path, value: Any) -> None:

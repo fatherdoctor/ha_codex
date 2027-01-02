@@ -10,6 +10,7 @@ import copy
 from pathlib import Path
 from typing import Any, Callable
 
+import notices
 import policy as protected_policy
 import safety_block
 import tool_threads
@@ -684,6 +685,12 @@ class MessageRun:
             final["details"] = "\n\n".join(
                 part for part in (str(final.get("details") or "").strip(), left_out_note(omitted)) if part)
         no_checks = self._no_turn_checks()
+        # A scheduled run that stopped early or ended with a question saves the chat as completed, so no wait ends
+        # to dismiss its notice. The chat carries the notice until the owner handles the run (routes_chats_parts.py).
+        # A safety block sends its own notice instead, so it never owes this one.
+        notice_owed = (not safety_blocked
+                       and notices.stopped_early_notice_owed(
+                           tasks_map.get(task_id, {}), str(asked.get("status") or "failed")))
         if self._update_task(
             task_id,
             status=task_status,
@@ -698,6 +705,7 @@ class MessageRun:
             changes=changes,
             **no_checks,
             attachments=attachments,
+            **({"wait_notice_owed": True} if notice_owed else {}),
         ) is False:
             return
         self._record_turn_timings(task_id)
