@@ -717,5 +717,82 @@ class ChatSettingsTests(unittest.TestCase):
         host.apply_settings.assert_not_called()
 
 
+class HungLoadTests(SharedHostBase):
+    """A load of one chat that gets no answer ends that message, never the exchange of another chat on the line.
+
+    One table, one host per case: the load of the second chat hangs, and the read-only probe of the line hangs with it
+    unless the case says otherwise. What decides the answer is whether another chat works, whether the process still
+    lives, and whether the line answers the probe.
+    """
+
+    def test_a_hung_load_leaves_the_exchange_of_another_chat_alone(self) -> None:
+        # label, another chat works, the process has gone, the line answers the probe, the load gives up alone,
+        # what the exchange of the other chat hears
+        cases = (
+            ("another chat works and nothing on the line answers", True, False, False, True, ()),
+            ("another chat works and the line answers the probe", True, False, True, True, ()),
+            ("another chat works on a process that has gone", True, True, False, False,
+             ("The shared connection ended before the exchange finished",)),
+            ("no other chat works", False, False, False, False, ()),
+        )
+        # One list for the whole table: a case that answers wrong is written here and fails the test itself, so a
+        # table cannot hide a failure inside its own subTest.
+        wrong: list[str] = []
+        logged: list[str] = []  # The lines the host writes, for the check that the line is joined again only on a crash.
+
+        def note(what: str, check: bool, detail: object = "") -> None:
+            if not check:
+                wrong.append(f"{label}: {what}" + (f" ({detail})" if detail else ""))
+
+        for label, works, gone, answers, alone, failed in cases:
+            # One list of peers and of log lines serves the whole test, so each case counts what it makes itself.
+            before, said = len(self.peers), len(logged)
+            peer = self.connect(reply_timeout=0.2, log=logged.append)
+            sibling = None
+            if works:
+                self.host.wake("sibling", {}, [])
+                sibling = RecordingSession()
+                self.host.attach("sibling", sibling)
+            peer.silent = {"thread/resume"} if answers else {"thread/resume", "thread/loaded/list"}
+            if gone:
+                # A shared line stands in as a process that lives (remote_host_parts builds it with poll that answers
+                # None), and its own end comes from its frames, which test_shared_host_third covers. This case
+                # stands in for the worker's own process, whose poll says it has gone once it exited: the rule is in
+                # the host that both hosts share, so the same call proves it here.
+                self.host.process.poll = lambda: 1
+            try:
+                self.host.wake("task", {"threadId": FOREIGN}, [])
+                note("the load of the chat got no answer", False, "the wake returned")
+            except codex_host.HostError as exc:
+                # The load's own timeout when it gives up alone, and the host's error when the line is taken down:
+                # the old host took the line down here in every case.
+                note("the error of the hung load", (type(exc) is codex_host.ThreadLoadTimeout) == alone,
+                     type(exc).__name__)
+            except Exception as exc:  # A host that breaks here must fail this test, never pass it.
+                note("the error of the hung load", False, f"{type(exc).__name__}: {exc}")
+            # A load that gives up alone leaves the line as it is; a crash takes it and joins it again on its own
+            # thread, so the second line of that join is waited for.
+            lines = 1 if alone else 2
+            deadline = time.monotonic() + 5
+            while len(self.peers) - before < lines and time.monotonic() < deadline:
+                time.sleep(0.01)
+            note("the lines of this case", len(self.peers) - before == lines, len(self.peers) - before)
+            again = [x for x in logged[said:] if "joining the host's socket again" in x]
+            note("what the log says", bool(again) == (not alone), logged[said:])
+            if sibling is not None:
+                note("the exchange of the other chat", bool(sibling.failures) == (not alone), sibling.failures)
+                for prefix in failed:
+                    note("the reason the other exchange heard", bool(sibling.failures)
+                         and sibling.failures[0].startswith(prefix), sibling.failures)
+                if alone:
+                    # The exchange of the other chat is left as it was: a crash takes its session and marks the chat
+                    # paused, while a load that gives up alone touches nothing but its own message.
+                    note("the exchange of the other chat afterwards", self.host.chat("sibling").session is sibling,
+                         self.host.chat("sibling").session)
+                    note("the other chat still works", self.host.chat("sibling").working,
+                         self.host.chat("sibling").working)
+        self.assertEqual(wrong, [], "a hung load did what it must not do")
+
+
 if __name__ == "__main__":
     unittest.main()
