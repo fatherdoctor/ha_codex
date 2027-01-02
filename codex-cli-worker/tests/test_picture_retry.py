@@ -1,4 +1,4 @@
-"""A picture that failed to load once is asked for again: only the worker's 410 says it is gone.
+"""A picture that failed to load once is asked for again: only the worker's 410 or 404 says it is gone.
 
 The page script is the one a browser runs, so this test reads it in a stubbed page (node:vm) with the runner of
 test_web_ui_repairs.py: one invented picture, one failed load for each answer of the worker, and then how often the
@@ -54,7 +54,7 @@ CASES = (
     ("the daily cleanup removed the upload", (410,), 0, True),
     ("the picture is there", (200,), 1, False),
     ("the worker is still starting", (503,), 1, False),
-    ("the file was not found", (404,), 1, False),
+    ("the file is not there", (404,), 0, True),
     ("no answer at all", ("throw",), 1, False),
     ("a failure first, then the 410", ("throw", 410), 1, True),
 )
@@ -64,13 +64,13 @@ MANY = 50
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed here")
 class PictureRetryTests(unittest.TestCase):
-    """Only a 410 takes the picture out of the chat; every other failure asks for it again."""
+    """Only a 410 or a 404 takes the picture out of the chat; every other failure asks for it again."""
 
     def failed_loads(self, answers) -> dict:
         """Let the picture fail once for each answer and return what the figure holds after that."""
         return run_js(SCRIPT.replace("__ANSWERS__", json.dumps(answers)))
 
-    def test_only_a_410_says_the_picture_is_gone(self):
+    def test_only_the_worker_says_the_picture_is_gone(self):
         # No subTest here: a case that fails must fail this test, and each message names its case.
         for name, answers, reloads, gone in CASES:
             result = self.failed_loads(answers)
