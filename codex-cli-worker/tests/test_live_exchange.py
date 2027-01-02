@@ -722,6 +722,22 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
             f"/tasks/{task_id}/steer", headers={"Authorization": f"Bearer {server.api_token()}"},
             json={"turn_id": turn_id, "submission_id": submission_id, **body})
 
+    def wait_for_worker_turn(self, task_id: str = "task") -> None:
+        """Wait until the worker itself has the id of the chat's Codex turn, not only the fake process.
+
+        The fake opens a turn before the worker's reader thread has read the turn's lines; a send in that gap finds
+        no running turn and is refused, which is correct product behavior. Under the session's lock, as the steer
+        check reads them, this waits for the turn half of that check: the turn running, with its thread and its
+        turn id. The steer check also wants the session open and active; in these cases the fake holds the turn
+        open until the test ends it, so the session stays so.
+        """
+        def has_turn(session) -> bool:
+            with session.lock:
+                return session.turn_running and session.thread_id and session.turn_id
+
+        self.wait_for(lambda: (session := server.state.approval_sessions.get(task_id)) is not None
+                      and has_turn(session))
+
     def test_a_steer_on_the_live_process_is_recorded_on_the_running_turn(self):
         """The added text goes to the turn that runs now; its delivery record stays on the source turn, in memory
         and in task.json, the outcome and resulting actions reach the ordinary activity history, and the turn finishes."""
@@ -729,6 +745,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
         live = self.spawned[0]
         [(codex_turn, thread_id)] = live.open_turns.items()
         task = server.state.tasks["task"]
@@ -773,6 +790,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
             runner = threading.Thread(target=self.message, daemon=True)
             runner.start()
             self.wait_for(lambda: stubs and stubs[0].started.is_set())
+            self.wait_for_worker_turn()
             stub = stubs[0]
             task = server.state.tasks["task"]
             response = self.steer_post("task", task["current_turn_id"], "sub-1", text="Also check the porch light")
@@ -799,9 +817,11 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         first = threading.Thread(target=self.message, daemon=True)
         first.start()
         self.wait_for(lambda: self.spawned and len(self.spawned[0].open_turns) == 1)
+        self.wait_for_worker_turn("task")
         second = threading.Thread(target=lambda: self.message(task_id="other"), daemon=True)
         second.start()
         self.wait_for(lambda: len(self.spawned[0].open_turns) == 2)
+        self.wait_for_worker_turn("other")
         live = self.spawned[0]
         task_a, task_b = server.state.tasks["task"], server.state.tasks["other"]
         response_a = self.steer_post("task", task_a["current_turn_id"], "sub-1", text="For the first chat")
@@ -828,6 +848,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
         live = self.spawned[0]
         [(codex_turn, thread_id)] = live.open_turns.items()
         task = server.state.tasks["task"]
@@ -856,6 +877,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
         live = self.spawned[0]
         [(codex_turn, thread_id)] = live.open_turns.items()
         task = server.state.tasks["task"]
@@ -886,6 +908,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
         live = self.spawned[0]
         [(codex_turn, thread_id)] = live.open_turns.items()
         task = server.state.tasks["task"]
@@ -919,6 +942,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
         live = self.spawned[0]
         [(codex_turn, thread_id)] = live.open_turns.items()
         task = server.state.tasks["task"]
@@ -962,6 +986,7 @@ class LiveSteerTests(LiveExchangeCase, unittest.TestCase):
         runner = threading.Thread(target=self.message, daemon=True)
         runner.start()
         self.wait_for(lambda: self.spawned and self.spawned[0].open_turns)
+        self.wait_for_worker_turn()
         live = self.spawned[0]
         [(codex_turn, thread_id)] = live.open_turns.items()
         task = server.state.tasks["task"]
