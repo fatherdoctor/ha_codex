@@ -716,7 +716,7 @@ You can send your next message without waiting for running chats to finish. The 
 
 Queued messages appear under **In queue** at the top of the sidebar in the order they'll run, with their place in line. Opening one shows the message with a dashed outline and an **In queue · not sent yet** label. Before it starts, you can click **Edit** to change the text (Enter saves, Escape cancels) or **Remove** to cancel it. Removing the message for a chat that hasn't started yet removes that chat too. Any attached photos or files wait with the message and are deleted if you remove it.
 
-The queue holds up to 50 waiting messages, and each chat can have one waiting message at a time. That includes a chat that's already working: the worker accepts one follow-up for it, even during the first seconds of a new chat. A queued message keeps the model, reasoning level, Fast choice, and permission mode you selected when sending it, and doesn't change the turn currently running. Model and reasoning pickers stay locked for that chat while its message waits. Inherited app defaults are resolved when the queued message actually starts.
+The queue holds up to 50 waiting messages, and each chat can have one waiting message at a time. That includes a chat that's already working: the worker accepts one follow-up for it, even during the first seconds of a new chat. A queued message keeps the model, reasoning level, Fast choice, and permission mode you selected when sending it, and doesn't change the turn currently running. Model and reasoning pickers stay locked for that chat while its message waits. Inherited app defaults are resolved when the queued message actually starts. Use [Send now](#send-now) to add text to the running turn, or see [Edit a sent message](#edit-a-sent-message) to correct a message you already sent.
 
 What happens to a follow-up waiting on its own working chat depends on how the running turn ends:
 
@@ -729,6 +729,35 @@ Whenever a running task ends (completes, fails, stops, or pauses for a reply), t
 API: `POST /tasks`, `POST /tasks/<task_id>/continue`, and `POST /tasks/<task_id>/reply` accept `"queue": true`. When all slots are full or messages are already waiting, they return HTTP 202 with `status: "in_queue"`, `task_id`, `queue_id`, `position`, and `active_task_id` instead of HTTP 409. When a slot is free and no queued message is ready, the task starts immediately as usual. `/continue` with `"queue": true` also accepts a follow-up for a chat that's already queued or running; its queue entry records `sent_during_turn_id`. `POST /tasks/<task_id>/cancel` returns any waiting follow-up text as `returned_message` (omitted if none was waiting). Without `"queue": true`, those endpoints behave as before, so Home Assistant automations and actions stay unchanged.
 
 `GET /queue` and the `queue` list in `GET /tasks` return waiting messages in order, each with `queue_id`, `task_id`, `new_chat`, `title`, `message`, `chat_settings`, `prompt_attachments`, `position`, `created_at`, and `updated_at`. `POST /queue/<queue_id>` with `{"message": "..."}` updates the queued text, and `DELETE /queue/<queue_id>` removes it; both return HTTP 404 once the message has started. `GET /tasks/<task_id>` includes `queued_message` when a chat has a waiting message. For a queued new chat that hasn't started yet, it returns a placeholder with `status: "in_queue"` and no turns; once started, that chat moves into `tasks` under the same `task_id`. `GET /status` reports `queued_message_count`. Sending a second waiting message to a chat (except to answer a question holding the queued one), hitting the 50-message queue limit, or trying to change settings for a chat with a waiting message returns HTTP 409.
+
+### Send now and Edit
+
+#### Send now
+
+**Send now** adds the text in the message box to the answer the chat is working on now, instead of leaving it in the queue. The button sits beside the send button and shows only while that chat is running. The text joins the turn that runs and Codex keeps working on the same answer; it starts no new exchange. Each addition stays under your message with how its delivery went: **Delivering to the running turn…**, **Delivered to the running turn**, **Not delivered to the running turn**, or **Delivery unconfirmed · not sent again**. The last one says the app could not confirm the delivery; it does not send the text a second time on its own.
+
+The page refuses **Send now** and gives the reason in one line beside the button when the text cannot join the turn that runs:
+
+- it carries attached files;
+- it is a command, or an answer to a question;
+- it uses a different model, reasoning level, Fast choice, or permission mode than the running turn;
+- a permission request waits above it, the connection is lost, or the running command has not finished.
+
+A waiting message of the chat that runs has **Send now** in its **In queue** entry too: it moves that message into the running turn instead of waiting for its place in line. The same refusals apply, plus one of its own: only a message that waited on the turn that runs now can join it.
+
+#### Edit a sent message
+
+**Edit** under one of your own messages puts that message's text back into the message box so you can change it and send it again, whether the chat has answered it or is answering it now. It is not the **Edit** of a waiting message, which changes that message before it starts. The text you had typed waits beside it, and **Cancel** on the line above the box brings it back. That line reads "Editing an earlier message. The original stays in the chat, and work already done stands."
+
+Send the correction as a new message to start a separate exchange. The chat keeps the original message and marks the new one **Edited version of your earlier message.** Codex receives an instruction to follow the correction, along with both the original and corrected text. With Remote Control on, the ChatGPT app shows that full correction prompt as your message. Work already done for the original still stands.
+
+While the chat is running, [Send now](#send-now) can deliver the correction to the current turn if it meets the rules above.
+
+**Edit** is not offered for a message that ran a command, for the answer to a question, or for a message that came from the ChatGPT app or from shared history.
+
+A queued correction waits like any other message and keeps its reference to the message it corrects. When that message is no longer in the chat the request selected, the request is refused with HTTP 409 and the page keeps your draft, so you can pick the message again.
+
+API: `POST /tasks/<task_id>/steer` takes `turn_id`, a `submission_id` you name, and either `text` or a `queue_id` with its `revision`; it returns `state` (`delivered to the running turn`, `refused`, or `unconfirmed`) with the delivery record, and a repeated `submission_id` gets the recorded outcome back and writes nothing a second time. `reserved` is the state a delivery holds on disk while the worker waits for Codex, and may appear in the task details while delivery is in progress. A turn carries the texts added to it under `steered` in `GET /tasks/<task_id>`. `corrects_turn_id` on `POST /tasks/<task_id>/continue`, `POST /tasks/<task_id>/reply`, and the steer request marks the new exchange, or the delivery, as a correction of that message; a name that is not in the chat is refused with HTTP 409. `POST /tasks` starts a new chat and takes no `corrects_turn_id`.
 
 ### Per-conversation model and reasoning
 

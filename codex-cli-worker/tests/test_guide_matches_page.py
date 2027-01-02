@@ -216,6 +216,19 @@ class StepRangeTests(unittest.TestCase):
 
 
 ROOT = WORKER.parent
+
+
+@pytest.mark.parametrize("action", ["Send now", "Edit"])
+def test_queue_reference_links_to_sent_message_actions(action):
+    reference = (ROOT / "docs" / "app-reference.md").read_text(encoding="utf-8")
+    sections = re.split(r"^### ", reference, flags=re.MULTILINE)
+    queue = next(section for section in sections if section.startswith("Queueing messages"))
+    targets = re.findall(r"\[[^\]]+\]\(#([^)]+)\)", queue)
+    action_sections = {anchor(heading) for heading in re.findall(r"^#{3,4} (.+)$", reference, re.MULTILINE)
+                       if heading.startswith(action) and " and " not in heading}
+    assert action_sections.intersection(targets), f"The queue reference must link directly to {action}"
+
+
 GUIDE = WORKER / "DOCS.md"
 APP_PAGE = WORKER / "README.md"
 PROJECT_LINK = re.compile(
