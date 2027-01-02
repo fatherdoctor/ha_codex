@@ -34,6 +34,9 @@ PROMPT_KINDS = ("command", "command_input", "file_change", "other")
 STATUS_TOOLS = {tool["name"] for tool in ha_data_mcp.STATUS_TOOLS}
 # The fields of thread_load_params that Codex reads only when it loads a thread; each turn carries the others itself.
 LOADED_ONCE = ("cwd", "developerInstructions")
+# The start of the details of a message the shared connection did not take. Codex was not started for it, so the
+# details do not say that it could not start.
+SHARED_DETAIL = "The shared connection did not take the message"
 
 
 class ExchangeEnd(NamedTuple):
@@ -667,7 +670,8 @@ class MessageSession:
                 deadline = time_mod.monotonic() + worker_constants.SHARED_JOIN_SECONDS
                 continue
             if time_mod.monotonic() >= deadline:
-                raise self._launch_refused_exc()(ConnectionError("the shared line is down"), SHARED_NOT_READY)
+                raise self._launch_refused_exc()(
+                    ConnectionError("the shared line is down"), SHARED_NOT_READY, SHARED_DETAIL)
             time_mod.sleep(0.2)
         return host if host.ready_for_message() else None
 
@@ -729,7 +733,8 @@ class MessageSession:
                 session.close()
                 if shared:
                     raise self._launch_refused_exc()(
-                        exc, "The shared connection ended while sending. Check the chat history before retrying."
+                        exc, "The shared connection ended while sending. Check the chat history before retrying.",
+                        "The shared connection ended while the message was sent",
                     ) from exc
                 # turn/start did not reach Codex, so nothing ran: the start path takes the message.
                 # session.start() emits thread.started before writing turn/start, so clear any provisional new-chat id.
@@ -789,10 +794,19 @@ class MessageSession:
             try:
                 return load()
             except codex_host.HostError as exc:
-                if not shared or PHONE_THREAD_HELD in str(exc) or not self.fresh_shared_line(host, task_id, line):
+                if not shared or PHONE_THREAD_HELD in str(exc):
                     raise
-                self._write_task_log(task_id, "worker", "The shared connection was lost before the message was sent; "
-                                                        "loading the chat once more on a new connection.")
+                # A line that answered the probe is still up. Replace it when idle, or retry on it while another
+                # chat is using it.
+                kept = isinstance(exc, codex_host.ThreadLoadTimeout) and not host.drop_line(
+                    line, "no reply to the load of a chat")
+                if not kept and not self.fresh_shared_line(host, task_id, line):
+                    raise
+                self._write_task_log(task_id, "worker", (
+                    "The shared connection did not answer the load of the chat, and another chat is using it. "
+                    "Loading the chat once more on the same connection." if kept else
+                    "The shared connection was lost before the message was sent; loading the chat once more on a "
+                    "new connection."))
                 return load()
         except codex_host.HostError as exc:
             if PHONE_THREAD_HELD in str(exc):
@@ -802,7 +816,7 @@ class MessageSession:
             if isinstance(exc, codex_host.ThreadLoadTimeout) and not shared:
                 raise self._launch_refused_exc()(exc, "The Codex exchange could not finish.") from exc
             if shared:
-                raise self._launch_refused_exc()(exc, SHARED_NOT_READY) from exc
+                raise self._launch_refused_exc()(exc, SHARED_NOT_READY, SHARED_DETAIL) from exc
             self._write_task_log(task_id, "worker", f"The live Codex process could not take this message ({exc}); "
                                                     "starting Codex for it.")
             return None

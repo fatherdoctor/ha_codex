@@ -406,6 +406,28 @@ class CodexHost(HostChats, HostReader):
         with self.lock:
             return self._generation if self.process is not None else -1
 
+    def drop_line(self, generation: int, reason: str) -> bool:
+        """Give up the connection of this number when no chat works on it; False when one does, and it stays.
+
+        This is for a shared connection that answers a small request and holds back the reply to the load of a chat
+        (ThreadLoadTimeout): the load can then be tried on a new connection, as after a connection that answers
+        nothing. The end of a connection fails every exchange that runs on it, so a connection with a running
+        exchange is kept. A connection that is gone already, or has another number by now, counts as given up.
+
+        Keep the connection during a wake or pause, too. The idle check and the removal hold the same host lock.
+        If the removal wins, the arriving exchange finds its chat paused before sending a turn and can reload it.
+        The caller makes that new connection; nothing joins by itself here.
+        """
+        with self.lock:
+            if generation != self._generation or self.process is None:
+                return True
+            if self._wake_lock.locked() or self._anyone_working():
+                return False
+            taken = self._take_process()
+        self.log(f"Codex host: giving up the connection ({reason}).")
+        self._finish_stop(taken, None)
+        return True
+
     def _call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         """Check for other replies before treating a slow thread load as a crash.
 
