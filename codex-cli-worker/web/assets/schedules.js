@@ -21,6 +21,28 @@
   function message(error) {
     el("schedule-result").textContent = String(error.message || error);
   }
+  /**
+   * The words of the last save that stands above the composer: for which chat, and what. null while none stands.
+   * The message box draws its own notice line after every read of the chat and then sends chat-view, so the words
+   * of a save are written again after each such draw, while that chat is open and its line says nothing of its own.
+   */
+  let savedWords = null;
+  function showSavedWords(force) {
+    if (!savedWords || savedWords.chat !== state.id || dialog.open) return;
+    if (!force && el("notice").textContent) return;
+    el("notice").textContent = savedWords.text;
+    el("notice").hidden = false;
+  }
+  /**
+   * Say that the schedule was saved where the person is: in the Scheduled runs part of Settings while it is open,
+   * and on the notice line above the composer while it is closed, as it is when a chat's menu opened the editor.
+   */
+  function savedNote(text) {
+    if (dialog.open) { savedWords = null; return message(text); }
+    savedWords = { chat: state.id, text };
+    showSavedWords(true);
+  }
+  document.addEventListener("chat-view", () => showSavedWords(false));
   function node(tag, text, className) {
     const value = document.createElement(tag);
     value.textContent = text;
@@ -290,13 +312,40 @@
         if (title === null) {
           option.textContent = `${which} (not found; the next run starts a new chat)`;
           option.dataset.gone = "true";
-          if (option.isConnected) showTargetNote();
+          // Both notes read the choice as it stands now, so they are right whether this option is still on show.
+          showTargetNote(); showModeNote();
         } else if (title) option.textContent = `${which}: ${title}`;
       });
     }
     const fresh = node("option", "A new chat each run"); fresh.value = ""; list.append(fresh);
     list.value = selected;
     showTargetNote();
+    showModeNote();
+  }
+  /**
+   * The permission mode the page knows for the chat a run works in: the open chat's own mode, else the mode this
+   * page picked for another chat of the list. "default" while the page knows none, and whenever the run opens a new
+   * chat: nothing is selected, or the worker no longer has the chat.
+   */
+  function chatMode() {
+    const target = el("schedule-chat").selectedOptions[0];
+    if (!target?.value || target.dataset.gone === "true") return "default";
+    if (target.value === state.id && state.task) return state.task.permission_mode || "default";
+    return state.permissionModes.get(target.value) || "default";
+  }
+  /**
+   * Tell in the editor when the Read only mode of the chat a run goes to narrows a run set to Ask for approval: the
+   * run then works read-only and stops at its first change. The words name that chat and not "this chat", because
+   * Runs in can offer another chat. Nothing is said when the run was set to another mode, which a Read only chat
+   * does not narrow, or when each run opens a new chat, which has no mode of its own.
+   */
+  function showModeNote() {
+    const note = el("schedule-mode-note");
+    const words = el("schedule-mode").value === "default" && chatMode() === "read-only"
+      ? "The chat this schedule runs in is set to Read only, so a run set to Ask for approval runs read-only and stops at its first change."
+      : "";
+    note.textContent = words;
+    note.hidden = !words;
   }
   /** Where a run of a schedule with a chat goes, as the worker decides it; the summary and More options both say it. */
   const CHAT_RULE = "Each run uses the chat while it can continue. If the chat is deleted or archived, or cannot continue, the run opens a new chat.";
@@ -390,6 +439,12 @@
    */
   function openEditor(schedule, start = {}) {
     const masked = Boolean(schedule?.prompt_redacted);
+    // The words of the last save are done with, and the notice line above the composer is the message box's again.
+    if (savedWords && el("notice").textContent === savedWords.text) {
+      el("notice").textContent = "";
+      el("notice").hidden = true;
+    }
+    savedWords = null;
     el("schedule-form").reset();
     el("schedule-title").textContent = schedule ? "Edit schedule" : "Schedule this chat";
     el("schedule-id").value = schedule?.id || "";
@@ -492,7 +547,7 @@
       if (id) data.revision = openedRevision;
       await api(id ? `schedules/${id}` : "schedules", data, id ? "PATCH" : "POST");
       editor.close();
-      message("Schedule saved and approved.");
+      savedNote("Schedule saved and approved.");
       await refresh();
     } catch (error) { editorError(error); }
     finally { el("schedule-save").disabled = false; }
@@ -532,7 +587,13 @@
   el("schedule-form").addEventListener("invalid", (event) => {
     if (el("schedule-advanced").contains(event.target)) el("schedule-advanced").open = true;
   }, true);
-  el("schedule-chat").onchange = showTargetNote;
+  // The sentence about Read only stands under Permissions in More options, and follows the chat and the choice.
+  const modeNote = node("p", "", "muted");
+  modeNote.id = "schedule-mode-note";
+  modeNote.hidden = true;
+  el("schedule-mode").after(modeNote);
+  el("schedule-chat").onchange = () => { showTargetNote(); showModeNote(); };
+  el("schedule-mode").onchange = showModeNote;
   new MutationObserver(() => {
     clearInterval(timer);
     if (dialog.open) { refresh(); timer = setInterval(refresh, 15000); }
